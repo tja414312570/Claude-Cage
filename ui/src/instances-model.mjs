@@ -1,4 +1,4 @@
-// What the instances page shows for one entry of GET /api/instances, and
+// What global management shows for one entry of GET /api/instances, and
 // which actions it offers. Kept apart from the component so it can be tested.
 
 // One of: running, service, stopped, cloning, deleting, unknown.
@@ -12,20 +12,20 @@ export function instanceState(item) {
   return "stopped";
 }
 
-// The actions to offer, in display order. The default instance cannot be
-// renamed or deleted, and an instance cannot stop or delete itself from its
-// own page: that would cut the page off its server.
+// The actions to offer, in display order. Copying, changing the proxy and
+// deleting need a stopped instance; an unfinished copy or deletion can only
+// be deleted.
 export function instanceActions(item) {
   if (item.operation?.running) return [];
   const state = instanceState(item);
-  if (state === "deleting") return item.current ? [] : ["delete"];
-  if (state === "unknown") return item.default ? [] : ["delete"];
-  const renamable = item.default ? [] : ["rename"];
-  if (item.current) return renamable;
-  if (state === "cloning") return ["delete"];
-  const deletable = item.default ? [] : ["delete"];
-  if (state === "stopped") return ["start", "clone", ...renamable, ...deletable];
-  return ["open", "stop", "restart"];
+  if (state === "deleting" || state === "cloning" || state === "unknown") return ["delete"];
+  if (state === "stopped") return ["start", "clone", "set-proxy", "rename", "delete"];
+  return ["open", "stop", "restart", "rename"];
+}
+
+// Only a running instance has a browser to preview.
+export function canPreview(item) {
+  return instanceState(item) === "running" && Boolean(item.state?.service) && !item.operation?.running;
 }
 
 // How long to wait before asking again: soon while something is changing,
@@ -45,7 +45,9 @@ export function copyName(source, items) {
   }
 }
 
-// Instances that are not the default one, for the empty hint.
-export function otherInstances(items) {
-  return items.filter(item => !item.default);
+// The proxy offered by default: the one with fewest instances, then by name.
+export function suggestedProxy(proxies) {
+  const usable = proxies.filter(p => !p.problem);
+  const pool = usable.length ? usable : proxies;
+  return [...pool].sort((a, b) => (a.used_by?.length || 0) - (b.used_by?.length || 0) || a.name.localeCompare(b.name))[0]?.id || "";
 }

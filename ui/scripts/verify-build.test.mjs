@@ -17,12 +17,13 @@ test("build verification rejects corrupted or missing frontend resources", async
         const html = '<div id="root"></div><script type="module" src="/assets/main.js"></script><link rel="stylesheet" href="/assets/main.css">';
         await writeFile(join(directory, "index.html"), html);
         await writeFile(join(directory, "mobile.html"), problem === "missing entry" ? '<div id="root"></div>' : html);
+        await writeFile(join(directory, "hub.html"), html);
         if (problem !== "missing script") await writeFile(join(directory, "assets/main.js"), problem === "zero JS" ? Buffer.alloc(100) : problem === "invalid JS" ? "export const =;" : "export const valid = true;");
         await writeFile(join(directory, "assets/main.css"), problem === "zero CSS" ? Buffer.alloc(10) : "body { color: black }");
         if (problem !== "none") {
           await assert.rejects(verifyBuild(directory), /(?:NUL bytes|Invalid JavaScript|Missing build resource|Missing entry script)/);
         } else {
-          assert.equal(await verifyBuild(directory), 4);
+          assert.equal(await verifyBuild(directory), 5);
           const manifest = JSON.parse(await readFile(join(directory, "build-integrity.json"), "utf8"));
           assert.match(manifest.files["assets/main.js"], /^[a-f0-9]{64}$/);
         }

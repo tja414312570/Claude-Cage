@@ -9,7 +9,6 @@ import {
   Folder,
   FolderOpen,
   Globe2,
-  Layers,
   Monitor,
   MoreHorizontal,
   Network,
@@ -250,8 +249,6 @@ export function WorkspaceSidebar({
   onBrowser,
   onTailscale,
   tailscaleOpen,
-  onInstances,
-  instancesOpen,
   plugins,
   onClaudeAccounts,
   claudeAccountsOpen,
@@ -417,12 +414,6 @@ export function WorkspaceSidebar({
           aria-current={claudeAccountsOpen ? "page" : undefined}>
           <UsersRound size={17} />{tr("Claude 账号管理")}
         </button>
-        {onInstances && (
-          <button className={`sidebar-link ${instancesOpen ? "selected" : ""}`} onClick={onInstances}
-            aria-current={instancesOpen ? "page" : undefined}>
-            <Layers size={17} />{tr("实例管理")}
-          </button>
-        )}
         {(plugins || onTailscale) && (
           <>
             <div className="sidebar-nav-divider" aria-hidden="true" />

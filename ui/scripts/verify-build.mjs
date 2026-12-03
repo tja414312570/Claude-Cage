@@ -27,7 +27,7 @@ export async function verifyBuild(directory = defaultDirectory) {
     }
   }
   await inspect();
-  for (const entry of ["index.html", "mobile.html"]) {
+  for (const entry of ["index.html", "mobile.html", "hub.html"]) {
     const html = await readFile(join(directory, entry), "utf8");
     const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)];
     if (!scripts.length) throw new Error(`Missing entry script: ${entry}`);
