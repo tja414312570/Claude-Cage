@@ -170,7 +170,11 @@ func (s *Server) proxyStatus(w http.ResponseWriter, r *http.Request) {
 			state, label = "migration_required", "需要迁移代理节点"
 		}
 	}
-	jsonReply(w, map[string]any{"route": route, "route_hops": routeHops, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": p.Port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "core_error": coreError, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(p.NodeResolvers(), "、"), "udp_blocked": true, "ipv6_blocked": true})
+	var bound any
+	if b, ok := p.Bound(); ok {
+		bound = b
+	}
+	jsonReply(w, map[string]any{"bound": bound, "route": route, "route_hops": routeHops, "route_error": routeError, "sources": sources, "selected": p.Selected, "port": p.Port, "running": running, "active": active, "state": state, "state_label": label, "network_open": state == "ready", "core_available": coreErr == nil, "core_error": coreError, "version": version.Version, "revision": p.Revision, "bootstrap_dns": strings.Join(p.NodeResolvers(), "、"), "udp_blocked": true, "ipv6_blocked": true})
 }
 func (s *Server) proxyMutation(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("action") == "import-local" && !s.requireLocalConfigAccess(w, r) {
@@ -353,6 +357,11 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 	if err != nil {
 		return err
 	}
+	// Reapplying the bound proxy (after its node changed) is the one change a
+	// bound instance makes; everything else belongs to proxy management.
+	if _, bound := p.Bound(); bound && action != "restart" {
+		return managedproxy.ErrBound
+	}
 	cfg, err := loadConfig(s.configPath)
 	if err != nil {
 		return err
@@ -405,6 +414,9 @@ func (s *Server) changeProxy(action string, in proxyInput, resumeVersion *uint64
 			p.Selected = in.NodeID
 			p.Chain = nil
 			p.RouteHops = nil
+		}
+		if _, bound := p.Bound(); bound && in.Port != 0 {
+			return managedproxy.ErrBound
 		}
 		if in.Port != 0 {
 			if in.Port < 1024 || in.Port > 65535 {
@@ -651,11 +663,16 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 	if err != nil {
 		return err
 	}
+	// A bound instance applies the proxy proxy management configured for it:
+	// it uses the shared core, never validates, saves, starts or stops one.
+	_, bound := p.Bound()
 	s.setMessage("正在验证节点配置…")
-	// The core resolves with the same endpoints as guest DNS and the DNS check.
-	p.GuestDNS, p.BootstrapDNS = old.DNSEndpoints(), old.BootstrapEndpoints()
-	if err := validateProxyCore(ctx, s.profile, p); err != nil {
-		return err
+	if !bound {
+		// The core resolves with the same endpoints as guest DNS and the DNS check.
+		p.GuestDNS, p.BootstrapDNS = old.DNSEndpoints(), old.BootstrapEndpoints()
+		if err := validateProxyCore(ctx, s.profile, p); err != nil {
+			return err
+		}
 	}
 	// Changing the endpoint requires an environment restart; node-only switches
 	// keep its SSH sessions and VM alive and revoke the gate synchronously.
@@ -669,23 +686,30 @@ func (s *Server) applyProxy(p managedproxy.Store, old cage.Config, resumeVersion
 		}
 	}
 	s.setMessage("正在应用内置代理节点…")
-	if err := managedproxy.Stop(s.profile); err != nil {
-		return err
+	if !bound {
+		if err := managedproxy.Stop(s.profile); err != nil {
+			return err
+		}
 	}
 	committed := false
 	defer func() {
 		if returned != nil && !committed {
-			_ = previous.Save(s.profile)
+			if !bound {
+				_ = previous.Save(s.profile)
+			}
 			_ = writePrivate(s.configPath, old)
 		} else if returned != nil && !errors.Is(returned, context.Canceled) {
 			returned = fmt.Errorf("代理节点已保存，外网尚未恢复；请重新检查联网条件：%w", usererror.Display("恢复联网", returned, "请重新检测；仍失败时导出诊断包。"))
 		}
 	}()
-	p.Revision = managedproxy.Token()
 	cfg := old
-	cfg.ExitPolicy = selectProxyExitPolicy(&p, previous, old.ExitPolicy, selectExit)
-	if err := p.Save(s.profile); err != nil {
-		return err
+	// A bound proxy keeps its own revision: it changes only with its node.
+	if !bound {
+		p.Revision = managedproxy.Token()
+		cfg.ExitPolicy = selectProxyExitPolicy(&p, previous, old.ExitPolicy, selectExit)
+		if err := p.Save(s.profile); err != nil {
+			return err
+		}
 	}
 	cfg.ProxyURL = p.Endpoint()
 	cfg.ProxyRevision = p.Revision
@@ -982,6 +1006,9 @@ func (s *Server) refreshProxySubscriptions() {
 	p, err := s.proxyStore.Load(s.profile)
 	if err != nil {
 		return
+	}
+	if _, bound := p.Bound(); bound {
+		return // proxy management refreshes the shared library
 	}
 	for _, src := range p.Sources {
 		if src.URL != "" && src.Interval > 0 && time.Since(src.Updated) >= time.Duration(src.Interval)*time.Hour && time.Since(src.Attempted) > 15*time.Minute {
