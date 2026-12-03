@@ -6,11 +6,15 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
+
+// vaultPointerFile must equal workbench.VaultPointerFile (a test checks it).
+const vaultPointerFile = "vault-path.json"
 
 // Proxy ports of new instances come from this range. The default profile
 // keeps 17896, and the control services take 17777 and up.
@@ -51,6 +55,45 @@ func (m *Manager) allocateProxyPort(reg *registry) (int, error) {
 	return 0, errors.New("没有可用的本机代理端口，请删除不用的实例")
 }
 
+// shareAccountAndVault lets a new instance open the default environment's
+// password vault. The vault key comes from the account's master key, so the
+// instance gets a copy of the account record (same password, same master
+// key) and a pointer to the one vault file. Logins bound to this computer's
+// devices are left out of the copy: they are not valid for another profile.
+// Nothing happens when the default environment has no account yet, or one
+// that is only unlocked by a trusted device.
+func (m *Manager) shareAccountAndVault(profile string) error {
+	raw, err := os.ReadFile(filepath.Join(m.Root, "account.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errors.New("无法读取默认环境的账户，不能共用密码保险箱")
+	}
+	var record map[string]json.RawMessage
+	if len(raw) > 256<<10 || json.Unmarshal(raw, &record) != nil {
+		return errors.New("默认环境的账户文件损坏，不能共用密码保险箱")
+	}
+	if id, ok := record["trusted_device"]; ok && string(id) != `""` {
+		return nil
+	}
+	for _, key := range []string{"trusted_device", "trusted_unlock", "devices"} {
+		delete(record, key)
+	}
+	data, err := json.MarshalIndent(record, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err = host.CreatePrivateFile(filepath.Join(profile, "account.json"), append(data, '\n')); err != nil {
+		return err
+	}
+	pointer, err := json.Marshal(map[string]string{"path": filepath.Join(m.Root, "password-vault.json")})
+	if err != nil {
+		return err
+	}
+	return host.CreatePrivateFile(filepath.Join(profile, vaultPointerFile), pointer)
+}
+
 // initProfile writes the first files of a new instance: a private directory,
 // the default configuration pointing at its own proxy port, and an empty
 // proxy store with a fresh credential. Nothing is shared with other
@@ -81,6 +124,9 @@ func (m *Manager) initProfile(inst Instance, reg *registry) error {
 		return err
 	}
 	if _, err = cage.Load(m.ConfigPath(inst)); err != nil {
+		return err
+	}
+	if err = m.shareAccountAndVault(profile); err != nil {
 		return err
 	}
 	if m.CheckPaths != nil {
