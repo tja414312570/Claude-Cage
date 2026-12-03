@@ -62,6 +62,7 @@ cage desktop       Open the unified Cage workbench (desktop launcher)
 cage agent         Discover and use the versioned, JSON-only external Agent interface
 cage instance      Run several independent environments at once: list, create, start,
                    stop, restart, open, clone, rename, delete. See cage instance help
+cage mcp           Serve Cage to a local AI tool over MCP (stdio): instances and browser. See cage mcp help
 cage serve         Run the private localhost control service in the foreground
 cage server-entry --json  Issue a private SSH remote connection entry
 cage container-configure --json  Configure a Linux container from JSON stdin
@@ -173,6 +174,9 @@ func run() int {
 	}
 	if args[0] == "instance" {
 		return runInstance(args[1:], os.Stdin, os.Stdout, os.Stderr)
+	}
+	if args[0] == "mcp" {
+		return runMCP(args[1:], os.Stdout, os.Stderr)
 	}
 	if args[0] == "verify-web-assets" {
 		if len(args) != 1 {
