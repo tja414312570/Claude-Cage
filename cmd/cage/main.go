@@ -64,6 +64,7 @@ cage instance      Run several independent environments at once: list, create, s
                    stop, restart, open, clone, rename, delete. See cage instance help
 cage mcp           Serve Cage to a local AI tool over MCP (stdio): instances and browser. See cage mcp help
 cage proxy         Proxy management: node library and the shared proxy core. See cage proxy help
+cage hub           Global management: instances, proxies and system settings. See cage hub help
 cage serve         Run the private localhost control service in the foreground
 cage server-entry --json  Issue a private SSH remote connection entry
 cage container-configure --json  Configure a Linux container from JSON stdin
@@ -181,6 +182,9 @@ func run() int {
 	}
 	if args[0] == "proxy" {
 		return runProxy(args[1:], os.Stdout, os.Stderr)
+	}
+	if args[0] == "hub" {
+		return runHub(args[1:], os.Stdout, os.Stderr)
 	}
 	if args[0] == "verify-web-assets" {
 		if len(args) != 1 {

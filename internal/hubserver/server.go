@@ -1,0 +1,318 @@
+package hubserver
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/instances"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
+	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
+)
+
+const (
+	controlFile = "hub-control.json"
+	lockName    = "hub-control.lock"
+	portFile    = "hub-port.json"
+	cookieName  = "cage_hub_session"
+	// Preferred ports, below the instance workbenches (17777 and up), so the
+	// page keeps one origin and with it its cookie.
+	firstPort = 17760
+	portCount = 16
+)
+
+// Record is how a local program reaches the running service. It is private
+// to the user: its token opens a session.
+type Record struct {
+	Port  int    `json:"port"`
+	Token string `json:"token"`
+	PID   int    `json:"pid"`
+}
+
+// Dir is where the service keeps its files: proxy management's profile.
+func Dir(root string) string { return filepath.Join(root, "hub") }
+
+func randomToken() string {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(b)
+}
+
+func equalSecret(a, b string) bool {
+	return a != "" && subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// Server is the global management service.
+type Server struct {
+	Root      string
+	Instances *instances.Manager
+	Proxies   *proxyhub.Hub
+	// Exec drives instances: their workbench entries and previews.
+	Exec instances.ExecController
+	// Preview takes a picture of a running instance's browser; nil uses the
+	// instance's own controller.
+	Preview func(ctx context.Context, configPath string) ([]byte, string, error)
+	// Web is the built interface.
+	Web fs.FS
+
+	origin  string
+	token   string
+	session string
+
+	ticketMu sync.Mutex
+	tickets  map[string]time.Time
+
+	ops      instanceOperations
+	lifetime context.Context
+}
+
+func (s *Server) issueTicket() string {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	now := time.Now()
+	if s.tickets == nil {
+		s.tickets = map[string]time.Time{}
+	}
+	for t, expires := range s.tickets {
+		if now.After(expires) {
+			delete(s.tickets, t)
+		}
+	}
+	t := randomToken()
+	s.tickets[t] = now.Add(time.Minute)
+	return t
+}
+
+// redeem spends a ticket, valid or not.
+func (s *Server) redeem(t string) bool {
+	s.ticketMu.Lock()
+	defer s.ticketMu.Unlock()
+	expires, ok := s.tickets[t]
+	delete(s.tickets, t)
+	return ok && time.Now().Before(expires)
+}
+
+func jsonReply(w http.ResponseWriter, v any) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, "响应编码失败", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write(append(data, '\n'))
+}
+
+func requestError(w http.ResponseWriter, err error) {
+	diagnostics.Log("warn", "hub", err.Error())
+	http.Error(w, err.Error(), http.StatusBadRequest)
+}
+
+// readJSON decodes one JSON object of at most limit bytes.
+func readJSON(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, "需要 JSON 请求", http.StatusUnsupportedMediaType)
+		return false
+	}
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		http.Error(w, "请求格式无效", http.StatusBadRequest)
+		return false
+	}
+	if d.Decode(&struct{}{}) != io.EOF {
+		http.Error(w, "请求体只能包含一个 JSON 值", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+// Handler serves the API and the interface. It checks the host, the session
+// and, for every change, the origin.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, map[string]bool{"ready": true}) })
+	mux.HandleFunc("POST /api/launch", s.launch)
+	mux.HandleFunc("POST /api/session", s.openSession)
+	s.routes(mux)
+	if s.Web != nil {
+		files := http.FileServer(http.FS(s.Web))
+		mux.HandleFunc("GET /", func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/" || r.URL.Path == "/index.html" {
+				// The workbench's page is index.html; this one is hub.html.
+				http.ServeFileFS(w, r, s.Web, "hub.html")
+				return
+			}
+			files.ServeHTTP(w, r)
+		})
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin, _ := url.Parse(s.origin)
+		if origin == nil || r.Host != origin.Host {
+			http.Error(w, "Host refused", http.StatusForbidden)
+			return
+		}
+		h := w.Header()
+		h.Set("Cache-Control", "no-store")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get("Origin") != s.origin {
+			http.Error(w, "Origin refused", http.StatusForbidden)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/launch" && r.URL.Path != "/api/session" {
+			c, err := r.Cookie(cookieName)
+			if err != nil || !equalSecret(c.Value, s.session) {
+				http.Error(w, "请从 Cage 重新打开全局管理", http.StatusUnauthorized)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// launch gives a local program that knows the token an entry address.
+func (s *Server) launch(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	if !readJSON(w, r, &in, 1024) {
+		return
+	}
+	if !equalSecret(in.Token, s.token) {
+		http.Error(w, "Launcher refused", http.StatusUnauthorized)
+		return
+	}
+	jsonReply(w, map[string]string{"url": s.origin + "/#" + s.issueTicket()})
+}
+
+// openSession turns a ticket into the session cookie.
+func (s *Server) openSession(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	if !readJSON(w, r, &in, 1024) {
+		return
+	}
+	if !s.redeem(in.Token) {
+		http.Error(w, "访问凭证无效，请从 Cage 重新打开全局管理。", http.StatusUnauthorized)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
+	jsonReply(w, map[string]bool{"ok": true})
+}
+
+func listen(root string) (net.Listener, int, error) {
+	for port := firstPort; port < firstPort+portCount; port++ {
+		if l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", port)); err == nil {
+			return l, port, nil
+		}
+	}
+	var saved struct {
+		Port int `json:"port"`
+	}
+	if b, err := os.ReadFile(filepath.Join(Dir(root), portFile)); err == nil && json.Unmarshal(b, &saved) == nil && saved.Port >= 1024 {
+		if l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", saved.Port)); err == nil {
+			return l, saved.Port, nil
+		}
+	}
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, 0, fmt.Errorf("无法在本机回环地址上监听全局管理端口：%w", err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	data, _ := json.Marshal(map[string]int{"port": port})
+	_ = managedproxy.Write(filepath.Join(Dir(root), portFile), data)
+	return l, port, nil
+}
+
+// Serve runs the service of root in the foreground until it is stopped or
+// signalled. Only one runs per root.
+func Serve(root, exe string) error {
+	dir := Dir(root)
+	if err := host.EnsurePrivateDir(dir); err != nil {
+		return err
+	}
+	store := diagnostics.New(dir)
+	diagnostics.SetDefault(store)
+	lock, err := workbench.LockFile(filepath.Join(dir, lockName))
+	if err != nil {
+		if errors.Is(err, workbench.ErrLocked) {
+			return errors.New("全局管理已经在运行")
+		}
+		return err
+	}
+	defer lock.Close()
+	_ = os.Remove(filepath.Join(dir, controlFile))
+	listener, port, err := listen(root)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	web, err := workbench.WebAssets()
+	if err != nil {
+		return err
+	}
+	m, hub := Managers(root, exe)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	s := &Server{
+		Root: root, Instances: m, Proxies: hub, Exec: instances.ExecController{Exe: exe},
+		Web: web, origin: fmt.Sprintf("http://localhost:%d", port), token: randomToken(), session: randomToken(),
+		lifetime: ctx,
+	}
+	record, _ := json.Marshal(Record{Port: port, Token: s.token, PID: os.Getpid()})
+	if err := managedproxy.Write(filepath.Join(dir, controlFile), record); err != nil {
+		return err
+	}
+	defer os.Remove(filepath.Join(dir, controlFile))
+	diagnostics.Log("info", "hub", "service started")
+	go s.startProxyCore()
+	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+	}()
+	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
+
+// startProxyCore brings the shared core up with the service, so instances
+// started later find their proxies. A failure is shown in proxy management.
+func (s *Server) startProxyCore() {
+	ctx, cancel := context.WithTimeout(s.lifetime, time.Minute)
+	defer cancel()
+	st, err := s.Proxies.Status(ctx)
+	if err != nil || len(st.Proxies) == 0 || st.Running || !st.CoreAvailable {
+		return
+	}
+	if err := s.Proxies.Start(ctx); err != nil {
+		diagnostics.Log("error", "hub", "代理核心启动失败："+err.Error())
+	}
+}

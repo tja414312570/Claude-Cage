@@ -1,9 +1,12 @@
 package instances
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,4 +134,37 @@ func (t *Tail) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return string(t.buf)
+}
+
+// WorkbenchURL starts the instance's workbench service when needed and
+// returns its one-time entry address, as `cage desktop --json` prints it.
+func (c ExecController) WorkbenchURL(ctx context.Context, profile string) (string, error) {
+	var out bytes.Buffer
+	errOut := &Tail{Max: 2000}
+	runErr := c.run(ctx, profile, &out, errOut, "desktop", "--json")
+	var reply struct {
+		Status  string `json:"status"`
+		URL     string `json:"url"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(out.Bytes()), &reply) != nil {
+		if message := strings.TrimSpace(errOut.String()); message != "" {
+			return "", errors.New(message)
+		}
+		if runErr != nil {
+			return "", runErr
+		}
+		return "", errors.New("实例工作台没有返回入口地址")
+	}
+	if reply.URL == "" {
+		if reply.Message != "" {
+			return "", errors.New(reply.Message)
+		}
+		return "", errors.New("实例工作台没有返回入口地址")
+	}
+	u, err := url.Parse(reply.URL)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "localhost" || u.User != nil {
+		return "", errors.New("实例工作台返回了无效的入口地址")
+	}
+	return reply.URL, nil
 }
