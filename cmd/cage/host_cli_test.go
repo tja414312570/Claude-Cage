@@ -22,7 +22,8 @@ func TestClaudeArgumentRouting(t *testing.T) {
 		{[]string{"sarah", "-p", "stop", "--output-format", "json"}, true},
 		{[]string{"工作", "mcp", "--help"}, true},
 		{[]string{"sarah", "--", "-p", ""}, true},
-		{[]string{"mcp", "--help"}, true}, // names are resolved by the authenticated controller
+		{[]string{"notes", "--help"}, true}, // names are resolved by the authenticated controller
+		{[]string{"mcp", "--help"}, false},  // a command, not an account name
 	} {
 		got, named, err := cageArgs(tc.args)
 		if err != nil || named != tc.named || !slices.Equal(got, tc.args) {
