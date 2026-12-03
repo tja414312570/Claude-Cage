@@ -141,6 +141,28 @@ func TestRemoveSourceRefusesOneInUse(t *testing.T) {
 	}
 }
 
+func TestDeleteRefusesAProxyInUse(t *testing.T) {
+	h := testHub(t)
+	seed(t, h, proxy("aabb0001", "Work", 18100))
+	h.UsedBy = func(id string) ([]string, error) {
+		if id == "aabb0001" {
+			return []string{"alpha", "beta"}, nil
+		}
+		return nil, nil
+	}
+	err := h.Delete(t.Context(), "Work")
+	if err == nil || !strings.Contains(err.Error(), "alpha") || !strings.Contains(err.Error(), "beta") {
+		t.Fatalf("deleted a proxy instances use: %v", err)
+	}
+	if s, _ := h.Load(); len(s.Listeners) != 1 {
+		t.Error("the proxy is gone")
+	}
+	st, _ := h.Status(t.Context())
+	if len(st.Proxies) != 1 || len(st.Proxies[0].UsedBy) != 2 {
+		t.Errorf("status users: %+v", st.Proxies)
+	}
+}
+
 func TestAddSourceInputChecks(t *testing.T) {
 	h := testHub(t)
 	for name, call := range map[string]func() error{
