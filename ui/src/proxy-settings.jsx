@@ -1153,7 +1153,14 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         </div>
       )}
       {setupStepsStrip}
-      {!initializing && getClientContext().mode === "local" && <LocalConfigImport busy={busy} onImport={id => mutate("import-local", { id })} />}
+      {proxy.bound && (
+        <div role="status" className="error-message proxy-bound-notice">
+          {proxy.bound.missing
+            ? tr("这个实例绑定的代理已被删除，外网保持关闭。请在全局管理的实例管理中为它更换代理。")
+            : tr("这个实例的所有流量都经过全局管理中的代理“{0}”（本机端口 {1}）。节点、订阅和代理核心请在全局管理的代理管理中修改。", proxy.bound.name, proxy.bound.port)}
+        </div>
+      )}
+      {!initializing && !proxy.bound && getClientContext().mode === "local" && <LocalConfigImport busy={busy} onImport={id => mutate("import-local", { id })} />}
       {!initializing && helpSection}
       {(!initializing || needsMigration) && (
         <div className="proxy-summary">

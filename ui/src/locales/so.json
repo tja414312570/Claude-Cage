@@ -3750,5 +3750,7 @@
   "全局管理与 Cage 桌面应用使用同一个界面语言设置。": "Maamulka guud iyo barnaamijka desktop-ka Cage waxay isticmaalaan isla dejinta luqadda is-dhexgalka.",
   "数据目录": "Galka xogta",
   "系统": "Nidaamka",
-  "每个实例的虚拟机、指纹和登录状态互相独立；所有实例共用代理管理中的节点库和代理核心。": "Mashiinka virtual-ka ah, faraha gaarka ah iyo xaaladaha gelitaanka instance kasta way ka madax bannaan yihiin; dhammaan instance-yadu waxay wadaagaan maktabadda node-yada iyo core-ka proxy-ga ee maamulka proxy-ga."
+  "每个实例的虚拟机、指纹和登录状态互相独立；所有实例共用代理管理中的节点库和代理核心。": "Mashiinka virtual-ka ah, faraha gaarka ah iyo xaaladaha gelitaanka instance kasta way ka madax bannaan yihiin; dhammaan instance-yadu waxay wadaagaan maktabadda node-yada iyo core-ka proxy-ga ee maamulka proxy-ga.",
+  "这个实例绑定的代理已被删除，外网保持关闭。请在全局管理的实例管理中为它更换代理。": "Proxy-ga ku xiran instance-kan waa la tirtiray; shabakadda dibadda way xiran tahay. Ku beddel proxy-giisa maamulka instance-yada ee maamulka guud.",
+  "这个实例的所有流量都经过全局管理中的代理“{0}”（本机端口 {1}）。节点、订阅和代理核心请在全局管理的代理管理中修改。": "Dhammaan taraafikada instance-kan waxay maraan proxy-ga «{0}» ee maamulka guud (dekedda maxalliga ah {1}). Ku beddel node-yada, subscription-yada iyo core-ka proxy-ga maamulka proxy-ga ee maamulka guud."
 }

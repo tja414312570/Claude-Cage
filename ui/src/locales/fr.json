@@ -3750,5 +3750,7 @@
   "全局管理与 Cage 桌面应用使用同一个界面语言设置。": "La gestion globale et l'application de bureau Cage utilisent le même réglage de langue de l'interface.",
   "数据目录": "Dossier des données",
   "系统": "Système",
-  "每个实例的虚拟机、指纹和登录状态互相独立；所有实例共用代理管理中的节点库和代理核心。": "La machine virtuelle, l'empreinte et les connexions de chaque instance sont indépendantes ; toutes les instances partagent la bibliothèque de nœuds et le noyau du proxy de la gestion du proxy."
+  "每个实例的虚拟机、指纹和登录状态互相独立；所有实例共用代理管理中的节点库和代理核心。": "La machine virtuelle, l'empreinte et les connexions de chaque instance sont indépendantes ; toutes les instances partagent la bibliothèque de nœuds et le noyau du proxy de la gestion du proxy.",
+  "这个实例绑定的代理已被删除，外网保持关闭。请在全局管理的实例管理中为它更换代理。": "Le proxy lié à cette instance a été supprimé ; le réseau externe reste fermé. Changez son proxy dans la gestion des instances de la gestion globale.",
+  "这个实例的所有流量都经过全局管理中的代理“{0}”（本机端口 {1}）。节点、订阅和代理核心请在全局管理的代理管理中修改。": "Tout le trafic de cette instance passe par le proxy « {0} » de la gestion globale (port local {1}). Modifiez les nœuds, les abonnements et le noyau du proxy dans la gestion du proxy de la gestion globale."
 }
