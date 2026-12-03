@@ -36,6 +36,7 @@ export function operationName(path = "", method = "GET") {
   if (path.startsWith("/environment/")) return "更新环境";
   if (path.startsWith("/input/files") || path.startsWith("/browser/files")) return "传递文件";
   if (path.startsWith("/tailscale")) return reading ? "读取 Tailscale 状态" : "操作 Tailscale";
+  if (path.startsWith("/instances")) return reading ? "读取实例列表" : "管理实例";
   if (path.startsWith("/browser")) return "操作浏览器";
   if (path === "/proxy/local-configs") return "查找本机代理配置";
   if (path === "/proxy/import-local") return "导入本机代理配置";
