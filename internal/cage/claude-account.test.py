@@ -441,6 +441,8 @@ printf '%s\\n' "$@"
             (helper.SubscriptionStatusError(private), "无法读取 Claude 订阅状态"),
             (helper.ClaudeCLINotInstalled(private), "未找到官方 Claude Code CLI"),
             (helper._runtime["RuntimePathConflict"](Path(private), Path(private)), "运行路径"),
+            (PermissionError(13, private, private), "PermissionError EACCES"),
+            (ValueError(private), "ValueError"),
             (OSError(private), "准备终端"),
         ]
         for error, message in cases:
