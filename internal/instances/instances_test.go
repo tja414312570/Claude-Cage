@@ -6,13 +6,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
 )
 
 type call struct{ op, profile string }
@@ -57,6 +58,10 @@ func (f *fakeController) Open(_ context.Context, profile string, _, _ io.Writer)
 	return nil
 }
 
+// Proxies "Tokyo" (port 18100) and "Osaka" (port 18101), saved in the shared
+// store without a core.
+var testProxies = map[string]managedproxy.Listener{}
+
 // newManager uses a short root: Lima's socket paths must fit under it.
 func newManager(t *testing.T) (*Manager, *fakeController) {
 	t.Helper()
@@ -65,9 +70,37 @@ func newManager(t *testing.T) (*Manager, *fakeController) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(root) })
+	root = filepath.Join(root, "c")
+	hub := &proxyhub.Hub{Root: root}
+	s := managedproxy.NewHubStore()
+	if err := s.Import("lib", "", []byte("proxies:\n- {name: tokyo, type: socks5, server: 192.0.2.1, port: 1080}\n- {name: osaka, type: socks5, server: 192.0.2.2, port: 1080}\n"), "", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	s.Listeners = []managedproxy.Listener{
+		{ID: "0000000a", Name: "Tokyo", Node: s.Sources[0].Nodes[0].ID, Port: 18100, Password: strings.Repeat("aa", 24)},
+		{ID: "0000000b", Name: "Osaka", Node: s.Sources[0].Nodes[1].ID, Port: 18101, Password: strings.Repeat("bb", 24)},
+	}
+	if err := os.MkdirAll(managedproxy.Dir(hub.Profile()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(hub.Profile()); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range s.Listeners {
+		testProxies[l.Name] = l
+	}
 	controller := &fakeController{states: map[string]State{}}
 	check := func(string) error { return nil }
-	return &Manager{Root: filepath.Join(root, "c"), Controller: controller, CheckPaths: check}, controller
+	return &Manager{Root: root, Controller: controller, CheckPaths: check, Proxies: hub}, controller
+}
+
+func create(t *testing.T, m *Manager, name string) Instance {
+	t.Helper()
+	inst, err := m.Create(name, "Tokyo")
+	if err != nil {
+		t.Fatalf("create %s: %v", name, err)
+	}
+	return inst
 }
 
 // A home directory this long still leaves room for Lima's longest socket.
@@ -86,7 +119,7 @@ func TestCreateFailsWhenLimaSocketPathsAreTooLong(t *testing.T) {
 	m, _ := newManager(t)
 	m.CheckPaths = nil
 	m.Root = filepath.Join(m.Root, strings.Repeat("d", 120))
-	if _, err := m.Create("alpha"); err == nil {
+	if _, err := m.Create("alpha", "Tokyo"); err == nil {
 		t.Fatal("created an instance whose sockets cannot fit")
 	}
 	if entries, _ := os.ReadDir(filepath.Join(m.Root, instancesDir)); len(entries) != 0 {
@@ -94,105 +127,96 @@ func TestCreateFailsWhenLimaSocketPathsAreTooLong(t *testing.T) {
 	}
 }
 
-func TestCreateWritesIndependentProfile(t *testing.T) {
+func TestCreateBindsTheInstanceToItsProxy(t *testing.T) {
 	m, _ := newManager(t)
-	a, err := m.Create("  工作  ")
+	a := create(t, m, "  工作  ")
+	b, err := m.Create("个人", "0000000b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := m.Create("个人")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.Name != "工作" || !validID(a.ID) || a.ID == b.ID {
+	if a.Name != "工作" || !validID(a.ID) || a.ID == b.ID || a.Proxy != "0000000a" || b.Proxy != "0000000b" {
 		t.Fatalf("instances: %+v %+v", a, b)
 	}
-	for _, inst := range []Instance{a, b} {
+	for inst, proxy := range map[Instance]managedproxy.Listener{a: testProxies["Tokyo"], b: testProxies["Osaka"]} {
 		cfg, err := cage.Load(m.ConfigPath(inst))
 		if err != nil {
 			t.Fatalf("%s config: %v", inst.Name, err)
 		}
-		port := proxyPortOf(m.Profile(inst))
-		if port < proxyPortFirst || port > proxyPortLast || !strings.Contains(cfg.ProxyURL, ":"+strconv.Itoa(port)) {
-			t.Errorf("%s: port %d, proxy %s", inst.Name, port, cfg.ProxyURL)
+		if cfg.ProxyURL != proxy.Endpoint() || cfg.ProxyRevision != managedproxy.BoundRevision(proxy) {
+			t.Errorf("%s points at %s", inst.Name, cfg.ProxyURL)
 		}
-	}
-	if proxyPortOf(m.Profile(a)) == proxyPortOf(m.Profile(b)) {
-		t.Errorf("two instances share proxy port %d", proxyPortOf(m.Profile(a)))
-	}
-	if proxyPortOf(m.Profile(a)) == proxyPortOf(m.Root) {
-		t.Error("an instance took the default profile's port")
-	}
-	auth := func(inst Instance) string { return readAuth(t, m.Profile(inst)) }
-	if auth(a) == auth(b) {
-		t.Error("instances share a proxy credential")
+		// The shared check of the gate accepts what was written.
+		if err := cfg.RequireManagedProxy(m.Profile(inst)); err != nil {
+			t.Errorf("%s: %v", inst.Name, err)
+		}
+		if _, err := os.Stat(filepath.Join(managedproxy.Dir(m.Profile(inst)), "sources.json")); !os.IsNotExist(err) {
+			t.Errorf("%s has a proxy store of its own", inst.Name)
+		}
 	}
 }
 
-func readAuth(t *testing.T, profile string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(profile, "proxy", "sources.json"))
-	if err != nil {
-		t.Fatal(err)
+func TestCreateNeedsAProxy(t *testing.T) {
+	m, _ := newManager(t)
+	for _, proxy := range []string{"", "nowhere"} {
+		if _, err := m.Create("x", proxy); err == nil {
+			t.Errorf("created with proxy %q", proxy)
+		}
 	}
-	_, after, ok := strings.Cut(string(b), `"auth": "`)
-	if !ok {
-		t.Fatalf("no auth in %s", b)
+	if entries, _ := os.ReadDir(filepath.Join(m.Root, instancesDir)); len(entries) != 0 {
+		t.Errorf("a refused create left %v", entries)
 	}
-	return after[:strings.Index(after, `"`)]
 }
 
 func TestCreateRejectsBadAndDuplicateNames(t *testing.T) {
 	m, _ := newManager(t)
-	if _, err := m.Create("Work"); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"", "   ", "work", "WORK", "default", "Default", "a\nb", strings.Repeat("长", maxNameRunes+1)} {
-		if _, err := m.Create(name); err == nil {
+	create(t, m, "Work")
+	for _, name := range []string{"", "   ", "work", "WORK", "a\nb", strings.Repeat("长", maxNameRunes+1)} {
+		if _, err := m.Create(name, "Tokyo"); err == nil {
 			t.Errorf("accepted %q", name)
 		}
 	}
 	list, err := m.List(context.Background())
-	if err != nil || len(list) != 2 {
+	if err != nil || len(list) != 1 {
 		t.Fatalf("list: %+v %v", list, err)
+	}
+}
+
+func TestNoDefaultInstance(t *testing.T) {
+	m, _ := newManager(t)
+	if list, _ := m.List(context.Background()); len(list) != 0 {
+		t.Errorf("an empty manager lists %+v", list)
+	}
+	if _, err := m.Resolve("default"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("default: %v", err)
 	}
 }
 
 func TestResolve(t *testing.T) {
 	m, _ := newManager(t)
-	a, _ := m.Create("alpha")
-	b, _ := m.Create("beta")
-	for selector, want := range map[string]string{
-		a.ID: a.ID, "ALPHA": a.ID, "Beta": b.ID, "default": DefaultID, "DEFAULT": DefaultID, a.ID[:4]: a.ID,
-	} {
+	a := create(t, m, "alpha")
+	b := create(t, m, "beta")
+	for selector, want := range map[string]string{a.ID: a.ID, "ALPHA": a.ID, "Beta": b.ID, a.ID[:4]: a.ID} {
 		got, err := m.Resolve(selector)
 		if err != nil || got.ID != want {
 			t.Errorf("%q: %+v %v", selector, got, err)
 		}
 	}
-	if _, err := m.Resolve("nothing"); !errors.Is(err, ErrNotFound) {
-		t.Errorf("unknown: %v", err)
-	}
-	if _, err := m.Resolve(""); !errors.Is(err, ErrNotFound) {
-		t.Errorf("empty: %v", err)
-	}
-	if _, err := m.Resolve("a"); err == nil { // single character: no prefix match
-		t.Error("one-character prefix matched")
+	for _, selector := range []string{"nothing", "", "a"} {
+		if _, err := m.Resolve(selector); err == nil {
+			t.Errorf("%q resolved", selector)
+		}
 	}
 }
 
 func TestRename(t *testing.T) {
 	m, _ := newManager(t)
-	a, _ := m.Create("alpha")
-	m.Create("beta")
+	a := create(t, m, "alpha")
+	create(t, m, "beta")
 	if _, err := m.Rename("alpha", "beta"); err == nil {
 		t.Error("renamed onto another instance's name")
 	}
-	if _, err := m.Rename("default", "x"); err == nil {
-		t.Error("renamed the default instance")
-	}
 	got, err := m.Rename(a.ID, "gamma")
-	if err != nil || got.Name != "gamma" || got.ID != a.ID {
+	if err != nil || got.Name != "gamma" || got.ID != a.ID || got.Proxy != a.Proxy {
 		t.Fatalf("rename: %+v %v", got, err)
 	}
 	if _, err := m.Rename("gamma", "GAMMA"); err != nil {
@@ -202,7 +226,7 @@ func TestRename(t *testing.T) {
 
 func TestStartStopUseTheInstanceProfile(t *testing.T) {
 	m, fake := newManager(t)
-	a, _ := m.Create("alpha")
+	a := create(t, m, "alpha")
 	ctx := context.Background()
 	if err := m.Start(ctx, "alpha", io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
@@ -210,31 +234,69 @@ func TestStartStopUseTheInstanceProfile(t *testing.T) {
 	if err := m.Stop(ctx, a.ID, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Start(ctx, "default", io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	want := []call{{"start", m.Profile(a)}, {"stop", m.Profile(a)}, {"start", filepath.Clean(m.Root)}}
-	if len(fake.calls) != len(want) {
+	want := []call{{"start", m.Profile(a)}, {"stop", m.Profile(a)}}
+	if len(fake.calls) != len(want) || fake.calls[0] != want[0] || fake.calls[1] != want[1] {
 		t.Fatalf("calls: %+v", fake.calls)
-	}
-	for i := range want {
-		if fake.calls[i] != want[i] {
-			t.Errorf("call %d: %+v, want %+v", i, fake.calls[i], want[i])
-		}
 	}
 	if err := m.Start(ctx, "missing", io.Discard, io.Discard); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown instance: %v", err)
 	}
 }
 
+func TestSetProxyRebindsAStoppedInstance(t *testing.T) {
+	m, fake := newManager(t)
+	a := create(t, m, "alpha")
+	ctx := context.Background()
+	fake.states[m.Profile(a)] = State{VM: true}
+	if _, err := m.SetProxy(ctx, "alpha", "Osaka"); err == nil {
+		t.Error("rebound a running instance")
+	}
+	fake.states[m.Profile(a)] = State{}
+	got, err := m.SetProxy(ctx, "alpha", "Osaka")
+	if err != nil || got.Proxy != "0000000b" {
+		t.Fatalf("set proxy: %+v %v", got, err)
+	}
+	cfg, _ := cage.Load(m.ConfigPath(a))
+	if cfg.ProxyURL != testProxies["Osaka"].Endpoint() {
+		t.Errorf("config still points at %s", cfg.ProxyURL)
+	}
+	if users, _ := m.ProxyUsers("0000000a"); len(users) != 0 {
+		t.Errorf("Tokyo still used by %v", users)
+	}
+	if users, _ := m.ProxyUsers("0000000b"); len(users) != 1 || users[0] != "alpha" {
+		t.Errorf("Osaka users %v", users)
+	}
+}
+
+func TestListShowsTheBoundProxy(t *testing.T) {
+	m, fake := newManager(t)
+	a := create(t, m, "alpha")
+	fake.states[m.Profile(a)] = State{Service: true, VM: true}
+	list, err := m.List(context.Background())
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list: %+v %v", list, err)
+	}
+	if got := list[0]; got.ProxyName != "Tokyo" || got.ProxyPort != 18100 || got.ProxyProblem != "" || !got.State.VM {
+		t.Errorf("info: %+v", got)
+	}
+	// The proxy is deleted in proxy management: the list says why it is offline.
+	hub := m.Proxies.(*proxyhub.Hub)
+	s, _ := hub.Load()
+	s.Listeners = []managedproxy.Listener{}
+	if err := s.Save(hub.Profile()); err != nil {
+		t.Fatal(err)
+	}
+	list, _ = m.List(context.Background())
+	if list[0].ProxyProblem == "" {
+		t.Error("a deleted proxy is not reported")
+	}
+}
+
 func TestDelete(t *testing.T) {
 	m, fake := newManager(t)
-	a, _ := m.Create("alpha")
-	b, _ := m.Create("beta")
+	a := create(t, m, "alpha")
+	b := create(t, m, "beta")
 	ctx := context.Background()
-	if err := m.Delete(ctx, "default"); err == nil {
-		t.Error("deleted the default instance")
-	}
 	fake.states[m.Profile(a)] = State{VM: true}
 	if err := m.Delete(ctx, "alpha"); err == nil || !strings.Contains(err.Error(), "运行") {
 		t.Errorf("deleted a running instance: %v", err)
@@ -255,16 +317,18 @@ func TestDelete(t *testing.T) {
 	if _, err := os.Stat(m.Profile(b)); err != nil {
 		t.Errorf("another instance was touched: %v", err)
 	}
-	// The name and the proxy port are free again.
-	c, err := m.Create("alpha")
-	if err != nil || proxyPortOf(m.Profile(c)) == proxyPortOf(m.Profile(b)) {
-		t.Errorf("recreate: %+v %v", c, err)
+	if users, _ := m.ProxyUsers("0000000a"); len(users) != 1 || users[0] != "beta" {
+		t.Errorf("users after delete: %v", users)
+	}
+	// Deleting an instance never touches the shared proxy.
+	if _, err := m.Proxies.Find("Tokyo"); err != nil {
+		t.Errorf("the proxy went with the instance: %v", err)
 	}
 }
 
 func TestDeleteRefusesWhenStateUnknown(t *testing.T) {
 	m, fake := newManager(t)
-	a, _ := m.Create("alpha")
+	a := create(t, m, "alpha")
 	fake.failing = errors.New("cannot probe")
 	if err := m.Delete(context.Background(), "alpha"); err == nil {
 		t.Error("deleted an instance whose state is unknown")
@@ -276,7 +340,7 @@ func TestDeleteRefusesWhenStateUnknown(t *testing.T) {
 
 func TestInterruptedDeleteCanFinish(t *testing.T) {
 	m, _ := newManager(t)
-	a, _ := m.Create("alpha")
+	a := create(t, m, "alpha")
 	if err := m.mutate(func(reg *registry) error { reg.Instances[0].Deleting = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +358,7 @@ func TestInterruptedDeleteCanFinish(t *testing.T) {
 
 func TestRemoveProfileKeepsUserChosenDirectories(t *testing.T) {
 	root := t.TempDir()
-	profile := filepath.Join(root, "instances", "abcd1234")
+	profile := filepath.Join(root, "inst", "abcd12")
 	mine := filepath.Join(root, "my-project")
 	for _, dir := range []string{profile, mine} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -304,13 +368,13 @@ func TestRemoveProfileKeepsUserChosenDirectories(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(profile, "environment.json"), []byte(`{"directory": `+quote(mine)+`}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := removeProfile(profile, "abcd1234"); err != nil {
+	if err := removeProfile(profile, "abcd12"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(mine); err != nil {
 		t.Errorf("a directory the user chose was removed: %v", err)
 	}
-	if err := removeProfile(filepath.Join(root, "instances", "other"), "abcd1234"); err == nil {
+	if err := removeProfile(filepath.Join(root, "inst", "other"), "abcd12"); err == nil {
 		t.Error("removed a profile whose directory does not match the id")
 	}
 }
@@ -321,7 +385,7 @@ func quote(s string) string {
 
 func TestClone(t *testing.T) {
 	m, fake := newManager(t)
-	src, _ := m.Create("alpha")
+	src := create(t, m, "alpha")
 	ctx := context.Background()
 	var cloned [][2]string
 	m.Cloner = func(_ context.Context, from, to string) error {
@@ -329,37 +393,37 @@ func TestClone(t *testing.T) {
 		return os.WriteFile(filepath.Join(to, "vm-copied"), nil, 0o600)
 	}
 	fake.states[m.Profile(src)] = State{Service: true}
-	if _, err := m.Clone(ctx, "alpha", "copy"); err == nil {
+	if _, err := m.Clone(ctx, "alpha", "copy", "Osaka"); err == nil {
 		t.Error("cloned a running instance")
 	}
-	if len(cloned) != 0 {
-		t.Error("the cloner ran for a running instance")
-	}
 	fake.states[m.Profile(src)] = State{}
-	dst, err := m.Clone(ctx, "alpha", "copy")
+	if _, err := m.Clone(ctx, "alpha", "copy", ""); err == nil {
+		t.Error("cloned without choosing a proxy")
+	}
+	if len(cloned) != 0 {
+		t.Error("the cloner ran for a refused copy")
+	}
+	dst, err := m.Clone(ctx, "alpha", "copy", "Osaka")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if dst.ClonedFrom != src.ID || len(cloned) != 1 || cloned[0] != [2]string{m.Profile(src), m.Profile(dst)} {
+	if dst.ClonedFrom != src.ID || dst.Cloning || dst.Proxy != "0000000b" || len(cloned) != 1 || cloned[0] != [2]string{m.Profile(src), m.Profile(dst)} {
 		t.Errorf("clone: %+v %v", dst, cloned)
-	}
-	if proxyPortOf(m.Profile(dst)) == proxyPortOf(m.Profile(src)) || readAuth(t, m.Profile(dst)) == readAuth(t, m.Profile(src)) {
-		t.Error("the copy shares the source's proxy port or credential")
 	}
 	if _, err := os.Stat(filepath.Join(m.Profile(dst), "vm-copied")); err != nil {
 		t.Error(err)
 	}
-	got, _ := m.Resolve("copy")
-	if got.ClonedFrom != src.ID {
-		t.Errorf("not recorded: %+v", got)
+	cfg, _ := cage.Load(m.ConfigPath(dst))
+	if cfg.ProxyURL != testProxies["Osaka"].Endpoint() {
+		t.Errorf("the copy leaves through %s", cfg.ProxyURL)
 	}
 }
 
 func TestFailedCloneLeavesNothingBehind(t *testing.T) {
 	m, _ := newManager(t)
-	m.Create("alpha")
+	create(t, m, "alpha")
 	m.Cloner = func(context.Context, string, string) error { return ErrNoVM }
-	if _, err := m.Clone(context.Background(), "alpha", "copy"); !errors.Is(err, ErrNoVM) {
+	if _, err := m.Clone(context.Background(), "alpha", "copy", "Tokyo"); !errors.Is(err, ErrNoVM) {
 		t.Fatalf("error: %v", err)
 	}
 	if _, err := m.Resolve("copy"); !errors.Is(err, ErrNotFound) {
@@ -371,26 +435,21 @@ func TestFailedCloneLeavesNothingBehind(t *testing.T) {
 	}
 }
 
-func TestListReportsStateAndPorts(t *testing.T) {
-	m, fake := newManager(t)
-	a, _ := m.Create("alpha")
-	fake.states[m.Profile(a)] = State{Service: true, VM: true}
-	list, err := m.List(context.Background())
-	if err != nil {
+func TestUnfinishedCloneCannotStart(t *testing.T) {
+	m, _ := newManager(t)
+	create(t, m, "alpha")
+	if err := m.mutate(func(reg *registry) error { reg.Instances[0].Cloning = true; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if len(list) != 2 || !list[0].Default || list[0].Profile != filepath.Clean(m.Root) || list[1].ID != a.ID {
-		t.Fatalf("list: %+v", list)
-	}
-	if !list[1].State.VM || list[0].State.Running() || list[1].ProxyPort == 0 {
-		t.Errorf("states: %+v", list)
+	if err := m.Start(context.Background(), "alpha", io.Discard, io.Discard); err == nil {
+		t.Error("started a copy whose virtual machine is incomplete")
 	}
 }
 
 func TestConcurrentCreatesStayDistinct(t *testing.T) {
 	m, _ := newManager(t)
 	// Two managers on one root, as two `cage` processes would be.
-	other := &Manager{Root: m.Root, Controller: m.Controller, CheckPaths: m.CheckPaths}
+	other := &Manager{Root: m.Root, Controller: m.Controller, CheckPaths: m.CheckPaths, Proxies: m.Proxies}
 	var wg sync.WaitGroup
 	names := []string{"a", "b", "c", "d", "e", "f"}
 	for i, name := range names {
@@ -401,35 +460,28 @@ func TestConcurrentCreatesStayDistinct(t *testing.T) {
 			if i%2 == 1 {
 				manager = other
 			}
-			if _, err := manager.Create(name); err != nil {
+			if _, err := manager.Create(name, "Tokyo"); err != nil {
 				t.Errorf("%s: %v", name, err)
 			}
 		}()
 	}
 	wg.Wait()
 	list, err := m.List(context.Background())
-	if err != nil || len(list) != len(names)+1 {
+	if err != nil || len(list) != len(names) {
 		t.Fatalf("list: %d %v", len(list), err)
 	}
-	ports := map[int]string{}
-	for _, info := range list {
-		if prior, dup := ports[info.ProxyPort]; dup {
-			t.Errorf("%s and %s share port %d", prior, info.Name, info.ProxyPort)
-		}
-		ports[info.ProxyPort] = info.Name
+	if users, _ := m.ProxyUsers("0000000a"); len(users) != len(names) {
+		t.Errorf("Tokyo users: %v", users)
 	}
 }
 
 func TestCorruptRegistryIsNotOverwritten(t *testing.T) {
 	m, _ := newManager(t)
-	if err := os.MkdirAll(m.Root, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	path := filepath.Join(m.Root, registryFile)
 	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Create("alpha"); err == nil {
+	if _, err := m.Create("alpha", "Tokyo"); err == nil {
 		t.Error("created over a corrupt registry")
 	}
 	if b, _ := os.ReadFile(path); string(b) != "{not json" {
@@ -443,9 +495,6 @@ func TestCorruptRegistryIsNotOverwritten(t *testing.T) {
 
 func TestStaleLockIsBroken(t *testing.T) {
 	m, _ := newManager(t)
-	if err := os.MkdirAll(m.Root, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	lock := filepath.Join(m.Root, lockFile)
 	if err := os.WriteFile(lock, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -454,7 +503,7 @@ func TestStaleLockIsBroken(t *testing.T) {
 	if err := os.Chtimes(lock, old, old); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Create("alpha"); err != nil {
+	if _, err := m.Create("alpha", "Tokyo"); err != nil {
 		t.Errorf("stale lock blocked a create: %v", err)
 	}
 }

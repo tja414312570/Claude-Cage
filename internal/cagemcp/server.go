@@ -23,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
+	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
@@ -31,13 +32,30 @@ import (
 type Instances interface {
 	List(ctx context.Context) ([]instances.Info, error)
 	Resolve(selector string) (instances.Instance, error)
-	Create(name string) (instances.Instance, error)
+	Create(name, proxy string) (instances.Instance, error)
 	Rename(selector, name string) (instances.Instance, error)
 	Start(ctx context.Context, selector string, out, errOut io.Writer) error
 	Stop(ctx context.Context, selector string, out, errOut io.Writer) error
-	Clone(ctx context.Context, selector, name string) (instances.Instance, error)
+	Clone(ctx context.Context, selector, name, proxy string) (instances.Instance, error)
+	SetProxy(ctx context.Context, selector, proxy string) (instances.Instance, error)
 	Delete(ctx context.Context, selector string) error
 	ConfigPath(inst instances.Instance) string
+}
+
+// Proxies is what the server needs from proxy management. Nothing it returns
+// carries a proxy's password.
+type Proxies interface {
+	Status(ctx context.Context) (proxyhub.Status, error)
+	Nodes() ([]proxyhub.NodeView, error)
+	Create(ctx context.Context, name, node string) (proxyhub.ProxyView, error)
+	SetNode(ctx context.Context, selector, node string) (proxyhub.ProxyView, error)
+	Delete(ctx context.Context, selector string) error
+	Delay(ctx context.Context, node string) (int, error)
+	AddSource(ctx context.Context, name, url string, content []byte, interval int) (proxyhub.SourceView, error)
+	RefreshSource(ctx context.Context, id string) (proxyhub.SourceView, error)
+	Start(ctx context.Context) error
+	Stop() error
+	Restart(ctx context.Context) error
 }
 
 // Caller runs one named agent operation on the instance whose configuration
@@ -52,7 +70,9 @@ func LocalCaller(ctx context.Context, configPath, operation string, input json.R
 // Server is the MCP server. Create it with New.
 type Server struct {
 	Instances Instances
-	Call      Caller
+	// Proxies is proxy management; nil leaves its tools out.
+	Proxies Proxies
+	Call    Caller
 }
 
 // blockedOperation reports why an operation is not offered over MCP, or "".
@@ -68,10 +88,6 @@ func blockedOperation(name string) string {
 	return ""
 }
 
-type instanceInput struct {
-	Instance string `json:"instance,omitempty" jsonschema:"instance id or name; default is the default environment"`
-}
-
 // Run serves one client on the given transport until it disconnects.
 func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {
 	return s.build().Run(ctx, transport)
@@ -80,6 +96,9 @@ func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {
 func (s *Server) build() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "claude-cage", Version: version.Version}, nil)
 	s.registerInstanceTools(server)
+	if s.Proxies != nil {
+		s.registerProxyTools(server)
+	}
 	s.registerCageTools(server)
 	s.registerBrowserTools(server)
 	return server
@@ -97,10 +116,11 @@ func jsonResult(data any) (*mcp.CallToolResult, any, error) {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}}, nil, nil
 }
 
-// resolve finds the instance a call is for.
+// resolve finds the instance a call is for. Every call names one: there is
+// no default instance.
 func (s *Server) resolve(selector string) (instances.Instance, error) {
 	if strings.TrimSpace(selector) == "" {
-		selector = instances.DefaultID
+		return instances.Instance{}, errors.New("instance is required: use instance_list to find one")
 	}
 	return s.Instances.Resolve(selector)
 }
@@ -134,8 +154,13 @@ func tail(text string, limit int) string {
 
 // ---- instances ----
 
-type nameInput struct {
-	Name string `json:"name" jsonschema:"name of the new instance"`
+type createInput struct {
+	Name  string `json:"name" jsonschema:"name of the new instance"`
+	Proxy string `json:"proxy" jsonschema:"id or name of the proxy (from proxy_status) all of the instance's traffic leaves through"`
+}
+type setProxyInput struct {
+	Instance string `json:"instance" jsonschema:"stopped instance"`
+	Proxy    string `json:"proxy" jsonschema:"id or name of its new proxy"`
 }
 type selectorInput struct {
 	Instance string `json:"instance" jsonschema:"instance id, name, or a unique start of its id"`
@@ -143,6 +168,7 @@ type selectorInput struct {
 type cloneInput struct {
 	Instance string `json:"instance" jsonschema:"stopped instance to copy"`
 	Name     string `json:"name" jsonschema:"name of the copy"`
+	Proxy    string `json:"proxy" jsonschema:"id or name of the proxy the copy uses"`
 }
 type renameInput struct {
 	Instance string `json:"instance"`
@@ -167,9 +193,19 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "instance_create",
-		Description: "Make an empty instance. Starting it for the first time builds its environment. It has its own network egress to configure.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in nameInput) (*mcp.CallToolResult, any, error) {
-		inst, err := s.Instances.Create(in.Name)
+		Description: "Make an empty instance bound to a proxy of proxy management. Starting it for the first time builds its environment; all of its traffic leaves through the proxy.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createInput) (*mcp.CallToolResult, any, error) {
+		inst, err := s.Instances.Create(in.Name, in.Proxy)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(inst)
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "instance_set_proxy",
+		Description: "Bind a stopped instance to another proxy. Its next start checks the network again.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setProxyInput) (*mcp.CallToolResult, any, error) {
+		inst, err := s.Instances.SetProxy(ctx, in.Instance, in.Proxy)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -198,9 +234,9 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 	}
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "instance_clone",
-		Description: "Copy a stopped instance's virtual machine into a new instance. The copy has no network egress until one is configured for it.",
+		Description: "Copy a stopped instance's virtual machine into a new instance bound to the given proxy, with a new machine identity.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cloneInput) (*mcp.CallToolResult, any, error) {
-		inst, err := s.Instances.Clone(ctx, in.Instance, in.Name)
+		inst, err := s.Instances.Clone(ctx, in.Instance, in.Name, in.Proxy)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -237,7 +273,7 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 // ---- Cage operations ----
 
 type operationInput struct {
-	Instance  string          `json:"instance,omitempty" jsonschema:"instance id or name; default is the default environment"`
+	Instance  string          `json:"instance,omitempty" jsonschema:"instance id or name (required; see instance_list)"`
 	Operation string          `json:"operation" jsonschema:"operation name from cage_operations, e.g. status or proxy.status"`
 	Input     json.RawMessage `json:"input,omitempty" jsonschema:"JSON object with the operation's fields"`
 }
@@ -281,7 +317,7 @@ func (s *Server) registerCageTools(server *mcp.Server) {
 // ---- browser ----
 
 type tabInput struct {
-	Instance string `json:"instance,omitempty" jsonschema:"instance id or name; default is the default environment"`
+	Instance string `json:"instance,omitempty" jsonschema:"instance id or name (required; see instance_list)"`
 	Tab      string `json:"tab,omitempty" jsonschema:"tab id from browser_tabs; default is the active tab"`
 }
 type openInput struct {

@@ -28,10 +28,8 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
-
-// DefaultID names the profile every Cage has: the root itself.
-const DefaultID = "default"
 
 const (
 	registryFile = "instances.json"
@@ -53,6 +51,9 @@ type Instance struct {
 	// Cloning marks a copy whose virtual machine is still being copied. It
 	// cannot be started; if the copy was interrupted it can only be deleted.
 	Cloning bool `json:"cloning,omitempty"`
+	// Proxy is the id of the shared proxy the instance is bound to. All of
+	// its traffic leaves through it.
+	Proxy string `json:"proxy,omitempty"`
 }
 
 type registry struct {
@@ -79,7 +80,18 @@ type Info struct {
 	State   State  `json:"state"`
 	// StateError is why State could not be read; State is then unreliable.
 	StateError string `json:"state_error,omitempty"`
-	ProxyPort  int    `json:"proxy_port,omitempty"`
+	// The bound proxy as the instance sees it.
+	ProxyName    string `json:"proxy_name,omitempty"`
+	ProxyPort    int    `json:"proxy_port,omitempty"`
+	ProxyProblem string `json:"proxy_problem,omitempty"`
+}
+
+// Proxies is the proxy management an instance is bound through.
+type Proxies interface {
+	// Find resolves a proxy by id or name, with its password.
+	Find(selector string) (managedproxy.Listener, error)
+	// Profile is the shared core's profile, recorded in every binding.
+	Profile() string
 }
 
 // Controller starts, stops and inspects the processes of a profile.
@@ -99,6 +111,7 @@ type Manager struct {
 	Root       string
 	Controller Controller
 	Cloner     Cloner
+	Proxies    Proxies
 	// CheckPaths validates a new profile's Lima socket paths; nil uses the
 	// real check, cage.ValidateProfileLimaSocketPaths.
 	CheckPaths func(profile string) error
@@ -120,9 +133,6 @@ func (m *Manager) now() time.Time {
 
 // Profile is the directory of the instance's profile.
 func (m *Manager) Profile(inst Instance) string {
-	if inst.ID == DefaultID {
-		return filepath.Clean(m.Root)
-	}
 	return filepath.Join(m.Root, instancesDir, inst.ID)
 }
 
@@ -130,8 +140,6 @@ func (m *Manager) Profile(inst Instance) string {
 func (m *Manager) ConfigPath(inst Instance) string {
 	return filepath.Join(m.Profile(inst), "config.json")
 }
-
-func defaultInstance() Instance { return Instance{ID: DefaultID, Name: DefaultID} }
 
 func (m *Manager) loadRegistry() (registry, error) {
 	var reg registry
@@ -145,7 +153,7 @@ func (m *Manager) loadRegistry() (registry, error) {
 	if len(b) > registryMax || json.Unmarshal(b, &reg) != nil || reg.Version != 1 {
 		return reg, errors.New("实例清单已损坏，现有文件未修改；请从备份恢复")
 	}
-	seen := map[string]bool{DefaultID: true}
+	seen := map[string]bool{}
 	for _, inst := range reg.Instances {
 		if !validID(inst.ID) || seen[inst.ID] {
 			return reg, errors.New("实例清单已损坏，现有文件未修改；请从备份恢复")
@@ -271,9 +279,6 @@ func validName(name string) (string, error) {
 			return "", errors.New("实例名称不能包含控制字符")
 		}
 	}
-	if strings.EqualFold(name, DefaultID) {
-		return "", errors.New("“default”是默认实例的名称，请换一个")
-	}
 	return name, nil
 }
 
@@ -291,9 +296,6 @@ func (reg registry) find(selector string) (Instance, error) {
 	selector = strings.TrimSpace(selector)
 	if selector == "" {
 		return Instance{}, ErrNotFound
-	}
-	if strings.EqualFold(selector, DefaultID) {
-		return defaultInstance(), nil
 	}
 	for _, inst := range reg.Instances {
 		if inst.ID == selector {
@@ -331,18 +333,18 @@ func (m *Manager) Resolve(selector string) (Instance, error) {
 	return reg.find(selector)
 }
 
-// List is the default instance first, then the others by creation time.
+// List is every instance by creation time.
 func (m *Manager) List(ctx context.Context) ([]Info, error) {
 	reg, err := m.loadRegistry()
 	if err != nil {
 		return nil, err
 	}
-	all := append([]Instance{defaultInstance()}, reg.Instances...)
-	sort.SliceStable(all[1:], func(i, j int) bool { return all[1+i].Created < all[1+j].Created })
+	all := append([]Instance(nil), reg.Instances...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].Created < all[j].Created })
 	out := make([]Info, len(all))
 	var wg sync.WaitGroup
 	for i, inst := range all {
-		out[i] = Info{Instance: inst, Default: inst.ID == DefaultID, Profile: m.Profile(inst)}
+		out[i] = Info{Instance: inst, Profile: m.Profile(inst)}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -353,20 +355,35 @@ func (m *Manager) List(ctx context.Context) ([]Info, error) {
 			if err != nil {
 				out[i].StateError = err.Error()
 			}
-			out[i].ProxyPort = proxyPortOf(out[i].Profile)
+			out[i].ProxyName, out[i].ProxyPort, out[i].ProxyProblem = boundProxyOf(out[i].Profile)
 		}()
 	}
 	wg.Wait()
 	return out, nil
 }
 
-// Create makes an empty instance: its own configuration and proxy port, no
-// virtual machine yet. The first `start` builds the environment, which the
-// user configures (proxy, region) before it can reach the network.
-func (m *Manager) Create(name string) (Instance, error) { return m.create(name, false) }
+// Create makes an empty instance bound to a proxy of proxy management, with
+// no virtual machine yet. The first `start` builds the environment; all of
+// its traffic leaves through that proxy.
+func (m *Manager) Create(name, proxy string) (Instance, error) { return m.create(name, proxy, false) }
 
-func (m *Manager) create(name string, cloning bool) (Instance, error) {
+// resolveProxy finds the proxy an instance is to be bound to.
+func (m *Manager) resolveProxy(selector string) (managedproxy.Listener, error) {
+	if m.Proxies == nil {
+		return managedproxy.Listener{}, errors.New("代理管理不可用")
+	}
+	if strings.TrimSpace(selector) == "" {
+		return managedproxy.Listener{}, errors.New("请为实例选择一个代理；可在代理管理中新建")
+	}
+	return m.Proxies.Find(selector)
+}
+
+func (m *Manager) create(name, proxy string, cloning bool) (Instance, error) {
 	name, err := validName(name)
+	if err != nil {
+		return Instance{}, err
+	}
+	listener, err := m.resolveProxy(proxy)
 	if err != nil {
 		return Instance{}, err
 	}
@@ -387,8 +404,8 @@ func (m *Manager) create(name string, cloning bool) (Instance, error) {
 		if err != nil {
 			return err
 		}
-		inst = Instance{ID: id, Name: name, Created: m.now().UTC().Format(time.RFC3339), Cloning: cloning}
-		if err = m.initProfile(inst, reg); err != nil {
+		inst = Instance{ID: id, Name: name, Created: m.now().UTC().Format(time.RFC3339), Cloning: cloning, Proxy: listener.ID}
+		if err = m.initProfile(inst, reg, listener); err != nil {
 			_ = os.RemoveAll(m.Profile(inst))
 			return err
 		}
@@ -409,9 +426,6 @@ func (m *Manager) Rename(selector, name string) (Instance, error) {
 		inst, err := reg.find(selector)
 		if err != nil {
 			return err
-		}
-		if inst.ID == DefaultID {
-			return errors.New("默认实例不能改名")
 		}
 		if reg.nameTaken(name, inst.ID) {
 			return fmt.Errorf("已有名为“%s”的实例", name)
@@ -500,9 +514,6 @@ func (m *Manager) Delete(ctx context.Context, selector string) error {
 	if err != nil {
 		return err
 	}
-	if inst.ID == DefaultID {
-		return errors.New("默认实例不能删除")
-	}
 	profile := m.Profile(inst)
 	if err = m.requireStopped(ctx, inst); err != nil {
 		return err
@@ -557,7 +568,7 @@ func removeProfile(profile, id string) error {
 // Clone copies the stopped instance's virtual machine into a new instance.
 // The copy gets its own machine identity, proxy port and (empty) proxy
 // configuration: it has no network until the user configures its egress.
-func (m *Manager) Clone(ctx context.Context, selector, name string) (Instance, error) {
+func (m *Manager) Clone(ctx context.Context, selector, name, proxy string) (Instance, error) {
 	if m.Cloner == nil {
 		return Instance{}, errors.New("此版本不支持复制实例")
 	}
@@ -566,6 +577,9 @@ func (m *Manager) Clone(ctx context.Context, selector, name string) (Instance, e
 		return Instance{}, err
 	}
 	if _, err = validName(name); err != nil {
+		return Instance{}, err
+	}
+	if _, err = m.resolveProxy(proxy); err != nil {
 		return Instance{}, err
 	}
 	if err = m.requireStopped(ctx, src); err != nil {
@@ -577,7 +591,7 @@ func (m *Manager) Clone(ctx context.Context, selector, name string) (Instance, e
 	if _, err = cage.GetStorageLocation(m.Profile(src)); err != nil {
 		return Instance{}, err
 	}
-	dst, err := m.create(name, true)
+	dst, err := m.create(name, proxy, true)
 	if err != nil {
 		return Instance{}, err
 	}

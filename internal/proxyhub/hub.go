@@ -40,6 +40,9 @@ type Hub struct {
 	Fetch func(ctx context.Context, url string) (data []byte, usage string, err error)
 	// PortFree reports whether nothing listens on a port; nil checks it.
 	PortFree func(port int) bool
+	// UsedBy names the instances bound to a proxy; a proxy in use cannot be
+	// deleted. Nil means no instance is known.
+	UsedBy func(proxyID string) ([]string, error)
 
 	mu sync.Mutex
 }
@@ -159,6 +162,8 @@ type ProxyView struct {
 	NodeName string    `json:"node_name"`
 	Port     int       `json:"port"`
 	Created  time.Time `json:"created"`
+	// UsedBy are the instances bound to it.
+	UsedBy []string `json:"used_by,omitempty"`
 	// Problem says why the proxy rejects every connection.
 	Problem string `json:"problem,omitempty"`
 }
@@ -210,6 +215,11 @@ func (h *Hub) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	st := Status{Proxies: views(s), NodeCount: s.Count(), Checked: time.Now().UTC()}
+	if h.UsedBy != nil {
+		for i := range st.Proxies {
+			st.Proxies[i].UsedBy, _ = h.UsedBy(st.Proxies[i].ID)
+		}
+	}
 	_, coreErr := managedproxy.CorePath()
 	st.CoreAvailable = coreErr == nil
 	if coreErr != nil {
@@ -527,12 +537,21 @@ func (h *Hub) Rename(selector, name string) (ProxyView, error) {
 	return renamed, err
 }
 
-// Delete closes a proxy's port. Instances using it lose their network.
+// Delete closes the port of a proxy no instance is bound to.
 func (h *Hub) Delete(ctx context.Context, selector string) error {
 	return h.transaction(func(s *managedproxy.Store) error {
 		l, err := findProxy(*s, selector)
 		if err != nil {
 			return err
+		}
+		if h.UsedBy != nil {
+			users, err := h.UsedBy(l.ID)
+			if err != nil {
+				return fmt.Errorf("无法确认哪些实例在使用这个代理：%w", err)
+			}
+			if len(users) > 0 {
+				return fmt.Errorf("实例“%s”正在使用代理“%s”，请先给它们换一个代理或删除它们", strings.Join(users, "”“"), l.Name)
+			}
 		}
 		next := *s
 		next.Listeners = nil

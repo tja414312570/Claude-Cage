@@ -37,13 +37,10 @@ func RootFor(profile string) (string, error) {
 	return DefaultRoot()
 }
 
-// IDOf is the id of the instance whose profile is profile under root: the
-// default instance's for the root itself, "" for a profile that is neither.
+// IDOf is the id of the instance whose profile is profile under root, ""
+// for a profile that is not an instance.
 func IDOf(root, profile string) string {
 	profile = filepath.Clean(profile)
-	if profile == filepath.Clean(root) {
-		return DefaultID
-	}
 	if filepath.Dir(profile) == filepath.Join(filepath.Clean(root), instancesDir) && validID(filepath.Base(profile)) {
 		return filepath.Base(profile)
 	}

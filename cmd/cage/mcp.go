@@ -12,6 +12,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cagemcp"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/hubserver"
 )
 
 const mcpHelp = `cage mcp   Let a local AI tool manage Cage over MCP (stdio).
@@ -47,7 +48,8 @@ func runMCP(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	server := &cagemcp.Server{Instances: newInstanceManager(root), Call: cagemcp.LocalCaller}
+	m, hub := hubserver.Managers(root, "")
+	server := &cagemcp.Server{Instances: m, Proxies: hub, Call: cagemcp.LocalCaller}
 	if err = server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {
 		return fail(err)
 	}

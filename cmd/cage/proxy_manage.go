@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/hubserver"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
 )
@@ -46,7 +47,9 @@ func newProxyHub() (*proxyhub.Hub, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &proxyhub.Hub{Root: root}, nil
+	// Wired to the instances, so a proxy one of them uses cannot be deleted.
+	_, hub := hubserver.Managers(root, "")
+	return hub, nil
 }
 
 func runProxy(args []string, stdout, stderr io.Writer) int {

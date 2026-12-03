@@ -16,43 +16,56 @@ import (
 	"golang.org/x/term"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/hubserver"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
-	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
 const instanceHelp = `cage instance COMMAND   Run several independent Cage environments at once.
-Every instance has its own virtual machine, proxy, network egress, fingerprint
-and logins. The default profile (~/.claude-cage) is the instance "default".
+Every instance has its own virtual machine, fingerprint and logins, and is
+bound to one proxy of proxy management (see cage proxy): all of its traffic
+leaves through it, and instances may share a proxy.
 
-  cage instance list [--json]            List instances and what runs
-  cage instance create NAME              Make an empty instance; start it to build the environment
-  cage instance start SELECTOR           Start it and wait until its environment is ready
-  cage instance stop SELECTOR            Stop its environment and background service
-  cage instance restart SELECTOR         Stop, then start
-  cage instance open SELECTOR            Bring its workbench window forward
-  cage instance clone SELECTOR NAME      Copy a stopped instance's virtual machine; configure
-                                         the copy's network egress before it can go online
-  cage instance rename SELECTOR NAME     Change its name
-  cage instance delete SELECTOR [--yes]  Delete a stopped instance with its disk and data
+  cage instance list [--json]                   List instances, their proxy and what runs
+  cage instance create NAME --proxy PROXY       Make an empty instance; start it to build the environment
+  cage instance start SELECTOR                  Start it and wait until its environment is ready
+  cage instance stop SELECTOR                   Stop its environment and background service
+  cage instance restart SELECTOR                Stop, then start
+  cage instance open SELECTOR                   Open its workbench window
+  cage instance set-proxy SELECTOR PROXY        Bind a stopped instance to another proxy
+  cage instance clone SELECTOR NAME --proxy PROXY
+                                                Copy a stopped instance's virtual machine, with a
+                                                new machine identity, bound to PROXY
+  cage instance rename SELECTOR NAME            Change its name
+  cage instance delete SELECTOR [--yes]         Delete a stopped instance with its disk and data
 
-SELECTOR is an instance's id, name, or a unique start of its id.
-CLAUDE_CAGE_INSTANCES overrides the folder that holds the instance list.
+SELECTOR is an instance's id, name, or a unique start of its id; PROXY a
+proxy's id or name. CLAUDE_CAGE_INSTANCES overrides the data folder.
 `
 
-// instanceRoot is the folder of the default profile, which also holds the
-// instance list. It does not follow CLAUDE_CAGE_CONFIG: that names one
-// instance, and the commands here manage all of them.
+// instanceRoot is the folder of global management, which holds the instance
+// list and proxy management. It does not follow CLAUDE_CAGE_CONFIG: that
+// names one instance, and the commands here manage all of them.
 func instanceRoot() (string, error) { return instances.DefaultRoot() }
 
 func newInstanceManager(root string) *instances.Manager {
-	return &instances.Manager{
-		Root: root,
-		Controller: instances.ExecController{Probe: func(profile string) (instances.State, error) {
-			state, err := workbench.ProfileState(profile)
-			return instances.State{Service: state.Service, VM: state.VM}, err
-		}},
-		Cloner: instances.ExecCloner(""),
+	m, _ := hubserver.Managers(root, "")
+	return m
+}
+
+// takeFlag removes "--name VALUE" from args.
+func takeFlag(args []string, name string) (rest []string, value string, ok bool) {
+	for i := 0; i < len(args); i++ {
+		if args[i] == name {
+			if i+1 >= len(args) {
+				return nil, "", false
+			}
+			value = args[i+1]
+			i++
+			continue
+		}
+		rest = append(rest, args[i])
 	}
+	return rest, value, true
 }
 
 func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
@@ -84,11 +97,12 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 		}
 		runErr = listInstances(ctx, m, stdout, asJSON)
 	case "create":
-		if len(rest) != 1 {
-			return usage("create NAME")
+		names, proxy, ok := takeFlag(rest, "--proxy")
+		if !ok || len(names) != 1 || proxy == "" {
+			return usage("create NAME --proxy PROXY")
 		}
 		var inst instances.Instance
-		if inst, runErr = m.Create(rest[0]); runErr == nil {
+		if inst, runErr = m.Create(names[0], proxy); runErr == nil {
 			fmt.Fprintf(stdout, "已创建实例“%s”（%s）。运行 cage instance start %s 构建并启动它。\n", inst.Name, inst.ID, inst.ID)
 		}
 	case "start":
@@ -113,21 +127,22 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 			return usage("open SELECTOR")
 		}
 		runErr = m.Open(ctx, rest[0], stdout, stderr)
+	case "set-proxy":
+		if len(rest) != 2 {
+			return usage("set-proxy SELECTOR PROXY")
+		}
+		var inst instances.Instance
+		if inst, runErr = m.SetProxy(ctx, rest[0], rest[1]); runErr == nil {
+			fmt.Fprintf(stdout, "实例“%s”已改用新的代理；下次启动时会重新检查网络。\n", inst.Name)
+		}
 	case "clone":
-		if len(rest) != 2 {
-			return usage("clone SELECTOR NAME")
+		names, proxy, ok := takeFlag(rest, "--proxy")
+		if !ok || len(names) != 2 || proxy == "" {
+			return usage("clone SELECTOR NAME --proxy PROXY")
 		}
 		var inst instances.Instance
-		if inst, runErr = m.Clone(ctx, rest[0], rest[1]); runErr == nil {
-			fmt.Fprintf(stdout, "已复制为实例“%s”（%s）。它还没有网络出口：启动前请为它单独配置代理。\n", inst.Name, inst.ID)
-		}
-	case "rename":
-		if len(rest) != 2 {
-			return usage("rename SELECTOR NAME")
-		}
-		var inst instances.Instance
-		if inst, runErr = m.Rename(rest[0], rest[1]); runErr == nil {
-			fmt.Fprintf(stdout, "实例 %s 现在叫“%s”。\n", inst.ID, inst.Name)
+		if inst, runErr = m.Clone(ctx, names[0], names[1], proxy); runErr == nil {
+			fmt.Fprintf(stdout, "已复制为实例“%s”（%s），它有新的机器标识，经所选代理联网。\n", inst.Name, inst.ID)
 		}
 	case "clone-vm":
 		// Internal: `clone` runs it in a child process, because it changes
@@ -136,6 +151,14 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 			return usage("clone-vm SOURCE_PROFILE NEW_PROFILE")
 		}
 		runErr = instances.CloneVM(ctx, rest[0], rest[1])
+	case "rename":
+		if len(rest) != 2 {
+			return usage("rename SELECTOR NAME")
+		}
+		var inst instances.Instance
+		if inst, runErr = m.Rename(rest[0], rest[1]); runErr == nil {
+			fmt.Fprintf(stdout, "实例 %s 现在叫“%s”。\n", inst.ID, inst.Name)
+		}
 	case "delete", "rm":
 		runErr = deleteInstance(ctx, m, rest, in, stdout, stderr)
 		if errors.Is(runErr, errInstanceUsage) {
@@ -162,10 +185,13 @@ func listInstances(ctx context.Context, m *instances.Manager, out io.Writer, asJ
 		return err
 	}
 	if asJSON {
+		if list == nil {
+			list = []instances.Info{}
+		}
 		return json.NewEncoder(out).Encode(list)
 	}
 	table := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(table, "ID\tNAME\tSTATE\tPROXY PORT\tFROM")
+	fmt.Fprintln(table, "ID\tNAME\tSTATE\tPROXY\tFROM")
 	for _, info := range list {
 		state := "stopped"
 		switch {
@@ -178,14 +204,20 @@ func listInstances(ctx context.Context, m *instances.Manager, out io.Writer, asJ
 		case info.State.Service:
 			state = "service only"
 		}
+		if info.Cloning {
+			state = "cloning"
+		}
 		if info.Deleting {
 			state = "deleting"
 		}
-		port := ""
+		proxy := info.ProxyName
 		if info.ProxyPort != 0 {
-			port = fmt.Sprint(info.ProxyPort)
+			proxy = fmt.Sprintf("%s (:%d)", info.ProxyName, info.ProxyPort)
 		}
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", info.ID, info.Name, state, port, info.ClonedFrom)
+		if info.ProxyProblem != "" {
+			proxy = strings.TrimSpace(proxy + " — " + info.ProxyProblem)
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", info.ID, info.Name, state, proxy, info.ClonedFrom)
 	}
 	return table.Flush()
 }

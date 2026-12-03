@@ -35,8 +35,8 @@ func (f *fakeInstances) Resolve(selector string) (instances.Instance, error) {
 	}
 	return instances.Instance{}, errors.New("no such instance")
 }
-func (f *fakeInstances) Create(name string) (instances.Instance, error) {
-	inst := instances.Instance{ID: "n1", Name: name}
+func (f *fakeInstances) Create(name, proxy string) (instances.Instance, error) {
+	inst := instances.Instance{ID: "n1", Name: name, Proxy: proxy}
 	f.list = append(f.list, inst)
 	return inst, nil
 }
@@ -49,7 +49,10 @@ func (f *fakeInstances) Start(_ context.Context, sel string, out, _ io.Writer) e
 	return nil
 }
 func (f *fakeInstances) Stop(context.Context, string, io.Writer, io.Writer) error { return nil }
-func (f *fakeInstances) Clone(context.Context, string, string) (instances.Instance, error) {
+func (f *fakeInstances) SetProxy(_ context.Context, sel, proxy string) (instances.Instance, error) {
+	return instances.Instance{ID: sel, Proxy: proxy}, nil
+}
+func (f *fakeInstances) Clone(context.Context, string, string, string) (instances.Instance, error) {
 	return instances.Instance{}, nil
 }
 func (f *fakeInstances) Delete(_ context.Context, id string) error {
@@ -64,7 +67,7 @@ type call struct {
 
 func connect(t *testing.T, reply func(call) (json.RawMessage, error)) (*mcp.ClientSession, *fakeInstances, *[]call) {
 	t.Helper()
-	fake := &fakeInstances{list: []instances.Instance{{ID: "default", Name: "default"}, {ID: "ab12cd", Name: "work"}}}
+	fake := &fakeInstances{list: []instances.Instance{{ID: "ab12cd", Name: "work"}}}
 	var calls []call
 	server := &Server{Instances: fake, Call: func(_ context.Context, config, op string, input json.RawMessage) (json.RawMessage, error) {
 		c := call{config, op, string(input)}
@@ -142,7 +145,10 @@ func TestBrowserToolsRunOnTheNamedInstance(t *testing.T) {
 	if _, err := run(t, s, "browser_click", map[string]any{"instance": "work", "x": 12, "y": 34, "double": true}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run(t, s, "browser_navigate", map[string]any{"url": "https://example.com"}); err != nil {
+	if r, err := run(t, s, "browser_navigate", map[string]any{"url": "https://example.com"}); err == nil && !r.IsError {
+		t.Fatal("a call without an instance ran: there is no default instance")
+	}
+	if _, err := run(t, s, "browser_navigate", map[string]any{"instance": "ab12cd", "url": "https://example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	c := *calls
@@ -154,7 +160,7 @@ func TestBrowserToolsRunOnTheNamedInstance(t *testing.T) {
 	if body["op"] != "click" || body["x"] != float64(12) || body["clickCount"] != float64(2) {
 		t.Fatalf("body = %v", body)
 	}
-	if c[1].config != "/cfg/default" || c[1].operation != "browser.navigate" || !strings.Contains(c[1].input, "example.com") {
+	if c[1].config != "/cfg/ab12cd" || c[1].operation != "browser.navigate" || !strings.Contains(c[1].input, "example.com") {
 		t.Fatalf("navigate = %+v", c[1])
 	}
 }
@@ -164,7 +170,7 @@ func TestScreenshotIsReturnedAsAnImage(t *testing.T) {
 	s, _, _ := connect(t, func(call) (json.RawMessage, error) {
 		return json.Marshal(map[string]string{"mime": "image/jpeg", "data": base64.StdEncoding.EncodeToString(raw)})
 	})
-	r, err := run(t, s, "browser_screenshot", nil)
+	r, err := run(t, s, "browser_screenshot", map[string]any{"instance": "work"})
 	if err != nil || r.IsError {
 		t.Fatal(err, r)
 	}
@@ -177,7 +183,7 @@ func TestScreenshotIsReturnedAsAnImage(t *testing.T) {
 func TestSensitiveOperationsAreRefused(t *testing.T) {
 	s, _, calls := connect(t, func(call) (json.RawMessage, error) { return json.RawMessage(`{}`), nil })
 	for _, name := range []string{"vault.get", "vault.change", "account.unlock", "browser.cookies", "mobile.pair", "native.submit", "client.hosts", "claude-accounts.get"} {
-		r, err := run(t, s, "cage_call", map[string]any{"operation": name})
+		r, err := run(t, s, "cage_call", map[string]any{"instance": "work", "operation": name})
 		if err == nil && !r.IsError {
 			t.Errorf("%s was run", name)
 		}
@@ -185,7 +191,7 @@ func TestSensitiveOperationsAreRefused(t *testing.T) {
 	if len(*calls) != 0 {
 		t.Fatalf("controller was called: %+v", *calls)
 	}
-	r, err := run(t, s, "cage_call", map[string]any{"operation": "status"})
+	r, err := run(t, s, "cage_call", map[string]any{"instance": "work", "operation": "status"})
 	if err != nil || r.IsError || len(*calls) != 1 {
 		t.Fatalf("status: %v %+v", err, r)
 	}
@@ -210,7 +216,7 @@ func TestOperationListHidesSensitiveOnes(t *testing.T) {
 
 func TestControllerErrorsReachTheClient(t *testing.T) {
 	s, _, _ := connect(t, func(call) (json.RawMessage, error) { return nil, errors.New("not running") })
-	r, err := run(t, s, "browser_snapshot", nil)
+	r, err := run(t, s, "browser_snapshot", map[string]any{"instance": "work"})
 	if err == nil && !r.IsError {
 		t.Fatal("error was swallowed")
 	}
