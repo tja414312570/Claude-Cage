@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,11 +180,9 @@ func startWindowsCore(ctx context.Context, profile string, s Store) error {
 	if err := stopWindowsCore(profile); err != nil {
 		return err
 	}
-	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", s.Port))
-	if err != nil {
-		return errors.New("Cage 代理端口已被占用，请更换独立端口")
+	if err := s.checkPortsFree(nil); err != nil {
+		return err
 	}
-	l.Close()
 	core, err := CorePath()
 	if err != nil {
 		return err

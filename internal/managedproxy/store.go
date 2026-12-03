@@ -61,6 +61,10 @@ type Store struct {
 	// applied, so a core restarted from this store keeps using them.
 	GuestDNS     []string `json:"guest_dns,omitempty"`
 	BootstrapDNS []string `json:"bootstrap_dns,omitempty"`
+	// Hub marks the shared store of this computer's proxy management: its
+	// core serves Listeners and has no port, selection or route of its own.
+	Hub       bool       `json:"hub,omitempty"`
+	Listeners []Listener `json:"listeners,omitempty"`
 
 	validatePending bool
 }
@@ -167,8 +171,15 @@ func parseStore(b []byte, missing bool) (Store, error) {
 	if missing {
 		return Store{Version: 1, Port: 17896, Auth: Token(), Sources: []Source{}}, nil
 	}
-	if len(b) > maxStoreSize || json.Unmarshal(b, &s) != nil || s.Version != 1 || s.Port < 1024 || s.Port > 65535 || len(s.Auth) != 48 {
+	if len(b) > maxStoreSize || json.Unmarshal(b, &s) != nil || s.Version != 1 || len(s.Auth) != 48 {
 		return s, errors.New("Cage 代理配置无效，请恢复私有配置备份")
+	}
+	// The shared store has no port of its own; every other store has one.
+	if s.Hub && s.Port != 0 || !s.Hub && (s.Port < 1024 || s.Port > 65535) {
+		return s, errors.New("Cage 代理配置无效，请恢复私有配置备份")
+	}
+	if err := s.validateHub(); err != nil {
+		return s, fmt.Errorf("Cage 代理配置无效：%w", err)
 	}
 	return s, nil
 }
@@ -466,6 +477,9 @@ func (s Store) Runtime(profile string) ([]byte, error) {
 }
 
 func (s Store) runtimeWithSocket(socketPath string) ([]byte, error) {
+	if s.Hub {
+		return s.hubRuntime(socketPath)
+	}
 	blocked := s.BlockedNodes()
 	hops, err := s.resolveRoute(blocked, 1)
 	if err != nil {

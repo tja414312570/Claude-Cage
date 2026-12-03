@@ -227,12 +227,17 @@ func runningStageError(err error) string {
 }
 
 func checkRunning(ctx context.Context, profile string, s Store) error {
-	if _, err := s.Route(); err != nil {
-		return err
+	if !s.Hub {
+		if _, err := s.Route(); err != nil {
+			return err
+		}
 	}
 	bound, err := BoundInterface(filepath.Join(Dir(profile), "config.yaml"))
 	if err != nil || bound == "" {
 		return &coreError{stage: "readiness.bound-interface", err: err}
+	}
+	if s.Hub {
+		return checkHubRunningSocket(ctx, Socket(profile), bound, s)
 	}
 	return checkRunningSocket(ctx, Socket(profile), bound, s)
 }
@@ -325,7 +330,15 @@ func Stop(profile string) error {
 	return nil
 }
 func Start(ctx context.Context, profile string, s Store) error {
-	if _, err := s.Route(); err != nil {
+	if s.Hub {
+		// The shared core has no route of its own: its listeners are.
+		if err := s.validateHub(); err != nil {
+			return err
+		}
+		if len(s.Listeners) == 0 {
+			return errors.New("还没有代理，代理核心无需运行")
+		}
+	} else if _, err := s.Route(); err != nil {
 		return err
 	}
 	if runtime.GOOS == "windows" {
@@ -352,11 +365,9 @@ func Start(ctx context.Context, profile string, s Store) error {
 		return err
 	}
 	// Never attach to or kill an unknown listener, even if it uses our port.
-	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", s.Port))
-	if err != nil {
-		return errors.New("Cage 代理端口已被占用，请更换独立端口")
+	if err := s.checkPortsFree(nil); err != nil {
+		return err
 	}
-	l.Close()
 	_, err = CorePath()
 	if err != nil {
 		return err
