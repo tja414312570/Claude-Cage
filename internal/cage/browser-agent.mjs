@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync, constants }
 import { open } from "node:fs/promises";
 import http from "node:http";
 import { auditBrowser } from "./browser-audit.mjs";
+import { automate } from "./browser-automate.mjs";
 import { saveHomepage } from "./browser-homepage.mjs";
 import { BrowserVault } from "./browser-vault.mjs";
 import { LoginBrowser, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
@@ -1074,6 +1075,8 @@ const server = http.createServer(async (req, res) => {
             throw new Error("Input target or text is invalid");
           await cdp("Input.insertText", { text: input.text }, await session(id));
           break;
+        case "/automate":
+          return automate(cdp, await session(id), input);
         case "/activate":
           await activate(id);
           break;

@@ -71,6 +71,38 @@ type browserInput struct {
 	Sequence       int                 `json:"sequence"`
 	SelectionStart int                 `json:"selectionStart,omitempty"`
 	SelectionEnd   int                 `json:"selectionEnd,omitempty"`
+	// Fields of the "automate" action.
+	Op         string   `json:"op,omitempty"`
+	Key        string   `json:"key,omitempty"`
+	Modifiers  []string `json:"modifiers,omitempty"`
+	ClickCount int      `json:"clickCount,omitempty"`
+}
+
+// validBrowserAutomation limits the automate action to the operations the
+// guest implements. The guest checks the values again.
+func validBrowserAutomation(input *browserInput) error {
+	switch input.Op {
+	case "snapshot", "screenshot":
+	case "click":
+		if input.X < 0 || input.Y < 0 || input.X > 20000 || input.Y > 20000 || input.ClickCount < 0 || input.ClickCount > 2 {
+			return errors.New("点击位置无效")
+		}
+	case "type":
+		if input.Text == "" || len(input.Text) > 8192 {
+			return errors.New("输入文字无效")
+		}
+	case "key":
+		if input.Key == "" || len(input.Key) > 16 || len(input.Modifiers) > 3 {
+			return errors.New("按键无效")
+		}
+	case "scroll":
+		if input.DeltaY < -5000 || input.DeltaY > 5000 || input.DeltaY == 0 {
+			return errors.New("滚动距离无效")
+		}
+	default:
+		return errors.New("自动化操作无效")
+	}
+	return nil
 }
 
 func (s *Server) browserClient() *browserClient {
@@ -153,6 +185,11 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 				if !validCookieKey(key) {
 					return nil, browserInputError{errors.New("所选 Cookie 无效")}
 				}
+			}
+		}
+		if action == "automate" {
+			if err := validBrowserAutomation(input); err != nil {
+				return nil, browserInputError{err}
 			}
 		}
 		if action == "history" {
