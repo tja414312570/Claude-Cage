@@ -28,7 +28,7 @@ func (s *Server) vnc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	address := "127.0.0.1:15900"
+	address := ""
 	if containerenv.Configured(s.profile) {
 		environment, err := containerenv.Load(s.profile)
 		if err != nil {
@@ -42,7 +42,17 @@ func (s *Server) vnc(w http.ResponseWriter, r *http.Request) {
 		}
 		address = state.VNCAddress
 	}
-	remote, e := (&net.Dialer{Timeout: 6 * time.Second}).DialContext(r.Context(), "tcp", address)
+	var remote net.Conn
+	var e error
+	if address == "" {
+		// Through this instance's SSH connection: with several instances
+		// running, a fixed host port would belong to only one of them.
+		dialContext, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		remote, e = s.dialGuestPort(dialContext, s.lifetimeContext(), 15900)
+		cancel()
+	} else {
+		remote, e = (&net.Dialer{Timeout: 6 * time.Second}).DialContext(r.Context(), "tcp", address)
+	}
 	if e != nil {
 		http.Error(w, "画面连接暂时不可用", 502)
 		return

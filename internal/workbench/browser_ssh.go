@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -11,11 +12,18 @@ import (
 // Browser control goes through this instance's authenticated SSH connection.
 // It never relies on a host port that another application or VM can occupy.
 func (s *Server) dialGuestBrowser(ctx context.Context, lifetime context.Context) (net.Conn, error) {
+	return s.dialGuestPort(ctx, lifetime, 18500)
+}
+
+// dialGuestPort reaches a loopback port inside the guest through the same
+// authenticated SSH connection, so no host port is used. Several instances
+// may run at once, and each guest has its own copy of every guest port.
+func (s *Server) dialGuestPort(ctx context.Context, lifetime context.Context, port int) (net.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	processContext, cancel := context.WithCancel(lifetime)
-	cmd := s.sshCommand(processContext, "-T", "-W", "127.0.0.1:18500", s.sshTarget())
+	cmd := s.sshCommand(processContext, "-T", "-W", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), s.sshTarget())
 	cmd.WaitDelay = 2 * time.Second
 	input, err := cmd.StdinPipe()
 	if err != nil {

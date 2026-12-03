@@ -344,7 +344,7 @@ func TestLimaEphemeralPorts(t *testing.T) {
 	if err != nil || inst.Config == nil {
 		t.Fatalf("inspect: %v %v", err, inst.Errors)
 	}
-	if n := len(inst.Config.PortForwards); n != 5 || inst.Config.PortForwards[0].GuestPort != 40000 {
+	if n := len(inst.Config.PortForwards); n != 6 || inst.Config.PortForwards[0].GuestPort != 40000 {
 		t.Errorf("port forwards: %+v", inst.Config.PortForwards)
 	}
 	def := limatype.PortForward{}
@@ -362,6 +362,7 @@ func TestLimaEphemeralPorts(t *testing.T) {
 		{Protocol: "tcp", Ip: "127.0.0.1", Port: 18962},
 		{Protocol: "tcp", Ip: "127.0.0.1", Port: 18080},
 		{Protocol: "tcp", Ip: "127.0.0.1", Port: 16080},
+		{Protocol: "tcp", Ip: "127.0.0.1", Port: 15900},
 	} {
 		got = nil
 		fw.OnEvent(cctx, nil, &api.Event{AddedLocalPorts: []*api.IPPort{p}})
@@ -375,18 +376,12 @@ func TestLimaEphemeralPorts(t *testing.T) {
 	if len(got) != 1 || got[0].Type == events.PortForwardEventNotForwarding {
 		t.Errorf("32767: %+v", got)
 	}
-	// The host's VNC reaches the guest's 15900 through Lima: forwarded.
-	got = nil
-	fw.OnEvent(cctx, nil, &api.Event{AddedLocalPorts: []*api.IPPort{{Protocol: "tcp", Ip: "127.0.0.1", Port: 15900}}})
-	if len(got) != 1 || got[0].Type == events.PortForwardEventNotForwarding {
-		t.Errorf("15900: %+v", got)
-	}
 
 	// Once there, not written again.
 	y := filepath.Join(inst.Dir, "lima.yaml")
 	before, _ := os.ReadFile(y)
 	l.Start(ctx, "p-12345678", io.Discard)
-	if after, _ := os.ReadFile(y); string(after) != string(before) || strings.Count(string(after), "ignore: true") != 4 {
+	if after, _ := os.ReadFile(y); string(after) != string(before) || strings.Count(string(after), "ignore: true") != 5 {
 		t.Errorf("rewritten:\n%s", after)
 	}
 }

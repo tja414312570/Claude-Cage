@@ -112,12 +112,12 @@ var ephemeralPorts = [2]int{32768, 60999}
 // to where it started.
 var hostToolsPort = [2]int{18962, 18962}
 
-// guestOnlyPorts are the guest's own services on its loopback that only
-// programs in the guest use: the editor (code-server, 18080) and the web
-// VNC client (websockify, 16080). Never forwarded: the host reaches neither
-// through its own loopback, and a forward would only hold that port on the
-// host, or fail when something there already holds it.
-var guestOnlyPorts = [][2]int{{16080, 16080}, {18080, 18080}}
+// guestOnlyPorts are the guest's own services on its loopback that the host
+// reaches, if at all, through SSH: the VNC server (Xtigervnc, 15900), the
+// editor (code-server, 18080) and the web VNC client (websockify, 16080).
+// Never forwarded: a forward would only hold that port on the host, or fail
+// when something there already holds it, as another running instance does.
+var guestOnlyPorts = [][2]int{{15900, 15900}, {16080, 16080}, {18080, 18080}}
 
 // ShellOpts is a command run in a running VM.
 type ShellOpts struct {

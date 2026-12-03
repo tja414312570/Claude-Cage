@@ -60,6 +60,8 @@ cage update-tools  Update the tools installed inside the environment
 cage install-cli   Install the terminal command for this user
 cage desktop       Open the unified Cage workbench (desktop launcher)
 cage agent         Discover and use the versioned, JSON-only external Agent interface
+cage instance      Run several independent environments at once: list, create, start,
+                   stop, restart, open, clone, rename, delete. See cage instance help
 cage serve         Run the private localhost control service in the foreground
 cage server-entry --json  Issue a private SSH remote connection entry
 cage container-configure --json  Configure a Linux container from JSON stdin
@@ -168,6 +170,9 @@ func run() int {
 	}
 	if args[0] == "agent" {
 		return runAgent(args[1:], os.Stdin, os.Stdout)
+	}
+	if args[0] == "instance" {
+		return runInstance(args[1:], os.Stdin, os.Stdout, os.Stderr)
 	}
 	if args[0] == "verify-web-assets" {
 		if len(args) != 1 {
