@@ -24,12 +24,12 @@ export async function hubApi(path, body) {
   return response.json();
 }
 
-// The entry address carries a one-time ticket after "#". It opens a session
+// The entry address carries a one-time ticket as "?t=". It opens a session
 // once and is removed from the address bar.
 export async function openSession() {
-  const ticket = location.hash.slice(1);
+  const ticket = new URLSearchParams(location.search).get("t");
   if (ticket) {
-    history.replaceState(null, "", location.pathname);
+    history.replaceState(null, "", location.pathname + location.hash);
     await hubApi("/session", { token: ticket });
   }
 }

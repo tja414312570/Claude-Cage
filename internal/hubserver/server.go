@@ -87,6 +87,10 @@ type Server struct {
 	lifetime context.Context
 }
 
+// ticketLife is how long an entry address works. It is spent on first use,
+// and it is long enough to pass the address on by hand.
+const ticketLife = 10 * time.Minute
+
 func (s *Server) issueTicket() string {
 	s.ticketMu.Lock()
 	defer s.ticketMu.Unlock()
@@ -100,17 +104,30 @@ func (s *Server) issueTicket() string {
 		}
 	}
 	t := randomToken()
-	s.tickets[t] = now.Add(time.Minute)
+	s.tickets[t] = now.Add(ticketLife)
 	return t
 }
 
-// redeem spends a ticket, valid or not.
+// redeem spends a ticket, valid or not, and records why one was refused.
 func (s *Server) redeem(t string) bool {
 	s.ticketMu.Lock()
 	defer s.ticketMu.Unlock()
 	expires, ok := s.tickets[t]
 	delete(s.tickets, t)
-	return ok && time.Now().Before(expires)
+	switch {
+	case !ok:
+		diagnostics.Log("warn", "hub", "入口凭证无效：不存在或已经用过")
+	case !time.Now().Before(expires):
+		diagnostics.Log("warn", "hub", "入口凭证无效：已过期 "+time.Since(expires).Round(time.Second).String())
+	default:
+		return true
+	}
+	return false
+}
+
+// setSession gives the browser the session cookie.
+func (s *Server) setSession(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
 }
 
 func jsonReply(w http.ResponseWriter, v any) {
@@ -205,7 +222,10 @@ func (s *Server) launch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Launcher refused", http.StatusUnauthorized)
 		return
 	}
-	jsonReply(w, map[string]string{"url": s.origin + "/#" + s.issueTicket()})
+	// In the query, not after "#": some programs that open links drop the
+	// fragment. The page's script spends it, so a link preview that only
+	// fetches the address does not.
+	jsonReply(w, map[string]string{"url": s.origin + "/?t=" + s.issueTicket()})
 }
 
 // openSession turns a ticket into the session cookie.
@@ -220,7 +240,7 @@ func (s *Server) openSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "访问凭证无效，请从 Cage 重新打开全局管理。", http.StatusUnauthorized)
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 86400 * 30})
+	s.setSession(w)
 	jsonReply(w, map[string]bool{"ok": true})
 }
 

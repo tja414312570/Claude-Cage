@@ -103,10 +103,14 @@ func TestLaunchTicketOpensOneSession(t *testing.T) {
 	}
 	w := do(s, "POST", "/api/launch", `{"token":"`+strings.Repeat("t", 64)+`"}`, false)
 	var launch struct{ URL string }
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &launch) != nil || !strings.HasPrefix(launch.URL, origin+"/#") {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &launch) != nil || !strings.HasPrefix(launch.URL, origin+"/?t=") {
 		t.Fatalf("launch: %d %s", w.Code, w.Body.String())
 	}
-	ticket := strings.TrimPrefix(launch.URL, origin+"/#")
+	ticket := strings.TrimPrefix(launch.URL, origin+"/?t=")
+	// A link preview fetches the address; that must not spend the ticket.
+	if w := do(s, "GET", "/?t="+ticket, "", false); w.Code != 200 || len(w.Result().Cookies()) != 0 {
+		t.Fatalf("fetching the entry address: %d %+v", w.Code, w.Result().Cookies())
+	}
 	w = do(s, "POST", "/api/session", `{"token":"`+ticket+`"}`, false)
 	cookies := w.Result().Cookies()
 	if w.Code != 200 || len(cookies) != 1 || cookies[0].Value != strings.Repeat("s", 64) || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
