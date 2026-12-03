@@ -12,7 +12,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
-	"github.com/Lee-xeo/Claude-Cage/internal/host"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
@@ -63,7 +63,7 @@ func (s *Server) instanceSettingsGet(w http.ResponseWriter, r *http.Request) {
 	memory := s.instanceMemoryObservation(profile, state.VM)
 	displayAllocation := allocation
 	if allocation.Automatic {
-		if memoryGiB, cpus, limitErr := allocation.Limits(host.WindowsAvailableMemory()); limitErr == nil {
+		if memoryGiB, cpus, limitErr := allocation.Limits(cage.SampleHostMemory()); limitErr == nil {
 			displayAllocation.MemoryGiB, displayAllocation.CPUs = memoryGiB, cpus
 		}
 		if observation, ok := memory.(cage.ResourceStatus); ok && observation.Maximum > 0 {
@@ -104,7 +104,7 @@ func (s *Server) instanceCreateDefaults(w http.ResponseWriter, r *http.Request) 
 	minDisk, maxDisk := cage.DiskBounds(s.Root, 0, 0)
 	jsonReply(w, map[string]any{
 		"automatic":      true,
-		"memory_gib":     cage.AutomaticMemoryGiB(maxMemory, host.WindowsAvailableMemory()),
+		"memory_gib":     cage.AutomaticMemoryGiB(maxMemory, cage.SampleHostMemory()),
 		"min_memory_gib": cage.MinMemoryGiB,
 		"max_memory_gib": maxMemory,
 		"cpus":           maxCPUs,
@@ -173,7 +173,7 @@ func (s *Server) instanceSettingsUpdate(w http.ResponseWriter, r *http.Request) 
 	}
 	if in.Resources != nil {
 		allocation := *in.Resources
-		if _, _, err = allocation.Limits(0); err != nil {
+		if _, _, err = allocation.Limits(cage.HostMemory{}); err != nil {
 			requestError(w, err)
 			return
 		}
