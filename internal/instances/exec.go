@@ -2,12 +2,14 @@ package instances
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // ExecController drives an instance by running this program's own commands
@@ -74,4 +76,59 @@ func (c ExecController) Stop(ctx context.Context, profile string, out, errOut io
 
 func (c ExecController) Open(ctx context.Context, profile string, out, errOut io.Writer) error {
 	return c.run(ctx, profile, out, errOut, "up")
+}
+
+// ExecCloner copies a virtual machine in a child process, `cage instance
+// clone-vm`. CloneVM sets this process's Lima home and profile variables,
+// which a process that keeps running (the workbench, the MCP server) must
+// not have changed under it.
+func ExecCloner(exe string) Cloner {
+	return func(ctx context.Context, src, dst string) error {
+		if exe == "" {
+			var err error
+			if exe, err = os.Executable(); err != nil {
+				return err
+			}
+		}
+		out := &Tail{Max: 2000}
+		cmd := exec.CommandContext(ctx, exe, "instance", "clone-vm", src, dst)
+		cmd.Env = envFor(os.Environ(), filepath.Join(dst, "config.json"))
+		cmd.Stdout, cmd.Stderr = out, out
+		if err := cmd.Run(); err != nil {
+			message := strings.TrimSpace(out.String())
+			switch {
+			case strings.Contains(message, ErrNoVM.Error()):
+				return ErrNoVM
+			case message != "":
+				return errors.New(message)
+			}
+			return err
+		}
+		return nil
+	}
+}
+
+// Tail keeps the last Max bytes written to it, for the end of a long command
+// output that explains how it failed.
+type Tail struct {
+	Max int
+
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (t *Tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if extra := len(t.buf) - t.Max; extra > 0 {
+		t.buf = append(t.buf[:0], t.buf[extra:]...)
+	}
+	return len(p), nil
+}
+
+func (t *Tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }

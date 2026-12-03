@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -43,16 +42,7 @@ CLAUDE_CAGE_INSTANCES overrides the folder that holds the instance list.
 // instanceRoot is the folder of the default profile, which also holds the
 // instance list. It does not follow CLAUDE_CAGE_CONFIG: that names one
 // instance, and the commands here manage all of them.
-func instanceRoot() (string, error) {
-	if root := os.Getenv("CLAUDE_CAGE_INSTANCES"); root != "" {
-		return filepath.Abs(root)
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(home, ".claude-cage"), nil
-}
+func instanceRoot() (string, error) { return instances.DefaultRoot() }
 
 func newInstanceManager(root string) *instances.Manager {
 	return &instances.Manager{
@@ -61,7 +51,7 @@ func newInstanceManager(root string) *instances.Manager {
 			state, err := workbench.ProfileState(profile)
 			return instances.State{Service: state.Service, VM: state.VM}, err
 		}},
-		Cloner: instances.CloneVM,
+		Cloner: instances.ExecCloner(""),
 	}
 }
 
@@ -139,6 +129,13 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 		if inst, runErr = m.Rename(rest[0], rest[1]); runErr == nil {
 			fmt.Fprintf(stdout, "实例 %s 现在叫“%s”。\n", inst.ID, inst.Name)
 		}
+	case "clone-vm":
+		// Internal: `clone` runs it in a child process, because it changes
+		// this process's Lima home. Both profiles are directories.
+		if len(rest) != 2 {
+			return usage("clone-vm SOURCE_PROFILE NEW_PROFILE")
+		}
+		runErr = instances.CloneVM(ctx, rest[0], rest[1])
 	case "delete", "rm":
 		runErr = deleteInstance(ctx, m, rest, in, stdout, stderr)
 		if errors.Is(runErr, errInstanceUsage) {

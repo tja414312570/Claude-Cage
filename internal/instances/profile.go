@@ -13,8 +13,9 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
-// vaultPointerFile must equal workbench.VaultPointerFile (a test checks it).
-const vaultPointerFile = "vault-path.json"
+// VaultPointerFile names, inside a profile, the password vault file that
+// profile shares with the default environment. The workbench reads it.
+const VaultPointerFile = "vault-path.json"
 
 // Proxy ports of new instances come from this range. The default profile
 // keeps 17896, and the control services take 17777 and up.
@@ -91,7 +92,7 @@ func (m *Manager) shareAccountAndVault(profile string) error {
 	if err != nil {
 		return err
 	}
-	return host.CreatePrivateFile(filepath.Join(profile, vaultPointerFile), pointer)
+	return host.CreatePrivateFile(filepath.Join(profile, VaultPointerFile), pointer)
 }
 
 // initProfile writes the first files of a new instance: a private directory,

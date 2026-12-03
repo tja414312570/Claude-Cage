@@ -5,15 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
-
-func TestVaultPointerNameMatchesWorkbench(t *testing.T) {
-	if vaultPointerFile != workbench.VaultPointerFile {
-		t.Fatalf("%q != %q", vaultPointerFile, workbench.VaultPointerFile)
-	}
-}
 
 func TestNewInstanceSharesAccountAndVault(t *testing.T) {
 	m, _ := newManager(t)
@@ -50,7 +42,7 @@ func TestNewInstanceSharesAccountAndVault(t *testing.T) {
 		t.Fatalf("record changed: %s", b)
 	}
 	var pointer struct{ Path string }
-	b, err = os.ReadFile(filepath.Join(m.Profile(inst), vaultPointerFile))
+	b, err = os.ReadFile(filepath.Join(m.Profile(inst), VaultPointerFile))
 	if err != nil || json.Unmarshal(b, &pointer) != nil || pointer.Path != filepath.Join(m.Root, "password-vault.json") {
 		t.Fatalf("pointer = %s, %v", b, err)
 	}
@@ -62,7 +54,7 @@ func TestNoAccountMeansNothingShared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = os.Stat(filepath.Join(m.Profile(inst), vaultPointerFile)); err == nil {
+	if _, err = os.Stat(filepath.Join(m.Profile(inst), VaultPointerFile)); err == nil {
 		t.Fatal("pointer written without an account")
 	}
 }

@@ -50,6 +50,9 @@ type Instance struct {
 	ClonedFrom string `json:"cloned_from,omitempty"`
 	// Deleting marks an instance whose removal began and may need finishing.
 	Deleting bool `json:"deleting,omitempty"`
+	// Cloning marks a copy whose virtual machine is still being copied. It
+	// cannot be started; if the copy was interrupted it can only be deleted.
+	Cloning bool `json:"cloning,omitempty"`
 }
 
 type registry struct {
@@ -360,7 +363,9 @@ func (m *Manager) List(ctx context.Context) ([]Info, error) {
 // Create makes an empty instance: its own configuration and proxy port, no
 // virtual machine yet. The first `start` builds the environment, which the
 // user configures (proxy, region) before it can reach the network.
-func (m *Manager) Create(name string) (Instance, error) {
+func (m *Manager) Create(name string) (Instance, error) { return m.create(name, false) }
+
+func (m *Manager) create(name string, cloning bool) (Instance, error) {
 	name, err := validName(name)
 	if err != nil {
 		return Instance{}, err
@@ -382,7 +387,7 @@ func (m *Manager) Create(name string) (Instance, error) {
 		if err != nil {
 			return err
 		}
-		inst = Instance{ID: id, Name: name, Created: m.now().UTC().Format(time.RFC3339)}
+		inst = Instance{ID: id, Name: name, Created: m.now().UTC().Format(time.RFC3339), Cloning: cloning}
 		if err = m.initProfile(inst, reg); err != nil {
 			_ = os.RemoveAll(m.Profile(inst))
 			return err
@@ -429,6 +434,9 @@ func (m *Manager) usable(selector string) (Instance, error) {
 	}
 	if inst.Deleting {
 		return inst, errors.New("这个实例正在删除，请重新执行删除")
+	}
+	if inst.Cloning {
+		return inst, errors.New("这个实例的虚拟机仍在复制，或上次复制没有完成；等它完成，或将它删除")
 	}
 	return inst, nil
 }
@@ -563,10 +571,13 @@ func (m *Manager) Clone(ctx context.Context, selector, name string) (Instance, e
 	if err = m.requireStopped(ctx, src); err != nil {
 		return Instance{}, err
 	}
-	if err = requireDefaultStorage(m.Profile(src)); err != nil {
+	// A source on a moved storage is fine: the copy is moved, or copied
+	// across disks, into the new instance's own default storage. The source
+	// storage must only be reachable.
+	if _, err = cage.GetStorageLocation(m.Profile(src)); err != nil {
 		return Instance{}, err
 	}
-	dst, err := m.Create(name)
+	dst, err := m.create(name, true)
 	if err != nil {
 		return Instance{}, err
 	}
@@ -580,6 +591,7 @@ func (m *Manager) Clone(ctx context.Context, selector, name string) (Instance, e
 		for i := range reg.Instances {
 			if reg.Instances[i].ID == dst.ID {
 				reg.Instances[i].ClonedFrom = src.ID
+				reg.Instances[i].Cloning = false
 				dst = reg.Instances[i]
 			}
 		}

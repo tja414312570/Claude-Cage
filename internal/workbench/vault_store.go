@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 )
 
 const vaultDomain = "Cage password vault v1"
@@ -42,7 +43,7 @@ type vaultEnvelope struct {
 
 // VaultPointerFile names, inside a profile, the vault file that profile
 // shares with other instances. Without it the profile keeps its own.
-const VaultPointerFile = "vault-path.json"
+const VaultPointerFile = instances.VaultPointerFile
 
 // vaultFilePath is the vault file of a profile: its own, or the shared one
 // its pointer file names. A damaged pointer is an error, never a silent
