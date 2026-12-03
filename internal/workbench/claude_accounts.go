@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 var errNoClaudeAllocation = errors.New("暂无可分配的 Claude 账号。请在账号面板检查登录、参与状态和额度重置时间")
@@ -244,7 +246,20 @@ func (list *claudeAccountList) assignNumbers() error {
 	return nil
 }
 
+// errOneClaudeAccount: an instance bound to a shared proxy has one Claude
+// account, as all of its traffic leaves through one proxy. More accounts
+// take more instances.
+var errOneClaudeAccount = errors.New("每个实例只使用一个 Claude 账号；需要另一个账号时，请在全局管理中新建实例")
+
 func (s *Server) saveClaudeAccounts(list claudeAccountList) error {
+	if _, bound, err := managedproxy.ReadBinding(s.profile); err != nil {
+		return err
+	} else if bound && len(list.Accounts) > 1 {
+		// Only a list that grows is refused; removing accounts stays possible.
+		if previous, err := s.loadClaudeAccounts(); err != nil || len(list.Accounts) > len(previous.Accounts) {
+			return errOneClaudeAccount
+		}
+	}
 	if err := list.prepareCLIAccounts(); err != nil {
 		return err
 	}
