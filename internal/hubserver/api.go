@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
@@ -29,7 +30,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/instances/{id}/preview", s.instancePreview)
 	mux.HandleFunc("GET /api/proxies", s.proxyStatus)
 	mux.HandleFunc("GET /api/proxies/nodes", s.proxyNodes)
+	mux.HandleFunc("GET /api/proxies/local-configs", s.proxyLocalConfigs)
+	mux.HandleFunc("GET /api/proxies/connections", s.proxyConnections)
+	mux.HandleFunc("GET /api/proxies/diagnostics", s.proxyDiagnostics)
 	mux.HandleFunc("POST /api/proxies", s.proxyAction)
+	mux.HandleFunc("GET /api/vault", s.vaultStatus)
+	mux.HandleFunc("POST /api/vault", s.vaultAction)
 }
 
 func (s *Server) context() context.Context {
@@ -346,6 +352,37 @@ func (s *Server) proxyNodes(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{"nodes": nodes})
 }
 
+func (s *Server) proxyLocalConfigs(w http.ResponseWriter, r *http.Request) {
+	configs, err := s.Proxies.LocalConfigs()
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]any{"configs": configs})
+}
+
+func (s *Server) proxyConnections(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	c, err := s.Proxies.Connections(ctx, r.URL.Query().Get("proxy"))
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, c)
+}
+
+func (s *Server) proxyDiagnostics(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	d, err := s.Proxies.Diagnostics(ctx)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, d)
+}
+
 type proxyRequest struct {
 	Action      string `json:"action"`
 	Proxy       string `json:"proxy,omitempty"`
@@ -356,6 +393,31 @@ type proxyRequest struct {
 	URL         string `json:"url,omitempty"`
 	Content     string `json:"content,omitempty"`
 	Interval    int    `json:"interval_hours,omitempty"`
+	// NodeIDs is a chain of fixed nodes, entry to exit; Hops is a chain
+	// that may contain automatic relay groups.
+	NodeIDs []string                `json:"node_ids,omitempty"`
+	Hops    []managedproxy.RouteHop `json:"hops,omitempty"`
+	// Via names the proxy a subscription downloads through.
+	Via    string            `json:"via,omitempty"`
+	Policy exitpolicy.Policy `json:"policy"`
+	// Server and ServerPort edit a node of a local source.
+	Server     string `json:"server,omitempty"`
+	ServerPort int    `json:"server_port,omitempty"`
+	// ID is a configuration found on this computer.
+	ID string `json:"id,omitempty"`
+}
+
+// route is the chain a request gives: hops, a list of nodes, or one node.
+func (in proxyRequest) route() []managedproxy.RouteHop {
+	switch {
+	case len(in.Hops) > 0:
+		return in.Hops
+	case len(in.NodeIDs) > 0:
+		return proxyhub.NodeHops(in.NodeIDs...)
+	case in.Node != "":
+		return proxyhub.NodeHops(in.Node)
+	}
+	return nil
 }
 
 func (s *Server) proxyAction(w http.ResponseWriter, r *http.Request) {
@@ -370,9 +432,24 @@ func (s *Server) proxyAction(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch in.Action {
 	case "create":
-		reply, err = h.Create(ctx, in.Name, in.Node)
-	case "set-node":
-		reply, err = h.SetNode(ctx, in.Proxy, in.Node)
+		reply, err = h.CreateRoute(ctx, in.Name, in.route())
+	case "set-node", "set-route":
+		reply, err = h.SetRoute(ctx, in.Proxy, in.route())
+	case "exit-policy":
+		reply, err = h.SetExitPolicy(in.Proxy, in.Policy)
+	case "verify":
+		reply, err = h.VerifyExit(ctx, in.Proxy)
+	case "delay-proxy":
+		var ms int
+		if ms, err = h.DelayProxy(ctx, in.Proxy); err == nil {
+			reply = map[string]int{"delay": ms}
+		}
+	case "source-edit":
+		reply, err = h.EditSource(in.Source, in.Name, in.URL, in.Interval)
+	case "node-edit":
+		reply, err = h.EditNode(ctx, in.Source, in.Node, in.Server, in.ServerPort)
+	case "import-local":
+		reply, err = h.ImportLocal(ctx, in.ID)
 	case "rename":
 		reply, err = h.Rename(in.Proxy, in.Name)
 	case "delete":
@@ -396,9 +473,9 @@ func (s *Server) proxyAction(w http.ResponseWriter, r *http.Request) {
 	case "restart":
 		err = h.Restart(ctx)
 	case "source-add":
-		reply, err = h.AddSource(ctx, in.Name, in.URL, []byte(in.Content), in.Interval)
+		reply, err = h.AddSource(ctx, proxyhub.SourceInput{Name: in.Name, URL: in.URL, Content: []byte(in.Content), Interval: in.Interval, Via: in.Via})
 	case "source-refresh":
-		reply, err = h.RefreshSource(ctx, in.Source)
+		reply, err = h.RefreshSource(ctx, in.Source, []byte(in.Content), in.Via)
 	case "source-remove":
 		err = h.RemoveSource(in.Source)
 	default:

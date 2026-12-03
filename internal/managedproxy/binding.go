@@ -18,11 +18,18 @@ package managedproxy
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 )
 
 const bindingFile = "binding.json"
@@ -79,7 +86,16 @@ func WriteBinding(profile string, b Binding) error {
 
 // BoundRevision is the revision an instance applies for a proxy. It changes
 // with the proxy's node.
-func BoundRevision(l Listener) string { return "hub-" + l.ID + "-" + l.Node }
+func BoundRevision(l Listener) string {
+	revision := "hub-" + l.ID + "-" + l.Node
+	if len(l.RouteHops) > 0 {
+		// A changed chain is a new exit, as a changed node is.
+		b, _ := json.Marshal(l.RouteHops)
+		sum := sha256.Sum256(b)
+		revision += "-" + hex.EncodeToString(sum[:4])
+	}
+	return revision
+}
 
 // boundInfo is what a view keeps about the shared proxy it shows.
 type boundInfo struct {
@@ -114,7 +130,7 @@ func boundView(b Binding, hub Store) (Store, error) {
 		return Store{}, errors.New("实例绑定的代理配置不是共享代理")
 	}
 	view := Store{
-		Version: 1, Sources: hub.Sources, ExitPolicies: hub.ExitPolicies,
+		Version: 1, Sources: hub.Sources,
 		GuestDNS: hub.GuestDNS, BootstrapDNS: hub.BootstrapDNS,
 	}
 	l, ok := hub.FindListener(b.Proxy)
@@ -124,6 +140,9 @@ func boundView(b Binding, hub Store) (Store, error) {
 		return view, nil
 	}
 	view.Port, view.Auth, view.Selected, view.Revision = l.Port, l.Password, l.Node, BoundRevision(l)
+	// The exit's chain and IP rules belong to the exit, shared by every
+	// instance bound to it.
+	view.RouteHops, view.ExitPolicies = cloneRouteHops(l.RouteHops), maps.Clone(l.ExitPolicies)
 	view.bound = &boundInfo{hub: b.Hub, listener: l}
 	return view, nil
 }
@@ -170,4 +189,127 @@ func checkBoundRunning(ctx context.Context, s Store) error {
 		return &coreError{stage: "readiness.listener", err: err}
 	}
 	return nil
+}
+
+// LockHub takes the lock of the shared store at hub, which every Cage
+// process changing it takes: proxy management and the instances saving an
+// exit's IP rule. The lock is a file created exclusively; one older than any
+// operation is what a crashed process left.
+func LockHub(hub string) (func(), error) {
+	path := filepath.Join(hub, "hub.lock")
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			f.Close()
+			return func() { _ = os.Remove(path) }, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > 5*time.Minute {
+			_ = os.Remove(path)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("代理管理正被另一个 Cage 操作使用，请稍后重试")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// SaveBoundExitPolicy saves the IP rule of a bound instance's exit for the
+// exit's node: the one rule every instance on that exit follows.
+func SaveBoundExitPolicy(profile, node string, policy exitpolicy.Policy) error {
+	b, ok, err := ReadBinding(profile)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("实例没有绑定代理")
+	}
+	policy = policy.Normalized()
+	if err := policy.Validate(); err != nil {
+		return err
+	}
+	unlock, err := LockHub(b.Hub)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	data, missing, err := readStore(b.Hub)
+	if err != nil {
+		return err
+	}
+	if missing {
+		return errors.New("实例绑定的代理已被删除")
+	}
+	hub, err := parseStore(data, false)
+	if err != nil {
+		return err
+	}
+	for i, l := range hub.Listeners {
+		if l.ID != b.Proxy {
+			continue
+		}
+		if l.Node != node {
+			return errors.New("代理的最终出口已经更换，请重新检查网络后再保存出口规则")
+		}
+		policies := maps.Clone(l.ExitPolicies)
+		if policies == nil {
+			policies = map[string]exitpolicy.Policy{}
+		}
+		policies[node] = policy
+		hub.Listeners[i].ExitPolicies = policies
+		return hub.Save(b.Hub)
+	}
+	return errors.New("实例绑定的代理已被删除")
+}
+
+// boundPolicyCache keeps the parsed shared store between reads: instances
+// read their exit's rule with every configuration load.
+var boundPolicyCache struct {
+	sync.Mutex
+	path    string
+	size    int64
+	modTime time.Time
+	hub     Store
+}
+
+// BoundExitPolicy is the IP rule of a bound instance's exit for its current
+// node. ok is false when the instance is not bound or no rule was saved for
+// the node yet; the instance then keeps its own.
+func BoundExitPolicy(profile string) (policy exitpolicy.Policy, ok bool, err error) {
+	b, bound, err := ReadBinding(profile)
+	if err != nil || !bound {
+		return policy, false, err
+	}
+	path := filepath.Join(Dir(b.Hub), "sources.json")
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return policy, false, nil
+	}
+	if err != nil {
+		return policy, false, err
+	}
+	boundPolicyCache.Lock()
+	defer boundPolicyCache.Unlock()
+	c := &boundPolicyCache
+	if c.path != path || c.size != info.Size() || !c.modTime.Equal(info.ModTime()) {
+		data, missing, err := readStore(b.Hub)
+		if err != nil || missing {
+			return policy, false, err
+		}
+		hub, err := parseStore(data, false)
+		if err != nil {
+			return policy, false, err
+		}
+		c.path, c.size, c.modTime, c.hub = path, info.Size(), info.ModTime(), hub
+	}
+	l, found := c.hub.FindListener(b.Proxy)
+	if !found {
+		return policy, false, nil
+	}
+	policy, ok = l.ExitPolicy()
+	return policy, ok, nil
 }

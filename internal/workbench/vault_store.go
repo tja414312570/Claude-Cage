@@ -109,7 +109,21 @@ func (a *localAccount) withVault(ctx context.Context, mutate bool, fn func(*vaul
 	if len(a.key) != 32 || ctx.Err() != nil {
 		return errors.New("请先解锁 Cage")
 	}
-	mac := hmac.New(sha256.New, a.key)
+	path, err := vaultFilePath(filepath.Dir(a.path))
+	if err != nil {
+		return err
+	}
+	return vaultTransaction(ctx, a.key, path, mutate, fn)
+}
+
+// vaultTransaction reads the vault file at path, sealed with the vault key
+// of an account's master key, runs fn on it and, when mutate is set, seals
+// and saves the result. It holds the vault's file lock throughout.
+func vaultTransaction(ctx context.Context, accountKey []byte, path string, mutate bool, fn func(*vaultData) error) error {
+	if len(accountKey) != 32 || ctx.Err() != nil {
+		return errors.New("请先解锁 Cage")
+	}
+	mac := hmac.New(sha256.New, accountKey)
 	mac.Write([]byte(vaultDomain))
 	key := mac.Sum(nil)
 	defer clear(key)
@@ -118,10 +132,6 @@ func (a *localAccount) withVault(ctx context.Context, mutate bool, fn func(*vaul
 		return err
 	}
 	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return err
-	}
-	path, err := vaultFilePath(filepath.Dir(a.path))
 	if err != nil {
 		return err
 	}

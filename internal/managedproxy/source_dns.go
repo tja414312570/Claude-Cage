@@ -162,6 +162,14 @@ func (s Store) sourceDNSPolicies(blocked map[string]string) (map[string][]string
 				continue
 			}
 			if previous, ok := owners[host]; ok && !sameServers(previous, servers) {
+				if s.Hub {
+					// The shared library holds every subscription of the
+					// computer, and two of them may list one server. Its
+					// domain is known to both sources, so resolving it with
+					// the first one's DNS sends no source a name it does
+					// not already have.
+					continue
+				}
 				return nil, errors.New("多个来源对同一节点域名指定了不同 DNS，无法隔离解析；请统一这些来源的节点 DNS 或移除冲突来源，原配置已保留")
 			}
 			owners[host] = servers

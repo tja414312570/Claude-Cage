@@ -74,7 +74,27 @@ func (c ExecController) Start(ctx context.Context, profile string, out, errOut i
 }
 
 func (c ExecController) Stop(ctx context.Context, profile string, out, errOut io.Writer) error {
-	return c.run(ctx, profile, out, errOut, "stop")
+	if err := c.run(ctx, profile, out, errOut, "stop"); err != nil {
+		return err
+	}
+	return c.Release(ctx, profile)
+}
+
+// Release ends the connection service a workbench window (`cage desktop`)
+// keeps for a stopped instance; it holds files of the profile open. It does
+// nothing while the instance runs or when no window was opened.
+func (c ExecController) Release(ctx context.Context, profile string) error {
+	if _, err := os.Stat(filepath.Join(profile, "desktop-entry", "control.json")); err != nil {
+		return nil
+	}
+	errOut := &Tail{Max: 2000}
+	if err := c.run(ctx, profile, io.Discard, errOut, "prepare-update", "--json"); err != nil {
+		if message := strings.TrimSpace(errOut.String()); message != "" {
+			return errors.New(message)
+		}
+		return err
+	}
+	return nil
 }
 
 func (c ExecController) Open(ctx context.Context, profile string, out, errOut io.Writer) error {

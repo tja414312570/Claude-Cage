@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
@@ -111,5 +112,42 @@ func TestProxyStatusReportsTheBinding(t *testing.T) {
 	}
 	if strings.Contains(w.Body.String(), proxy.Password) {
 		t.Error("the status leaks the proxy's password")
+	}
+}
+
+func TestBoundInstanceSavesItsExitRuleOnTheExit(t *testing.T) {
+	s, proxy, _ := boundServer(t)
+	p, _ := managedproxy.Load(s.profile)
+	cfg, _ := loadConfig(s.configPath)
+	s.op.Lock()
+	err := s.activateProxy(p, cfg)
+	s.op.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ = loadConfig(s.configPath)
+	cfg.ExitPolicy = cage.ExitPolicy{Mode: "static", IP: "8.8.8.8"}
+	if err := s.saveExitPolicyConfig(cfg); err != nil {
+		t.Fatalf("a bound instance could not save its exit rule: %v", err)
+	}
+	got, ok, err := managedproxy.BoundExitPolicy(s.profile)
+	if err != nil || !ok || got.IP != "8.8.8.8" {
+		t.Fatalf("the exit does not have the rule: %+v %v %v", got, ok, err)
+	}
+	if saved, _ := loadConfig(s.configPath); saved.ExitPolicy.IP != "8.8.8.8" {
+		t.Errorf("the instance's own configuration: %+v", saved.ExitPolicy)
+	}
+	// Proxy management changes the rule; the instance takes it at its next start.
+	b, _, _ := managedproxy.ReadBinding(s.profile)
+	shared, _ := managedproxy.Load(b.Hub)
+	shared.Listeners[0].ExitPolicies[proxy.Node] = cage.ExitPolicy{Mode: "dynamic", Scope: "country", CountryCode: "JP"}
+	if err := shared.Save(b.Hub); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.syncBoundExitPolicy(); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := loadConfig(s.configPath); saved.ExitPolicy.CountryCode != "JP" || saved.ExitPolicy.Mode != "dynamic" {
+		t.Errorf("the instance did not take the exit's rule: %+v", saved.ExitPolicy)
 	}
 }

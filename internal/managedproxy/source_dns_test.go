@@ -144,6 +144,29 @@ func TestSubscriptionNodeDNSRejectsCrossSourceConflicts(t *testing.T) {
 	}
 }
 
+// The shared library takes every subscription of the computer: a server two
+// of them list resolves with the first one's DNS instead of refusing both.
+func TestHubResolvesASharedServerWithTheFirstSourcesDNS(t *testing.T) {
+	s := NewHubStore()
+	inputs := []string{sourceDNSInput("shared.example.test", "https://first.example.test/dns-query"), sourceDNSInput("SHARED.example.test.", "https://other.example.test/dns-query")}
+	for i, input := range inputs {
+		if err := s.Import(fmt.Sprint(i), "", []byte(input), fmt.Sprint(i), 0, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policies, err := s.sourceDNSPolicies(nil)
+	if err != nil {
+		t.Fatalf("the shared library refused two sources listing one server: %v", err)
+	}
+	if got := policies["shared.example.test"]; len(got) != 1 || got[0] != "https://first.example.test/dns-query" {
+		t.Errorf("policy %v, want the first source's DNS", got)
+	}
+	s.Listeners = []Listener{listener("00000001", s.Sources[1].Nodes[0].ID, 18101)}
+	if _, err := s.runtimeWithSocket("/tmp/socket"); err != nil {
+		t.Errorf("runtime: %v", err)
+	}
+}
+
 func TestSubscriptionNodeDNSValidatesUntrustedEndpoints(t *testing.T) {
 	// Real-world Clash/Mihomo resolvers that cannot be safely adopted as bare
 	// remote HTTPS DoH (non-HTTP, plain IP, local, credentialed, fragmented

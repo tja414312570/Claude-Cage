@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Layers, Network, Settings } from "lucide-react";
+import { KeyRound, Layers, Network, Settings } from "lucide-react";
 import { applyInterfaceLanguage, prepareInterfaceLanguage, useTranslation } from "../interface-language.mjs";
 import { hubApi, openSession } from "./api.mjs";
 import { InstancesPage } from "./instances";
 import { ProxiesPage } from "./proxies";
 import { SystemPage } from "./system";
+import { VaultPage } from "./vault";
 import logo from "../logo.png";
 import "../style.css";
 import "./hub.css";
@@ -13,12 +14,13 @@ import "./hub.css";
 const pages = [
   { id: "instances", icon: Layers },
   { id: "proxies", icon: Network },
+  { id: "vault", icon: KeyRound },
   { id: "system", icon: Settings },
 ];
 
 function Hub() {
   const tr = useTranslation();
-  const labels = { instances: tr("实例管理"), proxies: tr("代理管理"), system: tr("系统设置") };
+  const labels = { instances: tr("实例管理"), proxies: tr("代理管理"), vault: tr("密码保险箱"), system: tr("系统设置") };
   const [state, setState] = useState({ ready: false, error: "" });
   const [page, setPage] = useState(() => (pages.some(p => `#${p.id}` === location.hash) ? location.hash.slice(1) : "instances"));
   const [hub, setHub] = useState(null);
@@ -70,6 +72,7 @@ function Hub() {
         <div className="hub-content">
           {page === "instances" && <InstancesPage onProxies={() => setPage("proxies")} />}
           {page === "proxies" && <ProxiesPage />}
+          {page === "vault" && <VaultPage />}
           {page === "system" && <SystemPage hub={hub} onLanguage={async info => { await applyLanguage(info); setHub(info); }} />}
         </div>
       </main>

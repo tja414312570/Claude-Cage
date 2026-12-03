@@ -18,6 +18,7 @@ func hubFixture(t *testing.T) Store {
 - {name: tokyo, type: socks5, server: 192.0.2.1, port: 1080}
 - {name: osaka, type: socks5, server: 192.0.2.2, port: 1080}
 - {name: chained, type: socks5, server: 192.0.2.3, port: 1080, dialer-proxy: tokyo}
+- {name: kyoto, type: socks5, server: 192.0.2.4, port: 1080}
 `)
 	if err := s.Import("test", "", data, "", 0, ""); err != nil {
 		t.Fatal(err)
@@ -47,6 +48,7 @@ type hubConfig struct {
 	Auth      []string         `yaml:"authentication"`
 	Rules     []string         `yaml:"rules"`
 	Proxies   []map[string]any `yaml:"proxies"`
+	Groups    []map[string]any `yaml:"proxy-groups"`
 	Listeners []struct {
 		Name   string `yaml:"name"`
 		Type   string `yaml:"type"`
@@ -90,7 +92,7 @@ func TestHubRuntimeGivesEachListenerOneExit(t *testing.T) {
 		t.Fatalf("listeners: %+v", c.Listeners)
 	}
 	for _, l := range c.Listeners {
-		if l.Proxy != want[l.Port] || l.Listen != "127.0.0.1" || l.Type != "mixed" || l.UDP {
+		if exitServer(t, c, l.Proxy) != serverOf(t, s, want[l.Port]) || l.Listen != "127.0.0.1" || l.Type != "mixed" || l.UDP {
 			t.Errorf("listener %+v", l)
 		}
 		if len(l.Users) != 1 || l.Users[0].Username != HubUser || len(l.Users[0].Password) != 48 {
@@ -116,7 +118,7 @@ func TestHubDropsANodeWhoseDialerIsNotLoaded(t *testing.T) {
 		t.Fatalf("fixture: imported dialer is %v", n.Config["dialer-proxy"])
 	}
 	s.Listeners = []Listener{listener("00000001", chained, 18101)}
-	if c := runtimeOf(t, s); c.Listeners[0].Proxy != chained {
+	if c := runtimeOf(t, s); exitServer(t, c, c.Listeners[0].Proxy) != "192.0.2.3" || dialerOf(c, c.Listeners[0].Proxy) == "" {
 		t.Fatalf("a chained node with its dialer loaded must be the exit: %+v", c.Listeners)
 	}
 	if err := s.HubUsable(chained); err != nil {

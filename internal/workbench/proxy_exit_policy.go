@@ -33,6 +33,26 @@ func selectProxyExitPolicy(next *managedproxy.Store, previous managedproxy.Store
 	return policy
 }
 
+// syncBoundExitPolicy gives a bound instance its exit's IP rule, which proxy
+// management may have changed since the instance last ran. It runs before
+// the environment starts; a running environment keeps the rule it started
+// with, as a rule changed in the settings restarts the environment.
+func (s *Server) syncBoundExitPolicy() error {
+	policy, ok, err := managedproxy.BoundExitPolicy(s.profile)
+	if err != nil || !ok {
+		return err
+	}
+	cfg, err := loadConfig(s.configPath)
+	if err != nil {
+		return err
+	}
+	if cfg.ExitPolicy.Normalized() == policy {
+		return nil
+	}
+	cfg.ExitPolicy = policy
+	return writePrivate(s.configPath, cfg)
+}
+
 // Save a user-confirmed or first-use binding with the applied final exit. If the
 // node store cannot be saved, restore the active configuration as well.
 func (s *Server) saveExitPolicyConfig(cfg cage.Config) error {
@@ -43,6 +63,18 @@ func (s *Server) saveExitPolicyConfig(cfg cage.Config) error {
 	p, err := managedproxy.Applied(s.profile, cfg.ProxyURL, cfg.ProxyRevision)
 	if err != nil {
 		return err
+	}
+	if _, bound := p.Bound(); bound {
+		// The rule belongs to the shared exit: every instance on it follows
+		// the one proxy management keeps.
+		if err := writePrivate(s.configPath, cfg); err != nil {
+			return err
+		}
+		if err := managedproxy.SaveBoundExitPolicy(s.profile, p.Selected, cfg.ExitPolicy); err != nil {
+			_ = writePrivate(s.configPath, old)
+			return err
+		}
+		return nil
 	}
 	if p.ExitPolicies == nil {
 		p.ExitPolicies = map[string]cage.ExitPolicy{}

@@ -52,6 +52,45 @@ body { background: var(--chrome); color: var(--ink); font-family: system-ui, -ap
 .hub-facts dd { margin: 0; overflow-wrap: anywhere; }
 .hub-field { display: flex; align-items: center; gap: 12px; font-size: 13px; }
 button.primary.danger:disabled { opacity: 0.45; }
+.hub-panel-wide { max-width: 980px; }
+.hub-tabs { align-self: flex-start; }
+.hub-route { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.hub-route .proxy-hop-strategy-pills { align-self: flex-start; }
+.hub-route select { flex: 1 1 auto; width: 100%; max-width: none; }
+.hub-item-form-wide { flex-direction: column; align-items: stretch; }
+.hub-item-form-wide > input, .hub-item-form-wide > select { width: 100%; box-sizing: border-box; }
+.hub-item-form-wide .hub-form-actions { margin-inline-start: 0; justify-content: flex-end; }
+.hub-source-form > input { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--input); color: var(--ink); font-size: 13px; }
+.hub-verify { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-inline-start: 21px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--chrome); font-size: 13px; }
+.hub-verify > strong { flex-basis: 100%; overflow-wrap: anywhere; }
+.hub-verify .hub-meta { flex-basis: 100%; margin: 0; }
+.hub-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--hover); color: var(--muted); }
+.hub-badge.passed { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+.hub-badge.failed { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.hub-badge.unknown, .hub-badge.unbound { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
+.hub-policy { display: flex; flex-direction: column; gap: 10px; width: 100%; font-size: 13px; }
+.hub-policy .section-title h3 { margin: 0 0 2px; font-size: 14px; }
+.hub-policy .section-title p, .hub-policy .footnote { margin: 0; font-size: 12px; color: var(--muted); }
+.hub-policy .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hub-policy .toggle-row span { display: flex; flex-direction: column; gap: 2px; }
+.hub-policy .toggle-row small { color: var(--muted); font-size: 12px; }
+.hub-policy label:not(.toggle-row) { display: flex; flex-direction: column; gap: 4px; }
+.hub-policy input:not([type="checkbox"]) { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--input); color: var(--ink); font-size: 13px; }
+.hub-policy .field-row { display: flex; gap: 10px; flex-wrap: wrap; }
+.hub-policy .field-row label { flex: 1 1 200px; }
+.hub-policy .probe-line { display: flex; gap: 8px; flex-wrap: wrap; }
+.hub-policy .exit-observation { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--chrome); }
+.hub-node-group { display: flex; flex-direction: column; gap: 8px; }
+.hub-node-group h3 { margin: 4px 0 0; font-size: 13px; }
+.hub-meta-inline { font-weight: normal; color: var(--muted); font-size: 12px; }
+.hub-port-input { flex: 0 0 90px !important; }
+.hub-source-icon { flex-shrink: 0; color: var(--muted); }
+.hub-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.hub-table th, .hub-table td { text-align: start; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
+.hub-table th { color: var(--muted); font-weight: 600; }
+.hub-diag { margin: 0; padding-inline-start: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.hub-secret { display: inline-block; margin-top: 4px; padding: 2px 6px; border-radius: 6px; background: var(--chrome); font-size: 12px; user-select: all; overflow-wrap: anywhere; }
+.hub-panel .local-config-import { margin: 0; }
 @container (max-width: 600px) {
   .hub-item-main { flex-wrap: wrap; }
   .hub-actions { flex-basis: 100%; justify-content: flex-start; padding-inline-start: 21px; }

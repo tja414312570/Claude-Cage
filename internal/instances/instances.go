@@ -115,6 +115,9 @@ type Manager struct {
 	// CheckPaths validates a new profile's Lima socket paths; nil uses the
 	// real check, cage.ValidateProfileLimaSocketPaths.
 	CheckPaths func(profile string) error
+	// AdoptVault moves an instance's own password vault to the shared one
+	// and points the instance at it; nil leaves it.
+	AdoptVault func(profile, shared string) error
 	// Now is time.Now; tests replace it.
 	Now func() time.Time
 
@@ -333,6 +336,17 @@ func (m *Manager) Resolve(selector string) (Instance, error) {
 	return reg.find(selector)
 }
 
+// Registered is every instance by creation time, without probing what runs.
+func (m *Manager) Registered() ([]Instance, error) {
+	reg, err := m.loadRegistry()
+	if err != nil {
+		return nil, err
+	}
+	all := append([]Instance(nil), reg.Instances...)
+	sort.SliceStable(all, func(i, j int) bool { return all[i].Created < all[j].Created })
+	return all, nil
+}
+
 // List is every instance by creation time.
 func (m *Manager) List(ctx context.Context) ([]Info, error) {
 	reg, err := m.loadRegistry()
@@ -520,6 +534,15 @@ func (m *Manager) Delete(ctx context.Context, selector string) error {
 	}
 	if err = requireDefaultStorage(profile); err != nil {
 		return err
+	}
+	// A workbench window's connection service may outlive the instance's
+	// own; it holds files the removal needs.
+	if r, ok := m.Controller.(interface {
+		Release(ctx context.Context, profile string) error
+	}); ok {
+		if err = r.Release(ctx, profile); err != nil {
+			return fmt.Errorf("无法关闭实例“%s”的工作台连接服务：%w", inst.Name, err)
+		}
 	}
 	// Marked first: a crash halfway leaves an instance that can only be
 	// deleted, never started on half its files.

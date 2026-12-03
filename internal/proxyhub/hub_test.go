@@ -165,12 +165,14 @@ func TestDeleteRefusesAProxyInUse(t *testing.T) {
 
 func TestAddSourceInputChecks(t *testing.T) {
 	h := testHub(t)
-	for name, call := range map[string]func() error{
-		"no name":      func() error { _, err := h.AddSource(t.Context(), " ", "", []byte("x"), 0); return err },
-		"both":         func() error { _, err := h.AddSource(t.Context(), "n", "https://x", []byte("x"), 0); return err },
-		"neither":      func() error { _, err := h.AddSource(t.Context(), "n", "", nil, 0); return err },
-		"bad interval": func() error { _, err := h.AddSource(t.Context(), "n", "", []byte("x"), 999); return err },
+	for name, in := range map[string]SourceInput{
+		"no name":      {Name: " ", Content: []byte("x")},
+		"both":         {Name: "n", URL: "https://x", Content: []byte("x")},
+		"neither":      {Name: "n"},
+		"bad interval": {Name: "n", Content: []byte("x"), Interval: 999},
+		"plain http":   {Name: "n", URL: "http://example.com/sub"},
 	} {
+		call := func() error { _, err := h.AddSource(t.Context(), in); return err }
 		if call() == nil {
 			t.Errorf("%s: accepted", name)
 		}

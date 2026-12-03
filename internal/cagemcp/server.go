@@ -22,8 +22,11 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
+	"github.com/Lee-xeo/Claude-Cage/internal/proxyimport"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
@@ -47,12 +50,23 @@ type Instances interface {
 type Proxies interface {
 	Status(ctx context.Context) (proxyhub.Status, error)
 	Nodes() ([]proxyhub.NodeView, error)
-	Create(ctx context.Context, name, node string) (proxyhub.ProxyView, error)
+	CreateRoute(ctx context.Context, name string, hops []managedproxy.RouteHop) (proxyhub.ProxyView, error)
+	SetRoute(ctx context.Context, selector string, hops []managedproxy.RouteHop) (proxyhub.ProxyView, error)
 	SetNode(ctx context.Context, selector, node string) (proxyhub.ProxyView, error)
+	SetExitPolicy(selector string, policy exitpolicy.Policy) (proxyhub.ProxyView, error)
+	VerifyExit(ctx context.Context, selector string) (proxyhub.Verification, error)
 	Delete(ctx context.Context, selector string) error
 	Delay(ctx context.Context, node string) (int, error)
-	AddSource(ctx context.Context, name, url string, content []byte, interval int) (proxyhub.SourceView, error)
-	RefreshSource(ctx context.Context, id string) (proxyhub.SourceView, error)
+	DelayProxy(ctx context.Context, selector string) (int, error)
+	Connections(ctx context.Context, exit string) (proxyhub.Connections, error)
+	Diagnostics(ctx context.Context) (proxyhub.Diagnostics, error)
+	AddSource(ctx context.Context, in proxyhub.SourceInput) (proxyhub.SourceView, error)
+	RefreshSource(ctx context.Context, id string, content []byte, via string) (proxyhub.SourceView, error)
+	EditSource(id, name, url string, interval int) (proxyhub.SourceView, error)
+	RemoveSource(id string) error
+	EditNode(ctx context.Context, sourceID, nodeID, server string, port int) (proxyhub.NodeView, error)
+	LocalConfigs() ([]proxyimport.Config, error)
+	ImportLocal(ctx context.Context, id string) (proxyhub.SourceView, error)
 	Start(ctx context.Context) error
 	Stop() error
 	Restart(ctx context.Context) error

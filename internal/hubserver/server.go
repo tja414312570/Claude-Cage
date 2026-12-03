@@ -84,6 +84,7 @@ type Server struct {
 	tickets  map[string]time.Time
 
 	ops      instanceOperations
+	vault    vaultState
 	lifetime context.Context
 }
 
@@ -317,6 +318,7 @@ func Serve(root, exe string) error {
 	defer os.Remove(filepath.Join(dir, controlFile))
 	diagnostics.Log("info", "hub", "service started")
 	go s.startProxyCore()
+	go s.refreshSubscriptions()
 	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	go func() {
 		<-ctx.Done()
@@ -328,6 +330,26 @@ func Serve(root, exe string) error {
 		return err
 	}
 	return nil
+}
+
+// refreshSubscriptions updates the subscriptions whose interval passed, while
+// the service runs.
+func (s *Server) refreshSubscriptions() {
+	timer := time.NewTimer(time.Minute)
+	defer timer.Stop()
+	for {
+		select {
+		case <-s.lifetime.Done():
+			return
+		case <-timer.C:
+		}
+		ctx, cancel := context.WithTimeout(s.lifetime, 10*time.Minute)
+		if n := s.Proxies.RefreshDue(ctx); n > 0 {
+			diagnostics.Log("info", "hub", fmt.Sprintf("已自动更新 %d 个订阅", n))
+		}
+		cancel()
+		timer.Reset(10 * time.Minute)
+	}
 }
 
 // startProxyCore brings the shared core up with the service, so instances

@@ -70,6 +70,11 @@ func (m *Manager) sharedAccount(reg *registry) (map[string]json.RawMessage, erro
 			if data, err := json.MarshalIndent(record, "", "  "); err == nil {
 				_ = host.CreatePrivateFile(candidates[0], append(data, '\n'))
 			}
+			// The instance whose account is shared kept its own vault: it
+			// moves to the shared place, so every copy sees the same logins.
+			if m.AdoptVault != nil {
+				_ = m.AdoptVault(filepath.Dir(path), filepath.Join(m.Root, "password-vault.json"))
+			}
 		}
 		return record, nil
 	}

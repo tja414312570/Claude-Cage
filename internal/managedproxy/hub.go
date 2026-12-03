@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -32,14 +33,29 @@ const HubUser = "cage"
 // it and receive the instances' credentials, and fails closed.
 const rejectTarget = "REJECT"
 
-// Listener is one port of the shared core.
+// Listener is one port of the shared core: an exit.
 type Listener struct {
-	ID       string    `json:"id"`
-	Name     string    `json:"name"`
-	Node     string    `json:"node"`
-	Port     int       `json:"port"`
-	Password string    `json:"password"`
-	Created  time.Time `json:"created"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	// Node is the final exit. Without RouteHops the exit is this node alone,
+	// with the dialers its source configured for it.
+	Node string `json:"node"`
+	// RouteHops, when set, is the whole chain from entry to exit: fixed
+	// relays or automatic relay groups, ending with Node.
+	RouteHops []RouteHop `json:"route_hops,omitempty"`
+	// ExitPolicies are the IP rules of this exit, kept per final node so a
+	// rule comes back when the exit returns to a node.
+	ExitPolicies map[string]exitpolicy.Policy `json:"exit_policies,omitempty"`
+	Port         int                          `json:"port"`
+	Password     string                       `json:"password"`
+	Created      time.Time                    `json:"created"`
+}
+
+// ExitPolicy is the rule of the exit's current final node, and whether one
+// was saved.
+func (l Listener) ExitPolicy() (exitpolicy.Policy, bool) {
+	p, ok := l.ExitPolicies[l.Node]
+	return p.Normalized(), ok
 }
 
 // Endpoint is the proxy URL an instance uses for this listener. It contains
@@ -83,6 +99,15 @@ func (s Store) validateHub() error {
 			return errors.New("代理密码无效")
 		case l.Node == "":
 			return errors.New("代理没有选择节点")
+		case len(l.RouteHops) == 1 || len(l.RouteHops) > 0 && l.RouteHops[len(l.RouteHops)-1].NodeID != l.Node:
+			return errors.New("代理链与最终出口不一致")
+		case len(l.RouteHops) > maxHubHops:
+			return fmt.Errorf("代理链最多 %d 跳", maxHubHops)
+		}
+		for _, p := range l.ExitPolicies {
+			if err := p.Validate(); err != nil {
+				return fmt.Errorf("代理“%s”的出口规则无效：%w", name, err)
+			}
 		}
 		ids[l.ID], ports[l.Port] = true, true
 	}
@@ -99,9 +124,14 @@ func (s Store) FindListener(id string) (Listener, bool) {
 	return Listener{}, false
 }
 
-// HubNodes are the nodes the shared core can load: usable, not waiting for a
-// relay, and with every imported dialer they lean on also loaded. The value
-// is the node's core configuration.
+// maxHubHops bounds the chain of one exit.
+const maxHubHops = 8
+
+// HubNodes are the library nodes the shared core loads on their own, so
+// that each can be timed: usable, not waiting for a relay, and with every
+// imported dialer they lean on also loaded. The value is the node's core
+// configuration. Exits do not use these entries; each has its own copies
+// (hubRoute).
 func (s Store) hubNodes() (order []string, configs map[string]map[string]any, err error) {
 	blocked := s.BlockedNodes()
 	configs = map[string]map[string]any{}
@@ -119,7 +149,7 @@ func (s Store) hubNodes() (order []string, configs map[string]map[string]any, er
 		}
 	}
 	// A node chained through a dialer that is not loaded would make the whole
-	// configuration invalid: leave it out, and its listener rejects instead.
+	// configuration invalid: leave it out.
 	for changed := true; changed; {
 		changed = false
 		for id, config := range configs {
@@ -138,8 +168,7 @@ func (s Store) hubNodes() (order []string, configs map[string]map[string]any, er
 	return kept, configs, nil
 }
 
-// HubUsable reports whether a listener on this node would carry traffic, and
-// why not.
+// HubUsable reports whether a node can be timed on its own, and why not.
 func (s Store) HubUsable(nodeID string) error {
 	n, ok := s.Find(nodeID)
 	if !ok {
@@ -149,7 +178,7 @@ func (s Store) HubUsable(nodeID string) error {
 		return errors.New(reason)
 	}
 	if n.NeedsRelay() {
-		return errors.New("这个节点需要中转，共享代理暂不支持")
+		return errors.New("这个节点需要中转，请在代理链中为它配置中转")
 	}
 	_, configs, err := s.hubNodes()
 	if err != nil {
@@ -161,12 +190,117 @@ func (s Store) HubUsable(nodeID string) error {
 	return nil
 }
 
-// hubTarget is the outbound of a listener: its node, or REJECT.
-func hubTarget(l Listener, configs map[string]map[string]any) string {
-	if configs[l.Node] != nil {
-		return l.Node
+// ListenerRoute resolves the hops of an exit, from entry to exit.
+func (s Store) ListenerRoute(l Listener) ([]ResolvedHop, error) {
+	return s.listenerRoute(l, s.BlockedNodes(), 1)
+}
+
+func (s Store) listenerRoute(l Listener, blocked map[string]string, minRelayNodes int) ([]ResolvedHop, error) {
+	if len(l.RouteHops) > maxHubHops {
+		return nil, fmt.Errorf("代理链最多 %d 跳", maxHubHops)
 	}
-	return rejectTarget
+	view := Store{Version: 1, Sources: s.Sources, Selected: l.Node, RouteHops: cloneRouteHops(l.RouteHops)}
+	return view.resolveRoute(blocked, minRelayNodes)
+}
+
+// CheckListener validates a new or changed exit as the user set it: an
+// automatic relay group then needs two usable nodes, as in an instance.
+func (s Store) CheckListener(l Listener) error {
+	minRelayNodes := 1
+	for _, hop := range l.RouteHops {
+		if hop.Relay != nil {
+			minRelayNodes = 2
+		}
+	}
+	blocked := s.BlockedNodes()
+	hops, err := s.listenerRoute(l, blocked, minRelayNodes)
+	if err != nil {
+		return err
+	}
+	_, _, _, _, err = s.hubRoute(l, hops, blocked)
+	return err
+}
+
+// ListenerProblem says why an exit rejects every connection, or nil.
+func (s Store) ListenerProblem(l Listener) error {
+	blocked := s.BlockedNodes()
+	hops, err := s.listenerRoute(l, blocked, 1)
+	if err == nil {
+		_, _, _, _, err = s.hubRoute(l, hops, blocked)
+	}
+	return err
+}
+
+// ListenerTarget is the core's name for the last hop of an exit: timing it
+// times the whole chain.
+func (s Store) ListenerTarget(l Listener) (string, error) {
+	hops, err := s.ListenerRoute(l)
+	if err != nil {
+		return "", err
+	}
+	return listenerHopName(l, len(hops)-1), nil
+}
+
+// ListenerGroup is the core's name of an automatic relay group of an exit.
+func ListenerGroup(l Listener, hop int) string { return listenerHopName(l, hop) }
+
+func listenerHopName(l Listener, hop int) string { return fmt.Sprintf("L%s-%d", l.ID, hop) }
+
+// hubRoute is the core configuration of one exit's chain: copies of its
+// nodes named for the exit, each dialing through the hop before it, so two
+// exits never share or change each other's hops. The first hop connects
+// directly. servers are the library nodes the chain uses.
+func (s Store) hubRoute(l Listener, hops []ResolvedHop, blocked map[string]string) (proxies, groups []map[string]any, target string, servers []string, err error) {
+	upstream := ""
+	clone := func(id, name string) (map[string]any, error) {
+		n, ok := s.Find(id)
+		if !ok {
+			return nil, errors.New("代理链中的节点已被移除，请重新选择")
+		}
+		config := maps.Clone(n.Config)
+		if err := normalizeWebSocket(config); err != nil {
+			return nil, fmt.Errorf("节点 %q：%w", n.Name, err)
+		}
+		config["name"] = name
+		delete(config, "dialer-proxy")
+		if upstream != "" {
+			config["dialer-proxy"] = upstream
+		}
+		servers = append(servers, id)
+		return config, nil
+	}
+	for i, hop := range hops {
+		name := listenerHopName(l, i)
+		if hop.Relay == nil {
+			config, err := clone(hop.NodeID, name)
+			if err != nil {
+				return nil, nil, "", nil, err
+			}
+			proxies = append(proxies, config)
+		} else {
+			var members []string
+			for _, id := range hop.Candidates {
+				if blocked[id] != "" {
+					continue
+				}
+				config, err := clone(id, name+"-"+id)
+				if err != nil {
+					return nil, nil, "", nil, err
+				}
+				proxies = append(proxies, config)
+				members = append(members, config["name"].(string))
+			}
+			if len(members) == 0 {
+				return nil, nil, "", nil, errors.New("自动切换中转组没有可用的中转节点，请重新选择")
+			}
+			groups = append(groups, relayProxyGroup(name, hop.Relay.Strategy, members, false))
+		}
+		upstream = name
+	}
+	if upstream == "" {
+		return nil, nil, "", nil, errors.New("请先选择有效的最终出口")
+	}
+	return proxies, groups, upstream, servers, nil
 }
 
 func (s Store) hubRuntime(socketPath string) ([]byte, error) {
@@ -181,14 +315,24 @@ func (s Store) hubRuntime(socketPath string) ([]byte, error) {
 	for _, id := range order {
 		proxies = append(proxies, configs[id])
 	}
+	all := map[string]map[string]any{}
+	for _, src := range s.Sources {
+		for _, n := range src.Nodes {
+			all[n.ID] = n.Config
+		}
+	}
+	blocked := s.BlockedNodes()
 	listeners := make([]map[string]any, 0, len(s.Listeners))
+	groups := []map[string]any{}
 	var routes []string
 	for _, l := range s.Listeners {
-		target := hubTarget(l, configs)
-		if target != rejectTarget {
-			// The listener's exit and every dialer before it.
-			for id := target; id != ""; id, _ = configs[id]["dialer-proxy"].(string) {
-				routes = append(routes, id)
+		// An exit that cannot be built keeps its port and rejects: no
+		// connection of its instances leaves another way.
+		target := rejectTarget
+		if hops, err := s.listenerRoute(l, blocked, 1); err == nil {
+			if p, g, t, used, err := s.hubRoute(l, hops, blocked); err == nil {
+				proxies, groups, target = append(proxies, p...), append(groups, g...), t
+				routes = append(routes, used...)
 			}
 		}
 		listeners = append(listeners, map[string]any{
@@ -198,7 +342,7 @@ func (s Store) hubRuntime(socketPath string) ([]byte, error) {
 		})
 	}
 	dns := map[string]any{"enable": true, "ipv6": false, "use-hosts": false, "use-system-hosts": false, "default-nameserver": s.NodeResolvers(), "proxy-server-nameserver": s.NodeResolvers(), "nameserver": s.coreNameservers()}
-	policies, err := s.sourceDNSPolicies(s.BlockedNodes())
+	policies, err := s.sourceDNSPolicies(blocked)
 	if err != nil {
 		return nil, err
 	}
@@ -208,11 +352,14 @@ func (s Store) hubRuntime(socketPath string) ([]byte, error) {
 	config := map[string]any{
 		// No port of its own: only the listeners accept connections.
 		"mixed-port": 0, "bind-address": "127.0.0.1", "allow-lan": false, "skip-auth-prefixes": []string{},
-		"mode": "rule", "ipv6": routeHasIPv6Server(routes, configs), "log-level": "warning", "find-process-mode": "off",
+		"mode": "rule", "ipv6": routeHasIPv6Server(routes, all), "log-level": "warning", "find-process-mode": "off",
 		"external-controller-unix": socketPath, "tun": map[string]any{"enable": false}, "dns": dns,
 		"geo-auto-update": false, "profile": map[string]any{"store-selected": false},
 		"proxies": proxies, "listeners": listeners, "rules": []string{"MATCH,REJECT"},
 		"unified-delay": true,
+	}
+	if len(groups) > 0 {
+		config["proxy-groups"] = groups
 	}
 	return yaml.Marshal(config)
 }

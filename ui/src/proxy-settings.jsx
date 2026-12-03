@@ -1131,6 +1131,41 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       </p>
     </>
   );
+  if (proxy.bound && !initializing) {
+    // A bound instance has no proxy of its own to edit: nodes, subscriptions,
+    // chains and the core belong to global management.
+    return (
+      <div className="proxy-manager">
+        <div className="section-title"><div className="proxy-heading"><h3>{tr("内置代理")}</h3></div></div>
+        <div role="status" className="error-message proxy-bound-notice">
+          {proxy.bound.missing
+            ? tr("这个实例绑定的代理已被删除，外网保持关闭。请在全局管理的实例管理中为它更换代理。")
+            : tr("这个实例的所有流量都经过全局管理中的代理“{0}”（本机端口 {1}）。节点、订阅和代理核心请在全局管理的代理管理中修改。", proxy.bound.name, proxy.bound.port)}
+        </div>
+        {!proxy.bound.missing && (
+          <div className="proxy-summary">
+            <Server size={22} />
+            <div>
+              <strong>{selected ? tr("最终出口 · {0}", selected.name) : tr("尚未配置代理节点")}</strong>
+              {savedHops.length > 1 && (
+                <span className="proxy-current-route">
+                  {tr("当前链路：{0}", savedHops.map((hop, i) => hopSummaryText(hop, i, savedHops, false)).join(" → "))}
+                </span>
+              )}
+              <span>{tr("独立端口 {0}", proxy.port)}</span>
+            </div>
+            <span className={`proxy-badge ${proxy.network_open ? "online" : ""}`}>{tr(proxy.state_label)}</span>
+          </div>
+        )}
+        {status.location && (
+          <p className="field-help">
+            {tr("最近检测出口：{0}。联网是否放行以工作台检查状态为准。", `${status.location.ip} · ${status.location.country} ${status.location.city}`.trim())}
+          </p>
+        )}
+        <p className="field-help">{tr("仅允许经节点转发的 IPv4 TCP 和 DNS；公网 UDP、IPv6、ICMP 持续阻断。切换会关闭旧网络连接并重新检查出口。")}</p>
+      </div>
+    );
+  }
   return (
     <div className={`proxy-manager${initializing ? " proxy-manager--setup" : ""}`}>
       {!initializing && (

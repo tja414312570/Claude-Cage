@@ -15,7 +15,9 @@ args = ["mcp"]
 | 工具 | 作用 |
 | --- | --- |
 | `instance_list` / `instance_create` / `instance_start` / `instance_stop` / `instance_clone` / `instance_set_proxy` / `instance_rename` / `instance_delete` | 管理实例。新建和复制要指定代理；删除要给出实例的准确名称。 |
-| `proxy_status` / `proxy_nodes` / `proxy_create` / `proxy_set_node` / `proxy_delete` / `proxy_delay` / `proxy_source_add` / `proxy_source_refresh` / `proxy_core` | 代理管理：节点库、代理（一个节点一个端口）和共享代理核心。删除代理要给出准确名称，有实例在用时会被拒绝。 |
+| `proxy_status` / `proxy_nodes` / `proxy_create` / `proxy_set_route` / `proxy_set_node` / `proxy_delete` / `proxy_delay` / `proxy_core` | 代理管理：节点库、代理（一个本机端口，经一个节点或一条代理链出网）和共享代理核心。`proxy_create` 和 `proxy_set_route` 接受 `node` 或 `hops`（从入口到出口，每跳是 `node`，或 `relay_nodes`／`relay_source` 加 `relay_strategy`）。删除代理要给出准确名称，有实例在用时会被拒绝。 |
+| `proxy_exit_policy` / `proxy_verify` / `proxy_connections` / `proxy_diagnostics` | 代理的 IP 变化规则、经代理验证出口 IP 和位置、当前连接、诊断。 |
+| `proxy_source_add` / `proxy_source_refresh` / `proxy_source_edit` / `proxy_source_remove` / `proxy_node_edit` / `proxy_local_configs` / `proxy_import_local` | 节点来源：订阅（可经 `via` 指定的代理下载）、配置内容、本地节点地址，以及导入本机其他代理软件的配置。 |
 | `cage_operations` / `cage_call` | 列出并运行实例的操作（状态、网络、设置、项目、终端等），与 `cage agent call` 相同。 |
 | `browser_tabs` / `browser_open` / `browser_navigate` / `browser_activate` / `browser_close` / `browser_back` / `browser_forward` / `browser_reload` | 标签页。 |
 | `browser_snapshot` / `browser_screenshot` | 读取页面文字和可点击元素的坐标；截图。 |
