@@ -237,9 +237,16 @@ func (s *Server) openSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.redeem(in.Token) {
+		// Opening a spent address again in a browser that already has a
+		// session is fine; only a browser without one is turned away.
+		if c, err := r.Cookie(cookieName); err == nil && equalSecret(c.Value, s.session) {
+			jsonReply(w, map[string]bool{"ok": true})
+			return
+		}
 		http.Error(w, "访问凭证无效，请从 Cage 重新打开全局管理。", http.StatusUnauthorized)
 		return
 	}
+	diagnostics.Log("info", "hub", "入口凭证已兑换："+r.UserAgent())
 	s.setSession(w)
 	jsonReply(w, map[string]bool{"ok": true})
 }

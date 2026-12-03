@@ -119,6 +119,9 @@ func TestLaunchTicketOpensOneSession(t *testing.T) {
 	if w := do(s, "POST", "/api/session", `{"token":"`+ticket+`"}`, false); w.Code != 401 {
 		t.Errorf("a ticket worked twice: %d", w.Code)
 	}
+	if w := do(s, "POST", "/api/session", `{"token":"`+ticket+`"}`, true); w.Code != 200 {
+		t.Errorf("a spent ticket in a browser with a session: %d", w.Code)
+	}
 }
 
 func TestInstanceCreateNeedsAProxyAndShowsIt(t *testing.T) {
