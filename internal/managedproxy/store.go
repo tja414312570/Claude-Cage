@@ -66,6 +66,8 @@ type Store struct {
 	Hub       bool       `json:"hub,omitempty"`
 	Listeners []Listener `json:"listeners,omitempty"`
 
+	// bound is set on the read-only view of a bound instance (binding.go).
+	bound           *boundInfo
 	validatePending bool
 }
 
@@ -145,6 +147,11 @@ func legacyWindowsSocket(profile string) string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("cage-proxy-%x", h[:8]), "control.sock")
 }
 func Load(profile string) (Store, error) {
+	if binding, ok, err := ReadBinding(profile); err != nil {
+		return Store{}, err
+	} else if ok {
+		return loadBound(binding)
+	}
 	b, missing, err := readStore(profile)
 	if err != nil {
 		return Store{}, err
@@ -207,6 +214,12 @@ func Write(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 func (s Store) Save(profile string) error {
+	if s.bound != nil {
+		return ErrBound
+	}
+	if _, bound, err := ReadBinding(profile); err != nil || bound {
+		return errors.Join(ErrBound, err)
+	}
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err

@@ -26,6 +26,9 @@ func retiredRouteCheck(profile string) error {
 }
 
 func (p Store) checkApplied(profile, endpoint, revision string) error {
+	if p.bound != nil && p.bound.missing {
+		return errors.New("实例绑定的代理已被删除，请在全局管理中为它选择代理；外网保持关闭")
+	}
 	if _, ok := p.Find(p.Selected); !ok {
 		return errors.New("尚未选择代理节点，请在网络与代理中添加来源并选择节点")
 	}
@@ -34,6 +37,10 @@ func (p Store) checkApplied(profile, endpoint, revision string) error {
 	}
 	if revision == "" || p.Revision == "" || revision != p.Revision || endpoint != p.Endpoint() {
 		return errors.New("代理节点尚未应用或配置不一致，请重新应用节点；外网保持关闭")
+	}
+	if p.bound != nil {
+		// The runtime that carries this instance is the shared core's.
+		profile = p.bound.hub
 	}
 	return retiredRouteCheck(profile)
 }
@@ -47,9 +54,28 @@ func (p Store) checkApplied(profile, endpoint, revision string) error {
 // must not be modified. Safe for concurrent use.
 type StoreReader struct {
 	parsed parsedConfig[Store]
+	// hub caches the shared store of a bound instance the same way.
+	hub parsedConfig[Store]
 }
 
 func (r *StoreReader) Load(profile string) (Store, error) {
+	if binding, ok, err := ReadBinding(profile); err != nil {
+		return Store{}, err
+	} else if ok {
+		if _, nested, err := ReadBinding(binding.Hub); err != nil || nested {
+			return Store{}, errors.New("实例绑定的共享代理配置无效")
+		}
+		hub, err := r.hub.read(filepath.Join(Dir(binding.Hub), "sources.json"), maxStoreSize+1, func(data []byte) (Store, error) {
+			return parseStore(data, false)
+		})
+		if os.IsNotExist(err) {
+			hub, err = NewHubStore(), nil
+		}
+		if err != nil {
+			return Store{}, err
+		}
+		return boundView(binding, hub)
+	}
 	p, err := r.parsed.read(filepath.Join(Dir(profile), "sources.json"), maxStoreSize+1, func(data []byte) (Store, error) {
 		return parseStore(data, false)
 	})

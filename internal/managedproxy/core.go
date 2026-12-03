@@ -84,6 +84,9 @@ func missingCoreError(name, goos string) error {
 	return fmt.Errorf("Cage 随附代理核心缺失：%s 应与 cage 可执行文件位于同一目录，或位于其上级目录的 proxy-core 中；请重新安装完整应用，%s", name, build)
 }
 func Validate(ctx context.Context, profile string, s Store) error {
+	if s.bound != nil {
+		return nil // the shared core validated it when the proxy was saved
+	}
 	core, err := CorePath()
 	if err != nil {
 		return err
@@ -123,6 +126,16 @@ func Validate(ctx context.Context, profile string, s Store) error {
 	return nil
 }
 func API(ctx context.Context, profile, method, path string, body any, reply any) error {
+	// A bound instance may read the shared core (delays, connections), never
+	// change it.
+	if binding, ok, err := ReadBinding(profile); err != nil {
+		return err
+	} else if ok {
+		if method != "GET" {
+			return ErrBound
+		}
+		profile = binding.Hub
+	}
 	return apiOnSocket(ctx, Socket(profile), method, path, body, reply)
 }
 
@@ -227,6 +240,12 @@ func runningStageError(err error) string {
 }
 
 func checkRunning(ctx context.Context, profile string, s Store) error {
+	if s.bound != nil {
+		if _, err := s.Route(); err != nil {
+			return err
+		}
+		return checkBoundRunning(ctx, s)
+	}
 	if !s.Hub {
 		if _, err := s.Route(); err != nil {
 			return err
@@ -308,6 +327,11 @@ func launchdStartArgs(uid int, label, plist string) (bootstrap, kickstart []stri
 }
 func servicePath(profile string) string { return filepath.Join(Dir(profile), "managed-service.plist") }
 func Stop(profile string) error {
+	// Stopping a bound instance leaves the shared core and its ports alone:
+	// other instances use them, and the port stays open for this one.
+	if _, bound, err := ReadBinding(profile); err != nil || bound {
+		return err
+	}
 	if runtime.GOOS == "windows" {
 		return stopWindowsCore(profile)
 	}
@@ -330,6 +354,16 @@ func Stop(profile string) error {
 	return nil
 }
 func Start(ctx context.Context, profile string, s Store) error {
+	if p, ok := s.Bound(); ok {
+		// The shared core belongs to proxy management; an instance only uses it.
+		if p.Missing {
+			return errors.New("实例绑定的代理已被删除，请在全局管理中为它选择代理")
+		}
+		if err := checkBoundRunning(ctx, s); err != nil {
+			return fmt.Errorf("代理“%s”没有运行，请在全局管理的代理管理中启动代理核心：%w", p.Name, err)
+		}
+		return nil
+	}
 	if s.Hub {
 		// The shared core has no route of its own: its listeners are.
 		if err := s.validateHub(); err != nil {
