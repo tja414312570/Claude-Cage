@@ -326,6 +326,10 @@ func Serve(root, exe string) error {
 	diagnostics.Log("info", "hub", "service started")
 	go s.startProxyCore()
 	go s.refreshSubscriptions()
+	// Instances made before the account was registered get it now.
+	if _, err := m.ShareAccount(); err != nil {
+		diagnostics.Log("warn", "hub", "无法把 Cage 账户共享给实例："+err.Error())
+	}
 	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	go func() {
 		<-ctx.Done()

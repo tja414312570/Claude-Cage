@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -62,7 +63,10 @@ func (m *Manager) sharedAccount(reg *registry) (map[string]json.RawMessage, erro
 		if id, ok := record["trusted_device"]; ok && string(id) != `""` {
 			continue
 		}
-		for _, key := range []string{"trusted_device", "trusted_unlock", "devices"} {
+		// "Remember me" (trusted_unlock) is kept: its secret belongs to this
+		// computer's system user, not to one profile, so every copy opens
+		// with it. Shortcut logins of the system keychain are per profile.
+		for _, key := range []string{"trusted_device", "devices"} {
 			delete(record, key)
 		}
 		if i > 0 {
@@ -79,6 +83,45 @@ func (m *Manager) sharedAccount(reg *registry) (map[string]json.RawMessage, erro
 		return record, nil
 	}
 	return nil, nil
+}
+
+// AccountExists reports whether the shared Cage account exists, and makes it
+// shared when only an instance has one.
+func (m *Manager) AccountExists() (bool, error) {
+	reg, err := m.loadRegistry()
+	if err != nil {
+		return false, err
+	}
+	record, err := m.sharedAccount(&reg)
+	return record != nil, err
+}
+
+// ShareAccount gives the shared Cage account and password vault to every
+// instance that has no account yet, and returns how many it gave them to.
+// An instance with its own account keeps it.
+func (m *Manager) ShareAccount() (int, error) {
+	reg, err := m.loadRegistry()
+	if err != nil {
+		return 0, err
+	}
+	if record, err := m.sharedAccount(&reg); err != nil || record == nil {
+		return 0, err
+	}
+	shared := 0
+	for _, inst := range reg.Instances {
+		profile := m.Profile(inst)
+		if inst.Deleting {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(profile, "account.json")); !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := m.shareAccountAndVault(profile, &reg); err != nil {
+			return shared, fmt.Errorf("实例“%s”：%w", inst.Name, err)
+		}
+		shared++
+	}
+	return shared, nil
 }
 
 func (m *Manager) shareAccountAndVault(profile string, reg *registry) error {

@@ -3822,5 +3822,8 @@
   "删除 {0} 的这条密码记录？": "Ma tirtirtaa diiwaankan erayga sirta ah ee {0}?",
   "账号": "Akoon",
   "新密码（留空则不变）": "Erayga sirta ah ee cusub (haddii laga daayo madhan, ma isbeddelayo)",
-  "名称留空时使用：{0}": "Haddii magaca la banneeyo waxaa la isticmaalayaa: {0}"
+  "名称留空时使用：{0}": "Haddii magaca la banneeyo waxaa la isticmaalayaa: {0}",
+  "首次使用：请点“打开工作台”，在工作台中创建 Cage 账户并完成环境安装；之后可以在这里启动和停止。": "Isticmaalka koowaad: guji «Fur goobta shaqada», halkaas ku samee akoonka Cage oo dhammee rakibidda deegaanka; kadib halkan ayaad ka bilaabi kartaa kana joojin kartaa.",
+  "先注册用户名和密码。所有实例共用这个账户和密码保险箱，进入实例时使用同一个密码。": "Marka hore diiwaangeli magaca isticmaalaha iyo furaha sirta. Dhammaan instance-yadu waxay wadaagaan akoonkan iyo kaydka furayaasha, gelitaanka instance-kana isla furahaas ayaa la isticmaalaa.",
+  "正在创建…": "Waa la abuurayaa…"
 }

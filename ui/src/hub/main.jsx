@@ -7,6 +7,7 @@ import { InstancesPage } from "./instances";
 import { ProxiesPage } from "./proxies";
 import { SystemPage } from "./system";
 import { VaultPage } from "./vault";
+import { AccountSetup } from "./account-setup";
 import logo from "../logo.png";
 import "../style.css";
 import "./hub.css";
@@ -55,6 +56,10 @@ function Hub() {
         <p>{state.error || tr("正在打开全局管理…")}</p>
       </main>
     );
+  }
+  // An uninitialized global management first registers the shared account.
+  if (hub && hub.account && !hub.account.exists) {
+    return <AccountSetup onDone={async () => setHub(await hubApi("/hub"))} />;
   }
   return (
     <div className="hub">

@@ -11,8 +11,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
@@ -91,6 +93,48 @@ func DeleteVaultEntry(ctx context.Context, key []byte, path, id string) error {
 		}
 		return nil
 	})
+}
+
+// trustedDevicesDir is where this computer's system user keeps the secrets of
+// "Remember me". It belongs to the user, not to one profile, so every copy of
+// an account that remembers this computer opens with it.
+func trustedDevicesDir() (string, error) {
+	base, err := os.UserConfigDir()
+	if runtime.GOOS == "windows" {
+		base, err = os.Getenv("LOCALAPPDATA"), nil
+	}
+	if err != nil || !filepath.IsAbs(base) {
+		return "", errors.New("无法确定本机系统用户配置目录")
+	}
+	return filepath.Join(base, "Cage", "trusted-local"), nil
+}
+
+// CreateAccount registers the Cage account at profile, which instances copy
+// to share it. With remember, this computer's system user also opens it
+// without the password ("Remember me"). It returns the recovery key.
+func CreateAccount(profile, username, password string, remember bool) (string, error) {
+	a, err := loadLocalAccount(profile)
+	if err != nil {
+		return "", err
+	}
+	if err := host.EnsurePrivateDir(profile); err != nil {
+		return "", err
+	}
+	recovery, err := a.createAccount(username, password, "")
+	if err != nil {
+		return "", err
+	}
+	defer a.lock()
+	if remember {
+		dir, err := trustedDevicesDir()
+		if err == nil {
+			err = a.trustedLogin("enable", password, dir)
+		}
+		if err != nil {
+			return recovery, fmt.Errorf("账户已创建，记住我未能开启：%w", err)
+		}
+	}
+	return recovery, nil
 }
 
 // AdoptSharedVault makes a profile that kept its own vault use the shared

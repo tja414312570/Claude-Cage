@@ -17,6 +17,8 @@ test("state follows the service and the VM", () => {
 
 test("a stopped instance can start, be copied, change proxy, be renamed and deleted", () => {
   assert.deepEqual(instanceActions(stopped), ["start", "clone", "set-proxy", "rename", "delete"]);
+  // Without an account it is opened first, never started from global management.
+  assert.deepEqual(instanceActions({ ...stopped, needs_setup: true }), ["open", "set-proxy", "rename", "delete"]);
 });
 
 test("a running instance opens, stops and restarts, and is never deleted or copied", () => {

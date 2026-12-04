@@ -25,6 +25,7 @@ import (
 func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/hub", s.hubStatus)
 	mux.HandleFunc("POST /api/hub/language", s.setLanguage)
+	mux.HandleFunc("POST /api/hub/account", s.createAccount)
 	mux.HandleFunc("GET /api/instances", s.instanceList)
 	mux.HandleFunc("POST /api/instances", s.instanceAction)
 	mux.HandleFunc("GET /api/instances/{id}/preview", s.instancePreview)
@@ -50,10 +51,55 @@ func (s *Server) context() context.Context {
 func (s *Server) hubStatus(w http.ResponseWriter, r *http.Request) {
 	pref := uilocale.Load(s.Root)
 	system := uilocale.Host()
+	account := map[string]any{"exists": false}
+	if exists, err := s.Instances.AccountExists(); err != nil {
+		account["error"] = err.Error()
+	} else if exists {
+		_, name, _ := workbench.VaultAccount(s.Root)
+		account = map[string]any{"exists": true, "username": name}
+	}
 	jsonReply(w, map[string]any{
 		"version": version.Version, "root": s.Root, "platform": runtime.GOOS,
 		"language": pref.Language, "active_language": pref.Active(system), "system_language": system,
+		"account": account,
 	})
+}
+
+// createAccount registers the Cage account every instance shares, once, and
+// gives it to the instances that have none.
+func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Username        string `json:"username"`
+		Password        string `json:"password"`
+		ConfirmPassword string `json:"confirm_password"`
+		Remember        bool   `json:"remember"`
+	}
+	if !readJSON(w, r, &in, 16<<10) {
+		return
+	}
+	if exists, err := s.Instances.AccountExists(); err != nil || exists {
+		http.Error(w, "已经有 Cage 账户，所有实例共用它", http.StatusConflict)
+		return
+	}
+	if in.Password != in.ConfirmPassword {
+		http.Error(w, "两次密码不一致", http.StatusBadRequest)
+		return
+	}
+	recovery, err := workbench.CreateAccount(s.Root, in.Username, in.Password, in.Remember)
+	if recovery == "" {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	reply := map[string]any{"recovery_key": recovery, "username": strings.TrimSpace(in.Username)}
+	if err != nil {
+		reply["warning"] = err.Error()
+	}
+	if n, shareErr := s.Instances.ShareAccount(); shareErr != nil {
+		reply["warning"] = shareErr.Error()
+	} else {
+		reply["shared"] = n
+	}
+	jsonReply(w, reply)
 }
 
 func (s *Server) setLanguage(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +177,10 @@ func (o *instanceOperations) snapshot(now time.Time) map[string]instanceOp {
 type instanceView struct {
 	instances.Info
 	Operation *instanceOp `json:"operation,omitempty"`
+	// NeedsSetup: the instance has no Cage account yet. Its workbench
+	// creates one and installs the environment; until then it cannot be
+	// started from here.
+	NeedsSetup bool `json:"needs_setup,omitempty"`
 }
 
 func (s *Server) instanceList(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +193,9 @@ func (s *Server) instanceList(w http.ResponseWriter, r *http.Request) {
 	views := make([]instanceView, len(list))
 	for i, info := range list {
 		views[i] = instanceView{Info: info}
+		if _, _, err := workbench.VaultAccount(info.Profile); errors.Is(err, workbench.ErrNoVaultAccount) {
+			views[i].NeedsSetup = true
+		}
 		if op, ok := ops[info.ID]; ok {
 			views[i].Operation = &op
 		}

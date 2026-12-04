@@ -19,6 +19,9 @@ export function instanceActions(item) {
   if (item.operation?.running) return [];
   const state = instanceState(item);
   if (state === "deleting" || state === "cloning" || state === "unknown") return ["delete"];
+  // Without a Cage account the instance cannot be started from here: its
+  // workbench creates the account and installs the environment first.
+  if (item.needs_setup) return state === "stopped" ? ["open", "set-proxy", "rename", "delete"] : ["open", "stop", "rename"];
   if (state === "stopped") return ["start", "clone", "set-proxy", "rename", "delete"];
   return ["open", "stop", "restart", "rename"];
 }

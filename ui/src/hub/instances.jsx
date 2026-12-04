@@ -184,10 +184,11 @@ export function InstancesPage({ onProxies }) {
                       {item.cloned_from ? ` · ${tr("复制自 {0}", source?.name || item.cloned_from)}` : ""}
                     </span>
                     {item.proxy_problem && <span className="hub-warning">{localizeBackendMessage(item.proxy_problem, tr)}</span>}
+                    {item.needs_setup && <span className="hub-warning">{tr("首次使用：请点“打开工作台”，在工作台中创建 Cage 账户并完成环境安装；之后可以在这里启动和停止。")}</span>}
                   </div>
                   <div className="hub-actions">
                     {op?.running && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
-                    {actions.includes("open") && <button className="quiet-button" disabled={sending} onClick={() => act("open")}><ExternalLink size={14} />{tr("打开工作台")}</button>}
+                    {actions.includes("open") && <button className={item.needs_setup ? "primary" : "quiet-button"} disabled={sending} onClick={() => act("open")}><ExternalLink size={14} />{tr("打开工作台")}</button>}
                     {actions.includes("start") && <button className="primary" disabled={sending} onClick={() => act("start")}><Play size={14} />{tr("启动")}</button>}
                     {actions.includes("stop") && <button className="quiet-button" disabled={sending} onClick={() => act("stop")}><Square size={14} />{tr("停止")}</button>}
                     {actions.includes("restart") && <button className="quiet-button" disabled={sending} onClick={() => act("restart")}><RotateCw size={14} />{tr("重启")}</button>}

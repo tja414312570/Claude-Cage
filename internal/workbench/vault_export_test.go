@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 func TestExportedVaultReadsWhatTheWorkbenchSaved(t *testing.T) {
@@ -87,4 +89,42 @@ func TestAdoptSharedVaultMovesTheOwnVault(t *testing.T) {
 	if err := AdoptSharedVault(profile, shared); err != nil {
 		t.Error(err)
 	}
+}
+
+func TestCreateAccountRemembersThisComputerForEveryCopy(t *testing.T) {
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	root, copyProfile := t.TempDir(), t.TempDir()
+	recovery, err := CreateAccount(root, "共享用户", "shared-password-1", true)
+	if err != nil || recovery == "" {
+		t.Fatalf("create: %q %v", recovery, err)
+	}
+	if _, err := CreateAccount(root, "again", "shared-password-2", false); err == nil {
+		t.Error("an account was created twice")
+	}
+	// An instance gets a copy of the record, as the instance manager makes.
+	data, err := os.ReadFile(filepath.Join(root, "account.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.CreatePrivateFile(filepath.Join(copyProfile, "account.json"), data); err != nil {
+		t.Fatal(err)
+	}
+	a, err := loadLocalAccount(copyProfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.record.TrustedUnlock == nil {
+		t.Fatal("Remember me was not stored")
+	}
+	dir, _ := trustedDevicesDir()
+	if err := a.trustedLogin("resume", "", dir); err != nil || len(a.key) != 32 {
+		t.Fatalf("the copy does not open with Remember me: %v", err)
+	}
+	a.lock()
+	if err := a.unlock("shared-password-1"); err != nil {
+		t.Errorf("the copy does not open with the password: %v", err)
+	}
+	a.lock()
 }

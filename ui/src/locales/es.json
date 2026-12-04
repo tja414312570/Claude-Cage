@@ -3822,5 +3822,8 @@
   "删除 {0} 的这条密码记录？": "¿Eliminar este registro de contraseña de {0}?",
   "账号": "Cuenta",
   "新密码（留空则不变）": "Nueva contraseña (déjela vacía para no cambiarla)",
-  "名称留空时使用：{0}": "Si dejas el nombre vacío se usará: {0}"
+  "名称留空时使用：{0}": "Si dejas el nombre vacío se usará: {0}",
+  "首次使用：请点“打开工作台”，在工作台中创建 Cage 账户并完成环境安装；之后可以在这里启动和停止。": "Primer uso: pulsa «Abrir espacio de trabajo», crea allí la cuenta de Cage y completa la instalación del entorno; después podrás iniciarlo y detenerlo aquí.",
+  "先注册用户名和密码。所有实例共用这个账户和密码保险箱，进入实例时使用同一个密码。": "Primero registra un nombre de usuario y una contraseña. Todas las instancias comparten esta cuenta y el almacén de contraseñas; para entrar en una instancia se usa la misma contraseña.",
+  "正在创建…": "Creando…"
 }

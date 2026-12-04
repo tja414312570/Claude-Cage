@@ -14,6 +14,7 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
 type fakeController struct{ running map[string]bool }
@@ -245,5 +246,39 @@ func TestProxyActionsRejectBadInput(t *testing.T) {
 	}
 	if w := do(s, "POST", "/api/proxies", `{"action":"rename","proxy":"Tokyo","name":"Tokyo 2"}`, true); w.Code != 200 {
 		t.Errorf("rename: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHubRegistersTheSharedAccountOnce(t *testing.T) {
+	s, _ := testServer(t)
+	do(s, "POST", "/api/instances", `{"action":"create","name":"before","proxy":"Tokyo"}`, true)
+	if w := do(s, "GET", "/api/hub", "", true); !strings.Contains(w.Body.String(), `"account":{"exists":false}`) {
+		t.Fatalf("hub before registration: %s", w.Body.String())
+	}
+	if w := do(s, "POST", "/api/hub/account", `{"username":"me","password":"long-password-1","confirm_password":"other-password"}`, true); w.Code != 400 {
+		t.Errorf("mismatched confirmation: %d", w.Code)
+	}
+	w := do(s, "POST", "/api/hub/account", `{"username":"me","password":"long-password-1","confirm_password":"long-password-1"}`, true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"recovery_key":"`) || !strings.Contains(w.Body.String(), `"shared":1`) {
+		t.Fatalf("register: %d %s", w.Code, w.Body.String())
+	}
+	if w := do(s, "GET", "/api/hub", "", true); !strings.Contains(w.Body.String(), `"exists":true,"username":"me"`) {
+		t.Errorf("hub after registration: %s", w.Body.String())
+	}
+	if w := do(s, "POST", "/api/hub/account", `{"username":"x","password":"long-password-2","confirm_password":"long-password-2"}`, true); w.Code != 409 {
+		t.Errorf("registered twice: %d", w.Code)
+	}
+	// The instance made before, and one made after, open with the password.
+	do(s, "POST", "/api/instances", `{"action":"create","name":"after","proxy":"Tokyo"}`, true)
+	all, _ := s.Instances.Registered()
+	for _, inst := range all {
+		key, err := workbench.OpenVaultKey(s.Instances.Profile(inst), "long-password-1")
+		if err != nil {
+			t.Errorf("%s: %v", inst.Name, err)
+		}
+		clear(key)
+	}
+	if list := do(s, "GET", "/api/instances", "", true).Body.String(); strings.Contains(list, `"needs_setup":true`) {
+		t.Errorf("an instance still needs its own setup: %s", list)
 	}
 }
