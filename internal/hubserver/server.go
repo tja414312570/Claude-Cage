@@ -75,6 +75,10 @@ type Server struct {
 	Preview func(ctx context.Context, configPath string) ([]byte, string, error)
 	// Web is the built interface.
 	Web fs.FS
+	// NoSession lets every local browser in without an entry address, for
+	// testing (CAGE_HUB_NO_SESSION=1). Host and Origin checks still apply,
+	// so other websites cannot drive it.
+	NoSession bool
 
 	origin  string
 	token   string
@@ -200,7 +204,7 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "Origin refused", http.StatusForbidden)
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/launch" && r.URL.Path != "/api/session" {
+		if !s.NoSession && strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/launch" && r.URL.Path != "/api/session" {
 			c, err := r.Cookie(cookieName)
 			if err != nil || !equalSecret(c.Value, s.session) {
 				http.Error(w, "请从 Cage 重新打开全局管理", http.StatusUnauthorized)
@@ -309,7 +313,10 @@ func Serve(root, exe string) error {
 	s := &Server{
 		Root: root, Instances: m, Proxies: hub, Exec: instances.ExecController{Exe: exe},
 		Web: web, origin: fmt.Sprintf("http://localhost:%d", port), token: randomToken(), session: randomToken(),
-		lifetime: ctx,
+		lifetime: ctx, NoSession: os.Getenv("CAGE_HUB_NO_SESSION") == "1",
+	}
+	if s.NoSession {
+		diagnostics.Log("warn", "hub", "测试模式：全局管理不检查会话，本机任何浏览器都能直接打开")
 	}
 	record, _ := json.Marshal(Record{Port: port, Token: s.token, PID: os.Getpid()})
 	if err := managedproxy.Write(filepath.Join(dir, controlFile), record); err != nil {

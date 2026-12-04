@@ -96,6 +96,17 @@ func TestAccessChecks(t *testing.T) {
 	}
 }
 
+func TestNoSessionModeKeepsHostAndOriginChecks(t *testing.T) {
+	s, _ := testServer(t)
+	s.NoSession = true
+	if w := do(s, "GET", "/api/instances", "", false); w.Code != 200 {
+		t.Errorf("no session in test mode: %d", w.Code)
+	}
+	if w := do(s, "POST", "/api/proxies", `{"action":"stop"}`, false, "Origin", "https://attacker.example"); w.Code != 403 {
+		t.Errorf("foreign origin in test mode: %d", w.Code)
+	}
+}
+
 func TestLaunchTicketOpensOneSession(t *testing.T) {
 	s, _ := testServer(t)
 	if w := do(s, "POST", "/api/launch", `{"token":"wrong"}`, false); w.Code != 401 {
