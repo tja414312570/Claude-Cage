@@ -3821,5 +3821,6 @@
   "显示密码": "Mostrar contraseña",
   "删除 {0} 的这条密码记录？": "¿Eliminar este registro de contraseña de {0}?",
   "账号": "Cuenta",
-  "新密码（留空则不变）": "Nueva contraseña (déjela vacía para no cambiarla)"
+  "新密码（留空则不变）": "Nueva contraseña (déjela vacía para no cambiarla)",
+  "名称留空时使用：{0}": "Si dejas el nombre vacío se usará: {0}"
 }

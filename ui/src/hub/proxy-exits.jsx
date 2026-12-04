@@ -57,9 +57,18 @@ export function ExitsTab({ status, send, busy, setError }) {
   const [form, setForm] = useState(null); // { id, kind: edit | policy | delete, ... }
   const [delays, setDelays] = useState({}), [verifying, setVerifying] = useState(""), [verified, setVerified] = useState({});
 
+  // An exit left unnamed takes its final node's name, made unique.
+  const defaultName = () => {
+    const exitID = hops.at(-1)?.node_id;
+    const base = [...(sources.flatMap(s => s.nodes).find(x => x.id === exitID)?.name || "").trim()].slice(0, 56).join("") || tr("代理");
+    const taken = new Set(proxies.map(p => p.name.toLowerCase()));
+    let candidate = base;
+    for (let i = 2; taken.has(candidate.toLowerCase()); i++) candidate = `${base} ${i}`;
+    return candidate;
+  };
   const create = event => {
     event.preventDefault();
-    send("create", { action: "create", name: name.trim(), ...serializeHopsForAPI(hops) }, reply => {
+    send("create", { action: "create", name: name.trim() || defaultName(), ...serializeHopsForAPI(hops) }, reply => {
       setName("");
       setHops([nodeHop("")]);
       return tr("已新建代理“{0}”，端口 {1}。", reply.name, reply.port);
@@ -124,9 +133,10 @@ export function ExitsTab({ status, send, busy, setError }) {
         ) : (
           <form className="hub-source-form" onSubmit={create}>
             <input aria-label={tr("代理名称")} placeholder={tr("代理名称")} maxLength={60} value={name} onChange={e => setName(e.target.value)} />
+            {!name.trim() && hops.at(-1)?.node_id && <p className="field-help">{tr("名称留空时使用：{0}", defaultName())}</p>}
             <RouteEditor hops={hops} onChange={setHops} sources={sources} disabled={!!busy} idPrefix="new" />
             <div className="hub-form-actions">
-              <button className="primary" type="submit" disabled={!!busy || !name.trim() || !routeValid(hops, sources)}>
+              <button className="primary" type="submit" disabled={!!busy || !routeValid(hops, sources)}>
                 {busy === "create" ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{tr("新建代理")}
               </button>
             </div>

@@ -3821,5 +3821,6 @@
   "显示密码": "Afficher le mot de passe",
   "删除 {0} 的这条密码记录？": "Supprimer cet enregistrement de mot de passe de {0} ?",
   "账号": "Compte",
-  "新密码（留空则不变）": "Nouveau mot de passe (laisser vide pour ne pas changer)"
+  "新密码（留空则不变）": "Nouveau mot de passe (laisser vide pour ne pas changer)",
+  "名称留空时使用：{0}": "Nom utilisé si le champ reste vide : {0}"
 }

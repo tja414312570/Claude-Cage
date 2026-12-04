@@ -3821,5 +3821,6 @@
   "显示密码": "Muuji erayga sirta ah",
   "删除 {0} 的这条密码记录？": "Ma tirtirtaa diiwaankan erayga sirta ah ee {0}?",
   "账号": "Akoon",
-  "新密码（留空则不变）": "Erayga sirta ah ee cusub (haddii laga daayo madhan, ma isbeddelayo)"
+  "新密码（留空则不变）": "Erayga sirta ah ee cusub (haddii laga daayo madhan, ma isbeddelayo)",
+  "名称留空时使用：{0}": "Haddii magaca la banneeyo waxaa la isticmaalayaa: {0}"
 }
