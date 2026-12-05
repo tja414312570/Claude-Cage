@@ -126,6 +126,8 @@
 .account-desktop-nav .sidebar-link > svg,.account-desktop-title > svg,.account-desktop-pane header > button {flex:none;}
 .account-desktop-label {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .account-desktop-panes {position:relative;height:100%;min-width:0;}
+/* #1484: .desktop-screen is a block box, so flex:1 has no effect and the running plugin pane collapsed to 0 height. */
+.desktop-screen > .account-desktop-panes {position:absolute;inset:0;}
 .account-desktop-pane {display:flex;flex:1;flex-direction:column;min-width:0;position:relative;}
 .account-desktop-pane + .account-desktop-pane {border-inline-start:1px solid var(--line);}
 .account-desktop-pane header {align-items:center;justify-content:space-between;gap:10px;padding:6px 12px;border-bottom:1px solid var(--line);}
