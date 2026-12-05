@@ -101,19 +101,17 @@ func vaultOrigin(raw string) (string, error) {
 	return "https://" + host, nil
 }
 
-// The account mutex serializes vault transactions with lock/password changes.
-// No decrypted database or derived key is retained between requests.
+// withVault reads and writes the local plaintext vault. The vault file lock
+// serializes Cage processes, so no account key or unlock step is involved.
 func (a *localAccount) withVault(ctx context.Context, mutate bool, fn func(*vaultData) error) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if len(a.key) != 32 || ctx.Err() != nil {
-		return errors.New("请先解锁 Cage")
+	if a == nil {
+		return errors.New("密码保险箱不可用")
 	}
 	path, err := vaultFilePath(filepath.Dir(a.path))
 	if err != nil {
 		return err
 	}
-	return vaultTransaction(ctx, a.key, path, mutate, fn)
+	return plainVaultTransaction(ctx, path, mutate, fn)
 }
 
 // vaultTransaction reads the vault file at path, sealed with the vault key

@@ -260,8 +260,8 @@ func TestCompletedDownloadsRemainAvailableAfterVMStops(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	s.account.lock()
-	if w = request(s, "GET", route, "", "", true); w.Code != 423 {
-		t.Fatal("locked file read accepted")
+	if w = request(s, "GET", route, "", "", true); w.Code != 200 || !bytes.Equal(w.Body.Bytes(), data) {
+		t.Fatal("legacy account lock blocked a saved download", w.Code)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -318,10 +318,10 @@ func TestNativeSaveUsesAuthenticatedControllerAndPersistsChosenPath(t *testing.T
 	}
 	s.account.lock()
 	refused := filepath.Join(directory, "locked.mp4")
-	if _, err = BrowserFile(s.configPath, "save", testBrowserFileID, refused); err == nil {
-		t.Fatal("locked native export accepted")
+	if _, err = BrowserFile(s.configPath, "save", testBrowserFileID, refused); err != nil {
+		t.Fatal("legacy account lock blocked native export", err)
 	}
-	if _, err = os.Stat(refused); !os.IsNotExist(err) {
-		t.Fatal("locked export wrote a file")
+	if _, err = os.Stat(refused); err != nil {
+		t.Fatal("native export did not write its file")
 	}
 }

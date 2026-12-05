@@ -188,6 +188,8 @@ func DelayError(err error) error {
 	switch {
 	case core.status == http.StatusNotFound:
 		return errors.New("节点未载入核心；请先应用节点以载入当前列表")
+	case core.status == http.StatusBadRequest:
+		return errors.New("节点尚未载入测速核心，请稍后重试")
 	case core.status == http.StatusGatewayTimeout || core.status == http.StatusRequestTimeout:
 		return errors.New("测速超时：节点已载入核心，但 5 秒内没有收到测速地址的响应；请检查节点或上游代理")
 	case core.status == http.StatusServiceUnavailable:
@@ -206,6 +208,14 @@ func DelayError(err error) error {
 func DelayTimedOut(err error) bool {
 	var core *coreError
 	return errors.As(err, &core) && (core.status == http.StatusGatewayTimeout || core.status == http.StatusRequestTimeout)
+}
+
+// DelayUnavailable reports whether the delay call could not reach the core
+// at all, as opposed to the core rejecting or timing out the node. A caller
+// may retry through another measurement core.
+func DelayUnavailable(err error) bool {
+	var core *coreError
+	return errors.As(err, &core) && strings.HasPrefix(core.stage, "api.transport")
 }
 
 func Running(ctx context.Context, profile string, s Store) bool {

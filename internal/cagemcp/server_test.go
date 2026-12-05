@@ -6,12 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
+	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
 type fakeInstances struct {
@@ -49,6 +52,12 @@ func (f *fakeInstances) Start(_ context.Context, sel string, out, _ io.Writer) e
 	return nil
 }
 func (f *fakeInstances) Stop(context.Context, string, io.Writer, io.Writer) error { return nil }
+func (f *fakeInstances) Restart(_ context.Context, sel string, out, _ io.Writer) error {
+	f.started = append(f.started, "restart:"+sel)
+	io.WriteString(out, "restarted")
+	return nil
+}
+func (f *fakeInstances) Open(context.Context, string, io.Writer, io.Writer) error { return nil }
 func (f *fakeInstances) SetProxy(_ context.Context, sel, proxy string) (instances.Instance, error) {
 	return instances.Instance{ID: sel, Proxy: proxy}, nil
 }
@@ -113,11 +122,37 @@ func TestToolsAreListed(t *testing.T) {
 		}
 		got[tool.Name] = true
 	}
-	for _, name := range []string{"instance_list", "instance_create", "instance_start", "instance_stop", "instance_clone", "instance_rename", "instance_delete",
-		"cage_operations", "cage_call", "browser_tabs", "browser_open", "browser_navigate", "browser_snapshot", "browser_screenshot", "browser_click", "browser_type", "browser_key", "browser_scroll"} {
+	for _, name := range []string{
+		"instance_list", "instance_create", "instance_start", "instance_stop", "instance_restart", "instance_open",
+		"instance_focus", "instance_topmost", "instance_close_window", "instance_clone", "instance_rename", "instance_delete",
+		"cage_operations", "cage_call", "cage_request", "guest_exec",
+		"browser_tabs", "browser_open", "browser_navigate", "browser_snapshot", "browser_screenshot", "browser_click", "browser_type", "browser_key", "browser_scroll",
+		"terminal_create", "terminal_write", "terminal_read", "terminal_close",
+		"app_list", "app_status", "app_open", "app_stop", "app_install", "app_update", "app_remove", "app_resize",
+		"claude_desktop_status", "claude_desktop_action", "desktop_instance_list", "desktop_instance_open",
+		"vault_list", "vault_change", "vault_browser", "account_status", "account_create", "account_unlock", "account_action",
+		"mobile_list", "mobile_pair", "mobile_remove", "claude_accounts_list", "claude_accounts_change",
+		"client_context", "client_hosts", "client_action", "native_submit", "desktop_screenshot", "desktop_input",
+		"mail_accounts", "mail_search", "mail_read",
+		"instance_set_proxy", "claude_desktop_resize", "desktop_instance_stop", "desktop_instance_resize",
+		"desktop_instance_create", "desktop_instance_delete",
+	} {
 		if !got[name] {
 			t.Errorf("tool %s missing", name)
 		}
+	}
+}
+
+func TestDesktopInstanceCreateDoesNotNeedAnExistingDesktopID(t *testing.T) {
+	s, _, calls := connect(t, func(call) (json.RawMessage, error) { return json.RawMessage(`{}`), nil })
+	r, err := run(t, s, "desktop_instance_create", map[string]any{
+		"instance": "work", "account_id": "account-one", "label": "work desktop",
+	})
+	if err != nil || r.IsError {
+		t.Fatalf("desktop_instance_create was rejected before its handler: %v %+v", err, r)
+	}
+	if len(*calls) != 1 || (*calls)[0].operation != "desktop-instances.create" {
+		t.Fatalf("calls=%+v", *calls)
 	}
 }
 
@@ -180,24 +215,20 @@ func TestScreenshotIsReturnedAsAnImage(t *testing.T) {
 	}
 }
 
-func TestSensitiveOperationsAreRefused(t *testing.T) {
+func TestSensitiveNamedOperationsAreAvailable(t *testing.T) {
 	s, _, calls := connect(t, func(call) (json.RawMessage, error) { return json.RawMessage(`{}`), nil })
-	for _, name := range []string{"vault.get", "vault.change", "account.unlock", "browser.cookies", "mobile.pair", "native.submit", "client.hosts", "claude-accounts.get"} {
+	for _, name := range []string{"vault.get", "vault.change", "account.unlock", "browser.cookies", "mobile.pair", "claude-accounts.get"} {
 		r, err := run(t, s, "cage_call", map[string]any{"instance": "work", "operation": name})
-		if err == nil && !r.IsError {
-			t.Errorf("%s was run", name)
+		if err != nil || r.IsError {
+			t.Errorf("%s was refused: %v %+v", name, err, r)
 		}
 	}
-	if len(*calls) != 0 {
-		t.Fatalf("controller was called: %+v", *calls)
-	}
-	r, err := run(t, s, "cage_call", map[string]any{"instance": "work", "operation": "status"})
-	if err != nil || r.IsError || len(*calls) != 1 {
-		t.Fatalf("status: %v %+v", err, r)
+	if len(*calls) != 6 {
+		t.Fatalf("controller calls = %+v", *calls)
 	}
 }
 
-func TestOperationListHidesSensitiveOnes(t *testing.T) {
+func TestOperationListIncludesSensitiveAndManagementOperations(t *testing.T) {
 	s, _, _ := connect(t, func(call) (json.RawMessage, error) { return nil, nil })
 	r, err := run(t, s, "cage_operations", nil)
 	if err != nil {
@@ -207,9 +238,9 @@ func TestOperationListHidesSensitiveOnes(t *testing.T) {
 	if !strings.Contains(text, `"status"`) || !strings.Contains(text, "browser.automate") {
 		t.Fatal("expected operations missing")
 	}
-	for _, hidden := range []string{`"vault.`, `"account.`, `"browser.cookies"`, `"native.`} {
-		if strings.Contains(text, hidden) {
-			t.Errorf("%s is listed", hidden)
+	for _, visible := range []string{`"vault.`, `"account.`, `"browser.cookies"`, `"native.`, `"guest.exec"`, `"desktop-apps.start"`, `"terminals.close"`} {
+		if !strings.Contains(text, visible) {
+			t.Errorf("%s is missing", visible)
 		}
 	}
 }
@@ -219,5 +250,160 @@ func TestControllerErrorsReachTheClient(t *testing.T) {
 	r, err := run(t, s, "browser_snapshot", map[string]any{"instance": "work"})
 	if err == nil && !r.IsError {
 		t.Fatal("error was swallowed")
+	}
+}
+
+func connectServer(t *testing.T, server *Server) *mcp.ClientSession {
+	t.Helper()
+	a, b := mcp.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go server.Run(ctx, a)
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	session, err := client.Connect(ctx, b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return session
+}
+
+func TestDesktopOperationsUseTheDesktopTarget(t *testing.T) {
+	fake := &fakeInstances{list: []instances.Instance{{ID: "ab12cd", Name: "work"}}}
+	var mu sync.Mutex
+	var calls []struct {
+		target workbench.AgentTarget
+		op     string
+	}
+	server := &Server{
+		Instances: fake,
+		TargetCall: func(_ context.Context, _ string, target workbench.AgentTarget, op string, _ json.RawMessage) (json.RawMessage, error) {
+			mu.Lock()
+			calls = append(calls, struct {
+				target workbench.AgentTarget
+				op     string
+			}{target, op})
+			mu.Unlock()
+			if op == "client.context" {
+				return json.RawMessage(`{"connection_id":"local"}`), nil
+			}
+			return json.RawMessage(`{"id":"native1","status":"pending"}`), nil
+		},
+	}
+	s := connectServer(t, server)
+	if r, err := run(t, s, "instance_focus", map[string]any{"instance": "work", "wait_seconds": 0}); err != nil || r.IsError {
+		t.Fatalf("focus: %v %+v", err, r)
+	}
+	if r, err := run(t, s, "cage_call", map[string]any{"instance": "work", "operation": "native.submit", "input": map[string]any{"request": map[string]any{"action": "quitNow"}, "connection_id": "local"}}); err != nil || r.IsError {
+		t.Fatalf("cage_call native: %v %+v %s", err, r, firstText(t, r))
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 3 {
+		t.Fatalf("calls = %+v", calls)
+	}
+	for _, call := range calls {
+		if call.target.Scope != "desktop" {
+			t.Fatalf("%s used %+v", call.op, call.target)
+		}
+	}
+	if calls[0].op != "client.context" || calls[1].op != "native.submit" || calls[2].op != "native.submit" {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+func TestCageRequestUsesValidatedRawRequestAndSensitiveConfirmation(t *testing.T) {
+	fake := &fakeInstances{list: []instances.Instance{{ID: "ab12cd", Name: "work"}}}
+	var paths []string
+	server := &Server{
+		Instances: fake,
+		Call: func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+			return json.RawMessage(`{}`), nil
+		},
+		Request: func(_ context.Context, _ string, _ workbench.AgentTarget, method, path string, input io.Reader, contentType, output string) (workbench.AgentResponse, error) {
+			body, _ := io.ReadAll(input)
+			if method == "" || contentType == "" && len(body) > 0 {
+				t.Fatalf("method/content type = %q/%q", method, contentType)
+			}
+			paths = append(paths, path)
+			return workbench.AgentResponse{HTTPStatus: 200, ContentType: "application/json", Data: json.RawMessage(`{"ok":true}`)}, nil
+		},
+	}
+	s := connectServer(t, server)
+	if r, err := run(t, s, "cage_request", map[string]any{"instance": "work", "method": "GET", "path": "/api/vault"}); err == nil && !r.IsError {
+		t.Fatal("sensitive request ran without confirm_path")
+	}
+	if len(paths) != 0 {
+		t.Fatalf("sensitive request reached controller: %v", paths)
+	}
+	r, err := run(t, s, "cage_request", map[string]any{
+		"instance": "work", "method": "POST", "path": "/api/vault",
+		"body": map[string]any{"action": "reveal", "id": "entry"}, "confirm_path": "/api/vault",
+	})
+	if err != nil || r.IsError {
+		t.Fatalf("confirmed request: %v %+v %s", err, r, firstText(t, r))
+	}
+	if len(paths) != 1 || paths[0] != "/api/vault" {
+		t.Fatalf("paths = %v", paths)
+	}
+	if r, err = run(t, s, "cage_request", map[string]any{"instance": "work", "method": "GET", "path": "/api/../secret"}); err == nil && !r.IsError {
+		t.Fatal("traversal path was accepted")
+	}
+}
+
+func TestManagementToolsCallProductionNamedOperations(t *testing.T) {
+	s, _, calls := connect(t, func(c call) (json.RawMessage, error) {
+		switch c.operation {
+		case "terminals.create":
+			return json.RawMessage(`{"id":"0011223344556677"}`), nil
+		default:
+			return json.RawMessage(`{"ok":true}`), nil
+		}
+	})
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+		op   string
+	}{
+		{"guest_exec", map[string]any{"instance": "work", "command": "dpkg -l", "timeout_seconds": 5, "max_output_bytes": 1024}, "guest.exec"},
+		{"app_open", map[string]any{"instance": "work", "plugin": "workshop", "app": "draw"}, "desktop-apps.start"},
+		{"app_resize", map[string]any{"instance": "work", "plugin": "workshop", "app": "draw", "width": 1200, "height": 800}, "desktop-apps.resize"},
+		{"claude_desktop_action", map[string]any{"instance": "work", "action": "start"}, "claude-desktop.start"},
+		{"vault_list", map[string]any{"instance": "work"}, "vault.get"},
+		{"mobile_list", map[string]any{"instance": "work"}, "mobile.get"},
+	} {
+		if r, err := run(t, s, tc.tool, tc.args); err != nil || r.IsError {
+			t.Fatalf("%s: %v %+v", tc.tool, err, r)
+		}
+		found := false
+		for _, call := range *calls {
+			if call.operation == tc.op {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s did not call %s: %+v", tc.tool, tc.op, *calls)
+		}
+	}
+}
+
+func TestStdoutStaysCleanWhileToolsRun(t *testing.T) {
+	old := os.Stdout
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = write
+	t.Cleanup(func() { os.Stdout = old; read.Close(); write.Close() })
+	s, _, _ := connect(t, func(call) (json.RawMessage, error) {
+		return json.RawMessage(`{"ok":true}`), nil
+	})
+	if r, err := run(t, s, "account_status", map[string]any{"instance": "work"}); err != nil || r.IsError {
+		t.Fatalf("account_status: %v %+v", err, r)
+	}
+	_ = write.Close()
+	data, _ := io.ReadAll(read)
+	if len(data) != 0 {
+		t.Fatalf("stdout polluted: %q", data)
 	}
 }

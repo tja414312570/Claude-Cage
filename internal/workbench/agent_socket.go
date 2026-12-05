@@ -18,19 +18,49 @@ import (
 // session cookies. One NDJSON line in/out is {type:"text"|"binary",data:...};
 // binary data uses JSON's []byte base64 encoding.
 func AgentSocket(ctx context.Context, configPath string, target AgentTarget, path string, input io.ReadCloser, output io.Writer) (returned error) {
-	if !strings.HasPrefix(path, "/api/") || strings.ContainsAny(path, "\r\n\\") || strings.Contains(path, "#") || strings.Contains(path, "://") {
-		return &AgentError{Code: "invalid_input", Message: "Use a relative /api/ WebSocket path", NextAction: "routes"}
-	}
-	c, err := agentConnectTarget(ctx, configPath, target)
+	conn, err := DialAgentSocket(ctx, configPath, target, path)
 	if err != nil {
 		return err
 	}
-	defer c.close()
+	defer conn.Close()
+	return agentSocketMessages(ctx, conn.ws, input, output)
+}
+
+// AgentSocketConnection is an authenticated controller WebSocket. Callers
+// use it for the same live protocols as cage agent socket, without receiving
+// the controller's session cookies or launch token.
+type AgentSocketConnection struct {
+	ws     *websocket.Conn
+	client *controllerClient
+}
+
+func (c *AgentSocketConnection) ReadMessage() (int, []byte, error) { return c.ws.ReadMessage() }
+func (c *AgentSocketConnection) WriteMessage(kind int, data []byte) error {
+	return c.ws.WriteMessage(kind, data)
+}
+func (c *AgentSocketConnection) Close() error {
+	err := c.ws.Close()
+	c.client.close()
+	return err
+}
+
+// DialAgentSocket authenticates and opens one WebSocket on the pinned local
+// controller. The caller must close the returned connection.
+func DialAgentSocket(ctx context.Context, configPath string, target AgentTarget, path string) (*AgentSocketConnection, error) {
+	if !strings.HasPrefix(path, "/api/") || strings.ContainsAny(path, "\r\n\\") || strings.Contains(path, "#") || strings.Contains(path, "://") {
+		return nil, &AgentError{Code: "invalid_input", Message: "Use a relative /api/ WebSocket path", NextAction: "routes"}
+	}
+	c, err := agentConnectTarget(ctx, configPath, target)
+	if err != nil {
+		return nil, err
+	}
 	if target.Scope == "desktop" {
-		return &AgentError{Code: "invalid_input", Message: "Use local or selected scope for a workload WebSocket", NextAction: "client.context"}
+		c.close()
+		return nil, &AgentError{Code: "invalid_input", Message: "Use local or selected scope for a workload WebSocket", NextAction: "client.context"}
 	}
 	if target.Scope == "client" && target.Connection == "" {
-		return &AgentError{Code: "invalid_input", Message: "Client sockets require an explicit connection generation", NextAction: "client.context"}
+		c.close()
+		return nil, &AgentError{Code: "invalid_input", Message: "Client sockets require an explicit connection generation", NextAction: "client.context"}
 	}
 	connection := "local"
 	if target.Connection != "" {
@@ -44,11 +74,16 @@ func AgentSocket(ctx context.Context, configPath string, target AgentTarget, pat
 	dialer := websocket.Dialer{Proxy: nil, HandshakeTimeout: 15 * time.Second}
 	ws, response, err := dialer.DialContext(ctx, "ws"+strings.TrimPrefix(c.origin, "http")+path, headers)
 	if err != nil {
+		c.close()
 		if response != nil {
-			return agentResponseError(response.StatusCode, response.Header.Get("X-Cage-Recovery"))
+			return nil, agentResponseError(response.StatusCode, response.Header.Get("X-Cage-Recovery"))
 		}
-		return &AgentError{Code: "connection_failed", Message: "WebSocket connection failed", NextAction: "status"}
+		return nil, &AgentError{Code: "connection_failed", Message: "WebSocket connection failed", NextAction: "status"}
 	}
+	return &AgentSocketConnection{ws: ws, client: c}, nil
+}
+
+func agentSocketMessages(ctx context.Context, ws *websocket.Conn, input io.ReadCloser, output io.Writer) (returned error) {
 	defer ws.Close()
 	ws.SetReadLimit(32 << 20)
 	stop := context.AfterFunc(ctx, func() { ws.Close() })

@@ -444,7 +444,7 @@ func runMaintenanceScript(ctx context.Context, configPath string, cfg cage.Confi
 			_, _ = s.guest(cleanup, "sudo systemctl stop cage-maintenance-operation.service")
 			return ctx.Err()
 		}
-		diagnostics.Log("error", "maintenance", fmt.Sprintf("software installation error=%v", err))
+		diagnostics.Log("error", "maintenance", fmt.Sprintf("software installation error=%v output=%s", err, diagnostics.Redact(output.String())))
 		if failure := maintenanceProxyFailure("安装或更新环境软件", err, proxy.blockedDestinations(), opts.unreviewedPlugin, output.String()); failure != nil {
 			return failure
 		}

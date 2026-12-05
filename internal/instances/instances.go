@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/filelock"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
@@ -38,6 +39,10 @@ const (
 	instancesDir = "inst"
 	maxNameRunes = 40
 	registryMax  = 1 << 20
+	// DefaultID is the legacy single environment at the root. It appears in
+	// the platform inventory but keeps its original profile directory.
+	DefaultID   = "default"
+	DefaultName = "默认环境"
 )
 
 // Instance is one entry of the registry.
@@ -112,6 +117,12 @@ type Manager struct {
 	Controller Controller
 	Cloner     Cloner
 	Proxies    Proxies
+	// Reidentifier gives an imported VM a new identity; nil uses Lima's
+	// stopped-instance identity rotation.
+	Reidentifier func(context.Context, string) error
+	// BaseSource selects the built template a new instance copies. Empty
+	// means the manager's own base profile.
+	BaseSource func() string
 	// CheckPaths validates a new profile's Lima socket paths; nil uses the
 	// real check, cage.ValidateProfileLimaSocketPaths.
 	CheckPaths func(profile string) error
@@ -136,6 +147,9 @@ func (m *Manager) now() time.Time {
 
 // Profile is the directory of the instance's profile.
 func (m *Manager) Profile(inst Instance) string {
+	if inst.ID == DefaultID {
+		return filepath.Clean(m.Root)
+	}
 	return filepath.Join(m.Root, instancesDir, inst.ID)
 }
 
@@ -158,7 +172,7 @@ func (m *Manager) loadRegistry() (registry, error) {
 	}
 	seen := map[string]bool{}
 	for _, inst := range reg.Instances {
-		if !validID(inst.ID) || seen[inst.ID] {
+		if !validInstanceID(inst.ID) || seen[inst.ID] {
 			return reg, errors.New("实例清单已损坏，现有文件未修改；请从备份恢复")
 		}
 		seen[inst.ID] = true
@@ -221,28 +235,94 @@ func (m *Manager) mutate(fn func(*registry) error) error {
 	return m.saveRegistry(reg)
 }
 
-// acquireFileLock takes a lock file by exclusive creation. A lock older than
-// the longest registry change is the leftover of a crashed process.
+// acquireFileLock serialises registry changes. The lock belongs to an open
+// file, so the operating system releases it with a crashed process; its age
+// is never used to decide that it is stale.
 func acquireFileLock(path string) (func(), error) {
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			f.Close()
-			return func() { _ = os.Remove(path) }, nil
+	return filelock.Acquire(context.Background(), path, 10*time.Second, "实例清单正被另一个 Cage 命令使用")
+}
+
+// Operation waits. A start copies or boots a whole environment, so another
+// start may legitimately keep the lock for many minutes; file changes wait
+// only for short operations.
+const (
+	lifecycleWait = 30 * time.Minute
+	changeWait    = 5 * time.Minute
+)
+
+// lockInstances serialises the operations that change instances between
+// processes: the command line, the Hub and MCP. Locks are taken in ID order,
+// so a clone that locks two instances cannot deadlock against the reverse.
+func (m *Manager) lockInstances(ctx context.Context, wait time.Duration, ids ...string) (func(), error) {
+	unique := map[string]bool{}
+	ordered := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != "" && !unique[id] {
+			unique[id] = true
+			ordered = append(ordered, id)
 		}
-		if !errors.Is(err, os.ErrExist) {
+	}
+	sort.Strings(ordered)
+	releases := make([]func(), 0, len(ordered))
+	release := func() {
+		for i := len(releases) - 1; i >= 0; i-- {
+			releases[i]()
+		}
+	}
+	for _, id := range ordered {
+		unlock, err := filelock.Acquire(ctx, filepath.Join(m.Root, "locks", id+".lock"), wait,
+			"这个实例上的另一个操作仍在进行")
+		if err != nil {
+			release()
 			return nil, err
 		}
-		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > 2*time.Minute {
-			_ = os.Remove(path)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("实例清单正被另一个 Cage 命令使用，请稍后重试")
-		}
-		time.Sleep(50 * time.Millisecond)
+		releases = append(releases, unlock)
 	}
+	return release, nil
+}
+
+// instanceByID is the registry entry after a lock was taken. The profile
+// path is named by the ID, so a name given before the lock cannot make a
+// command touch another instance after a concurrent rename.
+func (m *Manager) instanceByID(id string) (Instance, error) {
+	reg, err := m.loadRegistry()
+	if err != nil {
+		return Instance{}, err
+	}
+	for _, inst := range reg.Instances {
+		if inst.ID == id {
+			return inst, nil
+		}
+	}
+	return Instance{}, ErrNotFound
+}
+
+// lockedInstance resolves an instance and holds its operation lock. The
+// entry is re-read under the lock: a delete, clone or rename that finished
+// while this command waited is seen here.
+func (m *Manager) lockedInstance(ctx context.Context, selector string, wait time.Duration, allowUnusable bool) (Instance, func(), error) {
+	inst, err := m.usable(selector)
+	if err != nil {
+		return Instance{}, nil, err
+	}
+	unlock, err := m.lockInstances(ctx, wait, inst.ID)
+	if err != nil {
+		return Instance{}, nil, err
+	}
+	current, err := m.instanceByID(inst.ID)
+	if err == nil && !allowUnusable {
+		switch {
+		case current.Deleting:
+			err = errors.New("这个实例正在删除，请重新执行删除")
+		case current.Cloning:
+			err = errors.New("这个实例的虚拟机仍在复制，或上次复制没有完成；等它完成，或将它删除")
+		}
+	}
+	if err != nil {
+		unlock()
+		return Instance{}, nil, err
+	}
+	return current, unlock, nil
 }
 
 func validID(id string) bool {
@@ -256,6 +336,9 @@ func validID(id string) bool {
 	}
 	return true
 }
+
+// validInstanceID accepts the reserved default id and six-hex ids.
+func validInstanceID(id string) bool { return id == DefaultID || validID(id) }
 
 func newID(taken func(string) bool) (string, error) {
 	for range 16 {
@@ -329,6 +412,9 @@ func (reg registry) find(selector string) (Instance, error) {
 
 // Resolve finds the instance a user named.
 func (m *Manager) Resolve(selector string) (Instance, error) {
+	if _, err := m.EnsureDefault(); err != nil {
+		return Instance{}, err
+	}
 	reg, err := m.loadRegistry()
 	if err != nil {
 		return Instance{}, err
@@ -338,6 +424,9 @@ func (m *Manager) Resolve(selector string) (Instance, error) {
 
 // Registered is every instance by creation time, without probing what runs.
 func (m *Manager) Registered() ([]Instance, error) {
+	if _, err := m.EnsureDefault(); err != nil {
+		return nil, err
+	}
 	reg, err := m.loadRegistry()
 	if err != nil {
 		return nil, err
@@ -349,6 +438,9 @@ func (m *Manager) Registered() ([]Instance, error) {
 
 // List is every instance by creation time.
 func (m *Manager) List(ctx context.Context) ([]Info, error) {
+	if _, err := m.EnsureDefault(); err != nil {
+		return nil, err
+	}
 	reg, err := m.loadRegistry()
 	if err != nil {
 		return nil, err
@@ -358,7 +450,7 @@ func (m *Manager) List(ctx context.Context) ([]Info, error) {
 	out := make([]Info, len(all))
 	var wg sync.WaitGroup
 	for i, inst := range all {
-		out[i] = Info{Instance: inst, Profile: m.Profile(inst)}
+		out[i] = Info{Instance: inst, Default: inst.ID == DefaultID, Profile: m.Profile(inst)}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -381,6 +473,13 @@ func (m *Manager) List(ctx context.Context) ([]Info, error) {
 // its traffic leaves through that proxy.
 func (m *Manager) Create(name, proxy string) (Instance, error) { return m.create(name, proxy, false) }
 
+// CreateFrom creates an empty instance that copies base when it first starts.
+// The chosen base is recorded in the instance, so later rollbacks of the
+// global default do not alter it.
+func (m *Manager) CreateFrom(name, proxy, base string) (Instance, error) {
+	return m.createFrom(name, proxy, false, base)
+}
+
 // resolveProxy finds the proxy an instance is to be bound to.
 func (m *Manager) resolveProxy(selector string) (managedproxy.Listener, error) {
 	if m.Proxies == nil {
@@ -393,6 +492,10 @@ func (m *Manager) resolveProxy(selector string) (managedproxy.Listener, error) {
 }
 
 func (m *Manager) create(name, proxy string, cloning bool) (Instance, error) {
+	return m.createFrom(name, proxy, cloning, "")
+}
+
+func (m *Manager) createFrom(name, proxy string, cloning bool, base string) (Instance, error) {
 	name, err := validName(name)
 	if err != nil {
 		return Instance{}, err
@@ -419,13 +522,21 @@ func (m *Manager) create(name, proxy string, cloning bool) (Instance, error) {
 			return err
 		}
 		inst = Instance{ID: id, Name: name, Created: m.now().UTC().Format(time.RFC3339), Cloning: cloning, Proxy: listener.ID}
-		if err = m.initProfile(inst, reg, listener); err != nil {
+		if err = m.initProfileFrom(inst, reg, listener, base); err != nil {
 			_ = os.RemoveAll(m.Profile(inst))
 			return err
 		}
 		reg.Instances = append(reg.Instances, inst)
 		return nil
 	})
+	if err != nil && validID(inst.ID) {
+		// A failed save leaves a profile the registry does not know about.
+		// Remove only what this call made; a concurrent command cannot have
+		// published the same random id under the registry lock.
+		if _, known := m.instanceByID(inst.ID); errors.Is(known, ErrNotFound) {
+			_ = os.RemoveAll(m.Profile(inst))
+		}
+	}
 	return inst, err
 }
 
@@ -471,28 +582,45 @@ func (m *Manager) usable(selector string) (Instance, error) {
 
 // Start boots the instance and waits until its environment is ready.
 func (m *Manager) Start(ctx context.Context, selector string, out, errOut io.Writer) error {
-	inst, err := m.usable(selector)
+	inst, unlock, err := m.lockedInstance(ctx, selector, lifecycleWait, false)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	return m.Controller.Start(ctx, m.Profile(inst), out, errOut)
 }
 
 // Stop shuts the instance's environment and service down.
 func (m *Manager) Stop(ctx context.Context, selector string, out, errOut io.Writer) error {
-	inst, err := m.usable(selector)
+	inst, unlock, err := m.lockedInstance(ctx, selector, lifecycleWait, false)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	return m.Controller.Stop(ctx, m.Profile(inst), out, errOut)
+}
+
+// Restart stops and starts one instance under a single lock, so that a
+// concurrent start cannot slip between the two halves.
+func (m *Manager) Restart(ctx context.Context, selector string, out, errOut io.Writer) error {
+	inst, unlock, err := m.lockedInstance(ctx, selector, lifecycleWait, false)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := m.Controller.Stop(ctx, m.Profile(inst), out, errOut); err != nil {
+		return err
+	}
+	return m.Controller.Start(ctx, m.Profile(inst), out, errOut)
 }
 
 // Open brings the instance's workbench forward, starting its service.
 func (m *Manager) Open(ctx context.Context, selector string, out, errOut io.Writer) error {
-	inst, err := m.usable(selector)
+	inst, unlock, err := m.lockedInstance(ctx, selector, lifecycleWait, false)
 	if err != nil {
 		return err
 	}
+	defer unlock()
 	return m.Controller.Open(ctx, m.Profile(inst), out, errOut)
 }
 
@@ -526,6 +654,17 @@ func requireDefaultStorage(profile string) error {
 func (m *Manager) Delete(ctx context.Context, selector string) error {
 	inst, err := m.Resolve(selector)
 	if err != nil {
+		return err
+	}
+	if inst.ID == DefaultID {
+		return errors.New("默认环境不能删除；它会保留原来的磁盘、登录和项目")
+	}
+	unlock, err := m.lockInstances(ctx, changeWait, inst.ID)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if inst, err = m.instanceByID(inst.ID); err != nil {
 		return err
 	}
 	profile := m.Profile(inst)
@@ -595,10 +734,11 @@ func (m *Manager) Clone(ctx context.Context, selector, name, proxy string) (Inst
 	if m.Cloner == nil {
 		return Instance{}, errors.New("此版本不支持复制实例")
 	}
-	src, err := m.usable(selector)
+	src, srcUnlock, err := m.lockedInstance(ctx, selector, changeWait, false)
 	if err != nil {
 		return Instance{}, err
 	}
+	defer srcUnlock()
 	if _, err = validName(name); err != nil {
 		return Instance{}, err
 	}
@@ -618,7 +758,22 @@ func (m *Manager) Clone(ctx context.Context, selector, name, proxy string) (Inst
 	if err != nil {
 		return Instance{}, err
 	}
+	dstUnlock, err := m.lockInstances(ctx, changeWait, dst.ID)
+	if err != nil {
+		return Instance{}, err
+	}
+	dstLocked := true
+	defer func() {
+		if dstLocked {
+			dstUnlock()
+		}
+	}()
+	if dst, err = m.instanceByID(dst.ID); err != nil {
+		return Instance{}, err
+	}
 	if err = m.Cloner(ctx, m.Profile(src), m.Profile(dst)); err != nil {
+		dstUnlock()
+		dstLocked = false
 		if cleanupErr := m.Delete(context.WithoutCancel(ctx), dst.ID); cleanupErr != nil {
 			err = errors.Join(err, fmt.Errorf("清理未完成的副本失败：%w", cleanupErr))
 		}

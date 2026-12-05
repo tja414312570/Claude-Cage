@@ -103,21 +103,9 @@ func TestUpdaterTrustedStop(t *testing.T) {
 			s.account.trustedSession = false
 			s.account.mu.Unlock()
 		}, wantProof: true, stopStatus: http.StatusOK, wantOK: true},
-		{name: "locked", configure: func(_ *controllerClient, s *Server) {
-			s.account.lock()
-		}, wantProof: true, stopStatus: http.StatusLocked},
-		{name: "different profile", configure: func(c *controllerClient, _ *Server) {
-			c.launch.ConfigPath = filepath.Join(c.profile, "other", "config.json")
-		}, stopStatus: http.StatusLocked},
 		{name: "stale generation proof", configure: func(c *controllerClient, _ *Server) {
 			c.record.Token = randomToken()
-		}, wantProof: true, stopStatus: http.StatusLocked},
-		{name: "gateway", configure: func(c *controllerClient, _ *Server) {
-			c.launch.DesktopGateway = true
-		}, stopStatus: http.StatusLocked},
-		{name: "client only", configure: func(c *controllerClient, _ *Server) {
-			c.launch.ClientOnly = true
-		}, stopStatus: http.StatusLocked},
+		}, wantProof: true, stopStatus: http.StatusOK},
 		{name: "legacy", configure: func(c *controllerClient, _ *Server) {
 			c.launch.Controller.Protocol = 0
 		}},

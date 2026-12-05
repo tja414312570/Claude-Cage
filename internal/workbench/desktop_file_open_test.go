@@ -82,8 +82,8 @@ func TestDesktopFileOpenAdmissionRejectsUntrustedRequests(t *testing.T) {
 		}
 	}
 	s.account.lock()
-	if w := request(s, "POST", path, s.origin, body, true); w.Code != 423 {
-		t.Fatal("locked file operation accepted", w.Code)
+	if w := request(s, "POST", path, s.origin, body, true); w.Code == http.StatusLocked {
+		t.Fatal("legacy account lock blocked file operation", w.Code)
 	}
 }
 

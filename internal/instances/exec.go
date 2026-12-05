@@ -3,8 +3,10 @@ package instances
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -13,6 +15,9 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
 // ExecController drives an instance by running this program's own commands
@@ -60,9 +65,44 @@ func (c ExecController) run(ctx context.Context, profile string, out, errOut io.
 		}
 	}
 	cmd := exec.CommandContext(ctx, exe, args...)
+	workdir := instanceWorkdir(profile)
+	if err := host.EnsurePrivateDir(workdir); err != nil {
+		return err
+	}
+	cmd.Dir = workdir
 	cmd.Env = envFor(os.Environ(), filepath.Join(profile, "config.json"))
 	cmd.Stdout, cmd.Stderr = out, errOut
 	return cmd.Run()
+}
+
+// instanceWorkdir keeps Hub-driven commands out of the Cage source tree.
+// Starting from the repository makes the VM safety check refuse to share a
+// project that contains Cage itself. Each profile gets a neutral empty folder
+// next to its profile; projects are mounted explicitly after startup.
+func instanceWorkdir(profile string) string {
+	profile = filepath.Clean(profile)
+	exe, err := os.Executable()
+	if err != nil {
+		return filepath.Join(filepath.Dir(profile), "workspaces", filepath.Base(profile))
+	}
+	return instanceWorkdirFor(profile, exe)
+}
+
+func instanceWorkdirFor(profile, exe string) string {
+	profile = filepath.Clean(profile)
+	primary := filepath.Join(filepath.Dir(profile), "workspaces", filepath.Base(profile))
+	exeDir := filepath.Clean(filepath.Dir(exe))
+	rel, err := filepath.Rel(exeDir, primary)
+	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		// Development builds often keep the demo root under _output next to
+		// cage.exe. That directory is an executable safety reference, so use
+		// the user's cache directory instead.
+		if cache, cacheErr := os.UserCacheDir(); cacheErr == nil {
+			sum := sha256.Sum256([]byte(profile))
+			return filepath.Join(cache, "Cage", "instance-workspaces", fmt.Sprintf("%x", sum[:6]))
+		}
+	}
+	return primary
 }
 
 func (c ExecController) State(_ context.Context, profile string) (State, error) {
@@ -76,6 +116,14 @@ func (c ExecController) Start(ctx context.Context, profile string, out, errOut i
 func (c ExecController) Stop(ctx context.Context, profile string, out, errOut io.Writer) error {
 	if err := c.run(ctx, profile, out, errOut, "stop"); err != nil {
 		return err
+	}
+	// An open desktop window treats a missing workbench as a connection
+	// failure. Record that global management stopped this instance so the
+	// window can show a stopped state instead of asking the user to retry a
+	// connection that was closed on purpose. The window removes this marker
+	// when it reconnects or starts the instance again.
+	if err := os.MkdirAll(profile, 0o700); err == nil {
+		_ = os.WriteFile(filepath.Join(profile, "desktop-stopped"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 	}
 	return c.Release(ctx, profile)
 }

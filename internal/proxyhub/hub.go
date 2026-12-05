@@ -11,6 +11,7 @@ package proxyhub
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -43,7 +44,11 @@ type Hub struct {
 	// computer, so an import names one found by this process.
 	LocalKey []byte
 
-	mu sync.Mutex
+	mu          sync.Mutex
+	probeMu     sync.Mutex
+	probeDigest string
+	probePort   int
+	probeReady  bool
 }
 
 // ErrNotFound is returned for a selector that matches nothing.
@@ -77,8 +82,15 @@ func (h *Hub) save(s managedproxy.Store) error {
 	if err := host.EnsurePrivateDir(h.Profile()); err != nil {
 		return err
 	}
-	return s.Save(h.Profile())
+	return writeStore(s, h.Profile())
 }
+
+// The filesystem write and core reload are variables so tests can prove
+// their order: the store is written before the core changes.
+var (
+	writeStore = func(s managedproxy.Store, profile string) error { return s.Save(profile) }
+	reloadCore = managedproxy.Reload
+)
 
 // transaction runs fn on the store under the hub lock, which other Cage
 // processes take as well.
@@ -284,9 +296,9 @@ func sourceViews(s managedproxy.Store) []SourceView {
 			Nodes: []NodeView{}, Skipped: src.Skipped}
 		for _, n := range src.Nodes {
 			nv := NodeView{ID: n.ID, Name: n.Name, Type: n.Type, Source: src.Name, SourceID: src.ID, RelayRequired: n.NeedsRelay(), Blocked: blocked[n.ID]}
-			if src.URL == "" {
-				nv.Server, nv.Port = n.Config["server"], n.Config["port"]
-			}
+			// The address is not a credential and helps the user recognise
+			// the exit they are choosing. Credentials stay in the store.
+			nv.Server, nv.Port = n.Config["server"], n.Config["port"]
 			if err := s.HubUsable(n.ID); err != nil {
 				nv.Problem = err.Error()
 			}
@@ -382,18 +394,39 @@ func (h *Hub) apply(ctx context.Context, previous, next managedproxy.Store) erro
 	if len(next.Listeners) == 0 {
 		return managedproxy.Stop(profile)
 	}
-	err := managedproxy.Reload(ctx, profile, previous, next)
+	err := reloadCore(ctx, profile, previous, next)
 	if err == nil {
 		return nil
 	}
 	// Put back what ran, so the other exits keep working.
 	if len(previous.Listeners) > 0 {
 		restore := context.WithoutCancel(ctx)
-		if managedproxy.Reload(restore, profile, next, previous) != nil {
+		if reloadCore(restore, profile, next, previous) != nil {
 			_ = managedproxy.Start(restore, profile, previous)
 		}
 	}
 	return err
+}
+
+// commit makes a change durable before it reaches the core. Saving first
+// means a crash between the two steps leaves a configuration the core
+// reloads on its next start, instead of a listener that runs with a password
+// no stored file knows. When the core refuses the new configuration, the
+// previous one is saved again so a later restart does not repeat it.
+func (h *Hub) commit(ctx context.Context, previous, next managedproxy.Store) error {
+	if err := h.save(next); err != nil {
+		return err
+	}
+	if err := h.apply(ctx, previous, next); err != nil {
+		if restoreErr := h.save(previous); restoreErr != nil {
+			return errors.Join(err, fmt.Errorf("代理配置未能恢复：%w", restoreErr))
+		}
+		// The core may have accepted part of the change before the error, or
+		// stopped with an empty next store; put back what ran.
+		_ = h.apply(context.WithoutCancel(ctx), next, previous)
+		return err
+	}
+	return nil
 }
 
 // Start runs the core with every exit. It does nothing when it already runs.
@@ -408,11 +441,13 @@ func (h *Hub) Start(ctx context.Context) error {
 
 // Stop closes every exit's port. Instances using them lose their network.
 func (h *Hub) Stop() error {
+	h.StopProbe()
 	return h.transaction(func(*managedproxy.Store) error { return managedproxy.Stop(h.Profile()) })
 }
 
 // Restart stops the core and starts it again, after a crash for example.
 func (h *Hub) Restart(ctx context.Context) error {
+	h.StopProbe()
 	return h.transaction(func(s *managedproxy.Store) error {
 		if err := managedproxy.Stop(h.Profile()); err != nil {
 			return err

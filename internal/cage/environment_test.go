@@ -49,6 +49,19 @@ func TestEnvironmentIdentitySurvivesProjectSelectionAndLegacyUpgrade(t *testing.
 	}
 }
 
+func TestDefaultEnvironmentDirAvoidsTheExecutableTree(t *testing.T) {
+	root := t.TempDir()
+	profile := filepath.Join(root, "_output", "hub", "inst", "abc123")
+	exe := filepath.Join(root, "_output", "cage.exe")
+	got := defaultEnvironmentDirFor(profile, exe)
+	if strings.HasPrefix(got, filepath.Join(root, "_output")+string(filepath.Separator)) {
+		t.Fatalf("environment directory remained inside the executable tree: %q", got)
+	}
+	if !strings.HasPrefix(got, filepath.Join(root, "CageData", "environments")+string(filepath.Separator)) {
+		t.Fatalf("unexpected environment fallback: %q", got)
+	}
+}
+
 func TestLimaSocketPathBoundary(t *testing.T) {
 	profile := t.TempDir()
 	root := filepath.VolumeName(profile) + string(filepath.Separator)

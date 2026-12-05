@@ -271,16 +271,16 @@ func TestJobManagerFinalizationAndOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Check finalization and log bounds after the worker exits. Redacting bulk
-	// output under -race must not depend on the short polling deadline.
+	// Check finalization and log bounds after the worker exits. Keeping the
+	// local raw log under -race must not depend on the short polling deadline.
 	manager.workers.Wait()
 	state := manager.snapshot()
-	if state.Running || state.Error != "无法写入账户锁定状态" || len(state.Log) > 24000 || !strings.Contains(state.Log, "12499 additional times") || !strings.HasSuffix(state.Log, setupHint+"\n") {
+	if state.Running || state.Error != "无法写入账户锁定状态" || len(state.Log) > 1<<20 || !strings.Contains(state.Log, "12499 additional times") || !strings.HasSuffix(state.Log, setupHint+"\n") {
 		t.Fatalf("finalization error or bounded log lost: %+v", state)
 	}
 	_, err = manager.submit(&operation, "stop", 0, nil, nil, func() error {
 		var output strings.Builder
-		for i := 0; i < 4000; i++ {
+		for i := 0; i < 60000; i++ {
 			fmt.Fprintf(&output, "different line %d\n", i)
 		}
 		_, _ = manager.execution().Write([]byte(output.String()))
@@ -291,7 +291,7 @@ func TestJobManagerFinalizationAndOutput(t *testing.T) {
 	}
 	manager.workers.Wait()
 	state = manager.snapshot()
-	if state.Running || len(state.Log) != 24000 || !strings.HasSuffix(state.Log, "different line 3999\n") {
+	if state.Running || len(state.Log) != 1<<20 || !strings.HasSuffix(state.Log, "different line 59999\n") {
 		t.Fatal("distinct output lost its bound or final line")
 	}
 }

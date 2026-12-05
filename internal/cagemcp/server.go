@@ -1,14 +1,15 @@
-// Package cagemcp serves Cage to other local AI tools over MCP: it manages
-// instances (start, stop, clone, delete) and drives each instance's browser.
+// Package cagemcp serves Cage to other local AI tools over MCP. It is a thin
+// adapter over the same authenticated host, Hub and per-instance controllers
+// used by the Cage windows, so management does not have a second implementation.
 //
-// It speaks on stdio, so only the program that started it can use it, and it
-// opens no network port. Every call goes through the same controller API and
+// It speaks on stdio by default and can also serve Streamable HTTP on a
+// loopback-only endpoint. Every call goes through the same controller API and
 // account checks as the Cage window and `cage agent`.
 //
-// What it does not expose: the password vault, browser cookies, account
-// passwords and sign-in, phone pairing, and the desktop client's own
-// configuration. Page text and tab titles come from web pages and are
-// untrusted data.
+// Page text and tab titles come from web pages and are untrusted data. Tools
+// that can reveal secrets, install software, run arbitrary guest commands or
+// change a machine are described and annotated as such; the tool result returns
+// only what the caller asked for.
 package cagemcp
 
 import (
@@ -18,11 +19,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
+	"github.com/Lee-xeo/Claude-Cage/internal/hubserver"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
@@ -34,11 +39,14 @@ import (
 // Instances is what the server needs from the instance manager.
 type Instances interface {
 	List(ctx context.Context) ([]instances.Info, error)
+	Registered() ([]instances.Instance, error)
 	Resolve(selector string) (instances.Instance, error)
 	Create(name, proxy string) (instances.Instance, error)
 	Rename(selector, name string) (instances.Instance, error)
 	Start(ctx context.Context, selector string, out, errOut io.Writer) error
 	Stop(ctx context.Context, selector string, out, errOut io.Writer) error
+	Restart(ctx context.Context, selector string, out, errOut io.Writer) error
+	Open(ctx context.Context, selector string, out, errOut io.Writer) error
 	Clone(ctx context.Context, selector, name, proxy string) (instances.Instance, error)
 	SetProxy(ctx context.Context, selector, proxy string) (instances.Instance, error)
 	Delete(ctx context.Context, selector string) error
@@ -53,9 +61,12 @@ type Proxies interface {
 	CreateRoute(ctx context.Context, name string, hops []managedproxy.RouteHop) (proxyhub.ProxyView, error)
 	SetRoute(ctx context.Context, selector string, hops []managedproxy.RouteHop) (proxyhub.ProxyView, error)
 	SetNode(ctx context.Context, selector, node string) (proxyhub.ProxyView, error)
+	Rename(selector, name string) (proxyhub.ProxyView, error)
 	SetExitPolicy(selector string, policy exitpolicy.Policy) (proxyhub.ProxyView, error)
 	VerifyExit(ctx context.Context, selector string) (proxyhub.Verification, error)
 	Delete(ctx context.Context, selector string) error
+	CreateNodes(ctx context.Context, nodeIDs []string, prefix string) ([]proxyhub.ProxyView, []proxyhub.BatchFailure, error)
+	DeleteMany(ctx context.Context, selectors []string) ([]proxyhub.ProxyView, []proxyhub.BatchFailure, error)
 	Delay(ctx context.Context, node string) (int, error)
 	DelayProxy(ctx context.Context, selector string) (int, error)
 	Connections(ctx context.Context, exit string) (proxyhub.Connections, error)
@@ -76,9 +87,25 @@ type Proxies interface {
 // file is configPath.
 type Caller func(ctx context.Context, configPath, operation string, input json.RawMessage) (json.RawMessage, error)
 
+// TargetCaller runs a named operation with the same explicit local/desktop
+// target rules as `cage agent call`.
+type TargetCaller func(ctx context.Context, configPath string, target workbench.AgentTarget, operation string, input json.RawMessage) (json.RawMessage, error)
+
+// Requester is the bounded generic request primitive used by cage_request and
+// by protocols that need an endpoint not represented by a named operation.
+type Requester func(ctx context.Context, configPath string, target workbench.AgentTarget, method, path string, input io.Reader, contentType, output string) (workbench.AgentResponse, error)
+
 // LocalCaller calls the instance's own controller.
 func LocalCaller(ctx context.Context, configPath, operation string, input json.RawMessage) (json.RawMessage, error) {
 	return workbench.AgentCallTarget(ctx, configPath, workbench.AgentTarget{Scope: "local"}, operation, input)
+}
+
+func LocalTargetCaller(ctx context.Context, configPath string, target workbench.AgentTarget, operation string, input json.RawMessage) (json.RawMessage, error) {
+	return workbench.AgentCallTarget(ctx, configPath, target, operation, input)
+}
+
+func LocalRequester(ctx context.Context, configPath string, target workbench.AgentTarget, method, path string, input io.Reader, contentType, output string) (workbench.AgentResponse, error) {
+	return workbench.AgentRequest(ctx, configPath, target, method, path, input, contentType, output)
 }
 
 // Server is the MCP server. Create it with New.
@@ -86,35 +113,53 @@ type Server struct {
 	Instances Instances
 	// Proxies is proxy management; nil leaves its tools out.
 	Proxies Proxies
+	Root    string
 	Call    Caller
-}
+	// TargetCall distinguishes the local workload from the desktop controller.
+	// Call remains for embedders and tests that only use local operations.
+	TargetCall TargetCaller
+	Request    Requester
+	DialSocket SocketDialer
 
-// blockedOperation reports why an operation is not offered over MCP, or "".
-func blockedOperation(name string) string {
-	for _, prefix := range []string{"vault.", "account.", "mobile.", "client.", "native.", "claude-accounts."} {
-		if strings.HasPrefix(name, prefix) {
-			return "passwords, accounts, phone pairing and the desktop client are not available over MCP"
-		}
-	}
-	if name == "browser.cookies" {
-		return "browser cookies are not available over MCP"
-	}
-	return ""
+	terminals terminalBridges
 }
 
 // Run serves one client on the given transport until it disconnects.
 func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {
+	defer s.terminals.closeAll()
 	return s.build().Run(ctx, transport)
+}
+
+// HTTPHandler serves the same tools over MCP Streamable HTTP. It is intended
+// for a loopback-only local endpoint; the SDK's DNS-rebinding protections stay
+// enabled.
+func (s *Server) HTTPHandler() http.Handler {
+	server := s.build()
+	return mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{
+			Stateless:           true,
+			MaxRequestBodyBytes: 16 << 20,
+		},
+	)
 }
 
 func (s *Server) build() *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "claude-cage", Version: version.Version}, nil)
 	s.registerInstanceTools(server)
+	s.registerInstanceBatchTools(server)
 	if s.Proxies != nil {
 		s.registerProxyTools(server)
+		s.registerProxyBatchTools(server)
 	}
 	s.registerCageTools(server)
+	s.registerManagementTools(server)
+	s.registerMailTools(server)
+	s.registerSensitiveTools(server)
+	s.registerNativeAndRequestTools(server)
 	s.registerBrowserTools(server)
+	s.registerTerminalTools(server)
+	s.registerDesktopTools(server)
 	return server
 }
 
@@ -141,9 +186,6 @@ func (s *Server) resolve(selector string) (instances.Instance, error) {
 
 // call runs an agent operation on an instance.
 func (s *Server) call(ctx context.Context, selector, operation string, input any) (json.RawMessage, error) {
-	if why := blockedOperation(operation); why != "" {
-		return nil, errors.New(why)
-	}
 	inst, err := s.resolve(selector)
 	if err != nil {
 		return nil, err
@@ -154,7 +196,31 @@ func (s *Server) call(ctx context.Context, selector, operation string, input any
 			return nil, err
 		}
 	}
+	target := workbench.AgentTarget{Scope: "local"}
+	if strings.HasPrefix(operation, "client.") || strings.HasPrefix(operation, "native.") {
+		target.Scope = "desktop"
+	}
+	if s.TargetCall != nil {
+		return s.TargetCall(ctx, s.Instances.ConfigPath(inst), target, operation, body)
+	}
+	if target.Scope != "local" {
+		return nil, errors.New("desktop-targeted operations require the local workbench connector")
+	}
 	return s.Call(ctx, s.Instances.ConfigPath(inst), operation, body)
+}
+
+func (s *Server) request(ctx context.Context, selector string, target workbench.AgentTarget, method, path string, body []byte, contentType, output string) (workbench.AgentResponse, error) {
+	if s.Request == nil {
+		return workbench.AgentResponse{}, errors.New("raw controller requests require the local workbench connector")
+	}
+	inst, err := s.resolve(selector)
+	if err != nil {
+		return workbench.AgentResponse{}, err
+	}
+	if target.Scope == "" {
+		target.Scope = "local"
+	}
+	return s.Request(ctx, s.Instances.ConfigPath(inst), target, method, path, strings.NewReader(string(body)), contentType, output)
 }
 
 // tail keeps the end of long progress output.
@@ -235,6 +301,9 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		{"instance_stop", "Stop an instance's environment and background service.", func(ctx context.Context, sel string, out, e io.Writer) error {
 			return s.Instances.Stop(ctx, sel, out, e)
 		}},
+		{"instance_restart", "Restart an instance's environment. Interrupts running work inside that instance.", func(ctx context.Context, sel string, out, e io.Writer) error {
+			return s.Instances.Restart(ctx, sel, out, e)
+		}},
 	} {
 		op := op
 		mcp.AddTool(server, &mcp.Tool{Name: op.name, Description: op.description},
@@ -246,6 +315,29 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 				return text("ok\n%s", tail(out.String(), 1500)), nil, nil
 			})
 	}
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "instance_open",
+		Description: "Open or raise the specified instance's native Cage window. On a platform without that window it uses the same instance launcher as the Hub. It never returns only a browser URL.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in selectorInput) (*mcp.CallToolResult, any, error) {
+		inst, err := s.resolve(in.Instance)
+		if err != nil {
+			return nil, nil, err
+		}
+		if shell, ok := hubserver.DesktopShellPath(); ok {
+			if err := hubserver.LaunchDesktopShell(s.Root, filepath.Dir(s.Instances.ConfigPath(inst)), inst.Name); err != nil {
+				return nil, nil, err
+			}
+			return jsonResult(map[string]any{"opened": true, "desktop": true, "shell": shell, "instance": inst.ID})
+		}
+		if configured := strings.TrimSpace(os.Getenv(hubserver.DesktopShellEnv)); configured != "" {
+			return nil, nil, fmt.Errorf("configured Cage window does not exist: %s", configured)
+		}
+		var out strings.Builder
+		if err := s.Instances.Open(ctx, in.Instance, &out, &out); err != nil {
+			return nil, nil, fmt.Errorf("%w\n%s", err, tail(out.String(), 1500))
+		}
+		return jsonResult(map[string]any{"opened": true, "desktop": false, "instance": inst.ID})
+	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "instance_clone",
 		Description: "Copy a stopped instance's virtual machine into a new instance bound to the given proxy, with a new machine identity.",
@@ -287,15 +379,15 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 // ---- Cage operations ----
 
 type operationInput struct {
-	Instance  string          `json:"instance,omitempty" jsonschema:"instance id or name (required; see instance_list)"`
-	Operation string          `json:"operation" jsonschema:"operation name from cage_operations, e.g. status or proxy.status"`
-	Input     json.RawMessage `json:"input,omitempty" jsonschema:"JSON object with the operation's fields"`
+	Instance  string `json:"instance,omitempty" jsonschema:"instance id or name (required; see instance_list)"`
+	Operation string `json:"operation" jsonschema:"operation name from cage_operations, e.g. status or proxy.status"`
+	Input     any    `json:"input,omitempty" jsonschema:"JSON object with the operation's fields"`
 }
 
 func (s *Server) registerCageTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "cage_operations",
-		Description: "List the operations cage_call can run on an instance: status, proxy, network, settings, projects, terminals and more.",
+		Description: "List every named operation cage_call can run on an instance, including passwords, accounts, native windows, desktop apps, terminals and Debian commands.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 		type entry struct {
@@ -304,23 +396,17 @@ func (s *Server) registerCageTools(server *mcp.Server) {
 			Mutates     bool           `json:"mutates"`
 			InputSchema map[string]any `json:"input_schema,omitempty"`
 		}
-		var list []entry
+		list := make([]entry, 0, len(workbench.AgentOperations()))
 		for _, op := range workbench.AgentOperations() {
-			if blockedOperation(op.Name) == "" {
-				list = append(list, entry{op.Name, op.Description, op.Mutates, op.InputSchema})
-			}
+			list = append(list, entry{op.Name, op.Description, op.Mutates, op.InputSchema})
 		}
 		return jsonResult(list)
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "cage_call",
-		Description: "Run one Cage operation (see cage_operations) on a running instance, as the Cage window would. Changes take effect for real.",
+		Description: "Run one named Cage operation (see cage_operations) on a running instance, as the Cage window would. Changes take effect for real. Credential and native operations target the instance's desktop when required.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in operationInput) (*mcp.CallToolResult, any, error) {
-		var input any
-		if len(in.Input) > 0 && string(in.Input) != "null" {
-			input = in.Input
-		}
-		data, err := s.call(ctx, in.Instance, in.Operation, input)
+		data, err := s.call(ctx, in.Instance, in.Operation, in.Input)
 		if err != nil {
 			return nil, nil, err
 		}

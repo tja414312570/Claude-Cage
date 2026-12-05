@@ -77,5 +77,5 @@ func TestMobileCLIMediaReadsOnlyCurrentProjectMedia(t *testing.T) {
 		check("outside.png", 0, "", 404)
 	}
 	s.account.lock()
-	check("frame%20one.png", 0, "", 423)
+	check("frame%20one.png", 0, "", 200)
 }

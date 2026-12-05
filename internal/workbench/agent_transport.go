@@ -192,7 +192,11 @@ func AgentCallTarget(ctx context.Context, configPath string, target AgentTarget,
 			if len(input) == 0 {
 				input = json.RawMessage(`{}`)
 			}
-			result, err := AgentRequest(ctx, configPath, target, op.method, op.path, strings.NewReader(string(input)), "application/json", "")
+			path, err := op.endpoint(input)
+			if err != nil {
+				return nil, err
+			}
+			result, err := AgentRequest(ctx, configPath, target, op.method, path, strings.NewReader(string(input)), "application/json", "")
 			return result.Data, err
 		}
 	}

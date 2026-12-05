@@ -25,6 +25,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/mcpservice"
 	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
@@ -73,23 +74,43 @@ type Server struct {
 	// Preview takes a picture of a running instance's browser; nil uses the
 	// instance's own controller.
 	Preview func(ctx context.Context, configPath string) ([]byte, string, error)
+	// OpenBrowser opens an external authorization page. Tests can replace it.
+	OpenBrowser func(address string) error
+	// MCP service hooks keep HTTP transport tests independent from child
+	// processes. Production leaves them nil and uses mcpservice.
+	MCPExe     string
+	MCPStart   func(context.Context, string, int) (mcpservice.Record, error)
+	MCPStop    func(context.Context, string) (bool, error)
+	MCPCurrent func(context.Context, string) (mcpservice.Record, bool)
 	// Web is the built interface.
 	Web fs.FS
 	// NoSession lets every local browser in without an entry address, for
 	// testing (CAGE_HUB_NO_SESSION=1). Host and Origin checks still apply,
 	// so other websites cannot drive it.
 	NoSession bool
-
-	origin  string
-	token   string
-	session string
+	origin    string
+	token     string
+	session   string
 
 	ticketMu sync.Mutex
 	tickets  map[string]time.Time
 
-	ops      instanceOperations
-	vault    vaultState
-	lifetime context.Context
+	ops     *operationRunner
+	opsOnce sync.Once
+	base    baseBuild
+	// baseVersionMu serializes template snapshots and removals.
+	baseVersionMu sync.Mutex
+	lifetime      context.Context
+
+	usageMu sync.Mutex
+	usage   map[string]usageEntry
+
+	mailMu         sync.Mutex
+	mailOAuthMu    sync.Mutex
+	mailOAuthFlows map[string]*mailOAuthFlow
+
+	desktopMu    sync.Mutex
+	desktopLocks map[string]*sync.Mutex
 }
 
 // ticketLife is how long an entry address works. It is spent on first use,
@@ -204,6 +225,18 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "Origin refused", http.StatusForbidden)
 			return
 		}
+		// Opening the Hub itself in any local browser establishes its session.
+		// Entry tickets still remain one-use for launchers, while a direct
+		// visit no longer depends on remembering a cookie from an earlier Hub
+		// process. Host and Origin checks continue to block cross-site access.
+		directPage := (r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+			(r.URL.Path == "/" || r.URL.Path == "/index.html") && r.URL.Query().Get("t") == ""
+		if !s.NoSession && directPage {
+			c, err := r.Cookie(cookieName)
+			if err != nil || !equalSecret(c.Value, s.session) {
+				s.setSession(w)
+			}
+		}
 		if !s.NoSession && strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/launch" && r.URL.Path != "/api/session" {
 			c, err := r.Cookie(cookieName)
 			if err != nil || !equalSecret(c.Value, s.session) {
@@ -308,6 +341,7 @@ func Serve(root, exe string) error {
 		return err
 	}
 	m, hub := Managers(root, exe)
+	defer hub.StopProbe()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	s := &Server{
@@ -315,6 +349,10 @@ func Serve(root, exe string) error {
 		Web: web, origin: fmt.Sprintf("http://localhost:%d", port), token: randomToken(), session: randomToken(),
 		lifetime: ctx, NoSession: os.Getenv("CAGE_HUB_NO_SESSION") == "1",
 	}
+	m.BaseSource = s.activeBasePath
+	s.ensureInitialBaseRevision()
+	// Recover jobs a previous Hub process left running before serving.
+	s.operations()
 	if s.NoSession {
 		diagnostics.Log("warn", "hub", "测试模式：全局管理不检查会话，本机任何浏览器都能直接打开")
 	}
@@ -326,9 +364,18 @@ func Serve(root, exe string) error {
 	diagnostics.Log("info", "hub", "service started")
 	go s.startProxyCore()
 	go s.refreshSubscriptions()
-	// Instances made before the account was registered get it now.
-	if _, err := m.ShareAccount(); err != nil {
-		diagnostics.Log("warn", "hub", "无法把 Cage 账户共享给实例："+err.Error())
+	// An environment made before global management is one instance too.
+	if _, err := m.EnsureDefault(); err != nil {
+		diagnostics.Log("warn", "hub", "无法登记默认环境："+err.Error())
+	}
+	// Existing empty profiles join the local plaintext vault. Profiles with
+	// their own vault are left untouched so no saved login is hidden.
+	if _, err := m.ShareVault(); err != nil {
+		diagnostics.Log("warn", "hub", "无法把本机密码保险箱共享给实例："+err.Error())
+	}
+	// Instances without an environment of their own take the base's.
+	if _, err := m.PointToBase(); err != nil {
+		diagnostics.Log("warn", "hub", "无法让实例使用基础环境："+err.Error())
 	}
 	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	go func() {

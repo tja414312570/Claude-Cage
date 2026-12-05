@@ -64,12 +64,6 @@ func (s *Server) vaultMutation(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input, 32<<10) {
 		return
 	}
-	if input.Action == "reveal" {
-		if err := s.account.verifyVaultPassword(input.AccountPassword); err != nil {
-			requestError(w, err)
-			return
-		}
-	}
 	result := map[string]any{"ok": true}
 	err := s.account.withVault(r.Context(), input.Action != "reveal", func(db *vaultData) error {
 		switch input.Action {

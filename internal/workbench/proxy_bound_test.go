@@ -64,7 +64,7 @@ func TestBoundInstanceAppliesItsSharedProxy(t *testing.T) {
 		t.Fatalf("activate: %v", err)
 	}
 	cfg, _ = loadConfig(s.configPath)
-	if cfg.ProxyURL != proxy.Endpoint() || cfg.ProxyRevision != managedproxy.BoundRevision(proxy) {
+	if cfg.ProxyURL != proxy.Endpoint() || cfg.ProxyRevision != p.Revision {
 		t.Errorf("config points at %q revision %q", cfg.ProxyURL, cfg.ProxyRevision)
 	}
 	if err := cfg.RequireManagedProxy(s.profile); err != nil {

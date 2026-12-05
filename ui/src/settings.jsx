@@ -23,7 +23,6 @@ import {
   Settings,
   SlidersHorizontal,
   Palette,
-  UserRound,
   Archive,
   Info,
 } from "lucide-react";
@@ -41,7 +40,6 @@ import { EnvironmentCache } from "./environment-cache";
 import { EnvironmentDeviceReset } from "./environment-device-reset";
 import { ResourceSettings } from "./resources";
 import { DiagnosticSettings } from "./diagnostics.jsx";
-import { AccountSettings } from "./account";
 import { AboutSettings } from "./about-settings";
 import { useTranslation } from "./interface-language.mjs";
 
@@ -89,7 +87,6 @@ function ExitIPDetails({ location, checked, tr }) {
 
 const sectionGroups = [
   [
-    ["account", "账户", UserRound],
     ["vault", "密码保险箱", KeyRound],
     ["archived-sessions", "已归档会话", Archive],
   ],
@@ -333,7 +330,6 @@ export function SettingsPanel({
           {section === "about" && <AboutSettings />}
           {section === "archived-sessions" && <ArchivedSessions ready={status.ready && !busy} />}
           {section === "vault" && <PasswordVaultSettings onConfirm={onConfirm} onDirty={setAccountDirty} />}
-          {section === "account" && <AccountSettings busy={busy} onDirty={setAccountDirty} onConfirm={onConfirm} />}
           <fieldset className="settings-fields" disabled={busy && !(section === "project" && status.storage_recovery?.required)}>
             {section === "mobile" && (isRemoteClient()
               ? <section className="section-title"><h3>{tr("连接这台电脑")}</h3><p>{tr("请先切换到这台电脑的本机环境，再生成或管理手机配对码。")}</p></section>

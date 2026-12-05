@@ -62,7 +62,7 @@ cage desktop       Open the unified Cage workbench (desktop launcher)
 cage agent         Discover and use the versioned, JSON-only external Agent interface
 cage instance      Run several independent environments at once: list, create, start,
                    stop, restart, open, clone, rename, delete. See cage instance help
-cage mcp           Serve Cage to a local AI tool over MCP (stdio): instances and browser. See cage mcp help
+cage mcp           Serve Cage to a local AI tool over MCP (stdio or Streamable HTTP). See cage mcp help
 cage proxy         Proxy management: node library and the shared proxy core. See cage proxy help
 cage hub           Global management: instances, proxies and system settings. See cage hub help
 cage serve         Run the private localhost control service in the foreground

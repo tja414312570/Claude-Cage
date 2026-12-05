@@ -231,8 +231,8 @@ func TestSessionMetadataBidirectionalAndDurable(t *testing.T) {
 	}
 	s.account.lock()
 	for _, action := range []string{"metadata", "delete"} {
-		if w := request(s, "POST", path+"/"+action, s.origin, `{}`, true); w.Code != http.StatusLocked {
-			t.Fatal("locked mutation", w.Code)
+		if w := request(s, "POST", path+"/"+action, s.origin, `{}`, true); w.Code == http.StatusLocked {
+			t.Fatal("legacy account lock gated session metadata", w.Code)
 		}
 	}
 }

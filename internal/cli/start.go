@@ -366,7 +366,12 @@ func (s *start) ensureRunningLocked() error {
 	}
 	// Existing VMs have their own disks and do not need the template to run.
 	// Check it before a reset can stop or delete the retained environment.
-	if inst == nil || o.Reset {
+	if shared := s.sharedBase(); shared != "" && (inst == nil || o.Reset) {
+		if err := s.sharedBaseReady(shared); err != nil {
+			s.warnf("Error: %v", err)
+			return errStop
+		}
+	} else if inst == nil || o.Reset {
 		base, err := s.get(vmname.Template)
 		if err != nil {
 			s.warnf("Error: could not query Lima: %v", err)
@@ -528,6 +533,9 @@ type baseMarkers struct{ builtBy, version []byte }
 // setup swapping the base in is not cloned from half way. The base's markers
 // are read under it too, so that they are those of the base cloned.
 func (s *start) cloneBase() (baseMarkers, error) {
+	if shared := s.sharedBase(); shared != "" {
+		return s.cloneSharedBase(shared)
+	}
 	var m baseMarkers
 	b, err := s.backend()
 	if err != nil {

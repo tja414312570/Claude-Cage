@@ -52,7 +52,7 @@ import { DesktopPanes, useAccountDesktops } from "./account-desktops";
 import { desktopTitle, fallbackDesktopInstance, workbenchAudioEnabled, workbenchYieldsClipboard } from "./account-desktop-state.mjs";
 import { ClaudeDesktop } from "./claude-desktop";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
-import { AccountProvider, AccountGate, useAccount } from "./account";
+import { AccountProvider, useAccount } from "./account";
 import { BrowserHeader, BrowserTabRail, TerminalHeader, ExpandSidebar, ExpandPane } from "./pane-headers";
 import { useDownloadNotifications, useDesktopFiles } from "./browser-downloads";
 import { BrowserUploads } from "./browser-uploads";
@@ -2830,5 +2830,5 @@ function App() {
   );
 }
 export default function Workbench() {
-  return <AccountProvider><AppearanceProvider><AccountGate><InitializationGate><App /></InitializationGate></AccountGate></AppearanceProvider></AccountProvider>;
+  return <AccountProvider><AppearanceProvider><InitializationGate><App /></InitializationGate></AppearanceProvider></AccountProvider>;
 }

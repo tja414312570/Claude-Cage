@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func TestSetupProgressParsesComponentNamesBeforeLogRedaction(t *testing.T) {
+func TestSetupProgressParsesComponentNamesAndKeepsRawLocalLog(t *testing.T) {
 	var m jobManager
 	var op sync.Mutex
 	_, err := m.submit(&op, "setup", 0, nil, nil, func() error {
@@ -33,8 +33,8 @@ func TestSetupProgressParsesComponentNamesBeforeLogRedaction(t *testing.T) {
 	}
 	awaitJobIdle(t, &m)
 	log := m.snapshot().Log
-	if strings.Contains(log, "static.example-provider.io") || strings.Contains(log, "1337") || strings.Contains(log, "CAGE_") || !strings.Contains(log, "connect error:") {
-		t.Fatalf("job log leaked raw output or lost error evidence: %q", log)
+	if !strings.Contains(log, "connect error: static.example-provider.io:1337") || strings.Contains(log, "CAGE_") {
+		t.Fatalf("local job log lost raw evidence or exposed internal progress markers: %q", log)
 	}
 }
 

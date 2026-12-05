@@ -20,8 +20,8 @@ func TestAudioBoundary(t *testing.T) {
 		t.Fatal("audio allowed without session", w.Code)
 	}
 	s.account.lock()
-	if w := request(s, "GET", "/api/audio", "", "", true); w.Code != 423 {
-		t.Fatal("audio allowed while locked", w.Code)
+	if w := request(s, "GET", "/api/audio", "", "", true); w.Code == http.StatusLocked {
+		t.Fatal("legacy account lock blocked audio", w.Code)
 	}
 	r := httptest.NewRequest("GET", s.origin+"/api/audio", nil)
 	r.Header.Set("Upgrade", "websocket")

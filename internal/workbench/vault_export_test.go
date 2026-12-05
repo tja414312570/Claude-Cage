@@ -9,7 +9,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 )
 
-func TestExportedVaultReadsWhatTheWorkbenchSaved(t *testing.T) {
+func TestPlainVaultExportReadsWhatTheWorkbenchSaved(t *testing.T) {
 	a := newTestAccount(t)
 	profile := filepath.Dir(a.path)
 	if err := a.withVault(context.Background(), true, func(db *vaultData) error {
@@ -17,29 +17,22 @@ func TestExportedVaultReadsWhatTheWorkbenchSaved(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := OpenVaultKey(profile, "wrong-password"); err == nil {
-		t.Fatal("a wrong password opened the vault")
-	}
-	key, err := OpenVaultKey(profile, "initial-test-password")
-	if err != nil {
-		t.Fatal(err)
-	}
 	path, err := VaultFile(profile)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	entries, err := ReadVault(ctx, key, path)
+	entries, err := ReadPlainVault(ctx, path)
 	if err != nil || len(entries) != 1 || entries[0].Password != "s3cret" || entries[0].Username != "me" {
 		t.Fatalf("read: %+v %v", entries, err)
 	}
-	if err := SaveVaultEntry(ctx, key, path, VaultEntry{Origin: "https://shop.example", Username: "buyer", Password: "pw"}); err != nil {
+	if err := SavePlainVaultEntry(ctx, path, VaultEntry{Origin: "https://shop.example", Username: "buyer", Password: "pw"}); err != nil {
 		t.Fatal(err)
 	}
 	// An edit without a password keeps the saved one.
 	edit := entries[0]
 	edit.Username, edit.Password = "me2", ""
-	if err := SaveVaultEntry(ctx, key, path, edit); err != nil {
+	if err := SavePlainVaultEntry(ctx, path, edit); err != nil {
 		t.Fatal(err)
 	}
 	var seen []vaultEntry
@@ -47,10 +40,10 @@ func TestExportedVaultReadsWhatTheWorkbenchSaved(t *testing.T) {
 	if len(seen) != 2 || seen[0].Username != "me2" || seen[0].Password != "s3cret" {
 		t.Fatalf("the workbench sees %+v", seen)
 	}
-	if err := DeleteVaultEntry(ctx, key, path, seen[1].ID); err != nil {
+	if err := DeletePlainVaultEntry(ctx, path, seen[1].ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := DeleteVaultEntry(ctx, key, path, "missing"); err == nil {
+	if err := DeletePlainVaultEntry(ctx, path, "missing"); err == nil {
 		t.Error("deleted a missing entry")
 	}
 	id, name, err := VaultAccount(profile)

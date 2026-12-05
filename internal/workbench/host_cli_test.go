@@ -84,8 +84,32 @@ func TestHostCLIAccountNamesAndRenaming(t *testing.T) {
 		t.Fatal("a verified email was implicitly used as a shortcut name")
 	}
 	s.account.lock()
-	if code, _, err := call("account", "rename", "3", "blocked"); code == 0 || err == nil {
-		t.Fatal("locked workbench allowed a rename")
+	if code, _, err := call("account", "rename", "3", "renamed"); code != 0 || err != nil {
+		t.Fatalf("legacy account lock blocked rename: code=%d err=%v", code, err)
+	}
+}
+
+func TestStopJoinsPreviousBuildButAgentCallsStillRefuseIt(t *testing.T) {
+	s := agentTestController(t)
+	s.identity.Build = "previous-build"
+	ctx := context.Background()
+	// Generic agent operations keep the exact-build requirement.
+	if _, err := agentConnect(ctx, s.configPath); err == nil {
+		t.Fatal("agent calls joined a different build")
+	}
+	c, err := connectHostCageForStop(ctx, s.configPath)
+	if err != nil {
+		t.Fatalf("stop refused a previous build with the same protocol: %v", err)
+	}
+	if status, callErr := c.callContext(ctx, "GET", "/api/status", nil, nil); callErr != nil || status != http.StatusOK {
+		c.close()
+		t.Fatalf("stop session was not authenticated: %d %v", status, callErr)
+	}
+	c.close()
+	// A protocol change is not compatible, even for stop.
+	s.identity.Protocol = controlProtocol + 1
+	if _, err = connectHostCageForStop(ctx, s.configPath); err == nil {
+		t.Fatal("stop joined an incompatible controller protocol")
 	}
 }
 
@@ -148,12 +172,9 @@ func TestHostCLIStartBootsOnceWithoutSharingOrLoggingIn(t *testing.T) {
 	defer null.Close()
 
 	s.account.lock()
-	if code, err := HostCLI(ctx, s.configPath, "start", nil, null, null, null); code == 0 || err == nil || !strings.Contains(err.Error(), "解锁") || boots != 0 {
+	if code, err := HostCLI(ctx, s.configPath, "start", nil, null, null, null); code != 0 || err != nil || boots != 1 {
 		t.Fatalf("locked start: code=%d error=%v boots=%d", code, err, boots)
 	}
-	s.account.mu.Lock()
-	s.account.setKey(make([]byte, 32))
-	s.account.mu.Unlock()
 	for range 2 {
 		if code, err := HostCLI(ctx, s.configPath, "start", nil, null, null, null); code != 0 || err != nil {
 			t.Fatalf("start: code=%d err=%v", code, err)
@@ -216,10 +237,13 @@ func TestHostCLIStartRequiresRunningGuestAndReportsOffline(t *testing.T) {
 	}
 }
 
-func TestHostCLIStatusReportsRunningVMLocked(t *testing.T) {
+func TestHostCLIStatusReportsRunningVMAfterLegacyAccountLock(t *testing.T) {
 	s := agentTestController(t)
 	s.instanceID = randomToken()
 	markTestVMRunning(t, s)
+	s.mu.Lock()
+	s.ready = true
+	s.mu.Unlock()
 	s.account.lock()
 	out, err := os.CreateTemp(t.TempDir(), "status")
 	if err != nil {
@@ -233,7 +257,7 @@ func TestHostCLIStatusReportsRunningVMLocked(t *testing.T) {
 	}
 	got, err := os.ReadFile(out.Name())
 	_, unlocked := s.account.access()
-	if err != nil || unlocked || !strings.Contains(string(got), "环境正在运行") || !strings.Contains(string(got), "解锁") {
+	if err != nil || !unlocked || !strings.Contains(string(got), "环境已就绪") || strings.Contains(string(got), "解锁") {
 		t.Fatalf("status=%q unlocked=%v err=%v", got, unlocked, err)
 	}
 }

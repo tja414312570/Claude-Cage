@@ -204,7 +204,7 @@ func TestInitializationCompletionTimesOutWithoutLateWrite(t *testing.T) {
 }
 
 func TestInitializationCompletionCancellationDoesNotWrite(t *testing.T) {
-	for _, reason := range []string{"request", "account-lock", "account-lock-and-unlock", "service-close"} {
+	for _, reason := range []string{"request", "service-close"} {
 		t.Run(reason, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := initializationWaitServer(t)
@@ -225,13 +225,6 @@ func TestInitializationCompletionCancellationDoesNotWrite(t *testing.T) {
 				switch reason {
 				case "request":
 					cancel()
-				case "account-lock", "account-lock-and-unlock":
-					s.account.lock()
-					if reason == "account-lock-and-unlock" {
-						s.account.mu.Lock()
-						s.account.setKey(make([]byte, 32))
-						s.account.mu.Unlock()
-					}
 				case "service-close":
 					s.closeBackground()
 				}
@@ -314,8 +307,7 @@ func TestInitializationCompletionRechecksStateAfterWait(t *testing.T) {
 	}
 }
 
-// Blocking JSON intake separates middleware admission from handler lock
-// acquisition. A new unlock must not lend its epoch to an old admitted request.
+// A legacy account lock cannot revoke an already admitted local request.
 type initializationWaitBody struct {
 	reader  io.Reader
 	entered chan struct{}
@@ -331,10 +323,9 @@ func (b *initializationWaitBody) Read(p []byte) (int, error) {
 	return b.reader.Read(p)
 }
 
-func TestInitializationCompletionRetainsMiddlewareAccountEpoch(t *testing.T) {
+func TestInitializationCompletionSurvivesLegacyAccountChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := initializationWaitServer(t)
-		before := initializationWaitRecord(t, s)
 		body := &initializationWaitBody{reader: strings.NewReader(`{"action":"complete"}`), entered: make(chan struct{}), release: make(chan struct{})}
 		r := initializationWaitHTTPRequest(s, context.Background(), "complete")
 		r.Body = io.NopCloser(body)
@@ -347,10 +338,9 @@ func TestInitializationCompletionRetainsMiddlewareAccountEpoch(t *testing.T) {
 		s.account.mu.Unlock()
 		close(body.release)
 		w := initializationWaitResult(t, done)
-		if w.Code < 400 {
-			t.Fatalf("old admission borrowed a new account epoch: %d %s", w.Code, w.Body.String())
+		if w.Code != http.StatusOK {
+			t.Fatalf("legacy account changes interrupted completion: %d %s", w.Code, w.Body.String())
 		}
-		initializationWaitUnchanged(t, s, before)
 		if fresh := initializationRequest(s, "complete", true); fresh.Code != http.StatusOK {
 			t.Fatalf("newly admitted request could not complete: %d %s", fresh.Code, fresh.Body.String())
 		}

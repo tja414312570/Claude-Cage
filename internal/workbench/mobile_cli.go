@@ -27,7 +27,7 @@ var errMobileLocked = errors.New("Cage 已锁定，请重新解锁后操作")
 // must not gain authority from a later unlock of the same account.
 func (s *Server) mobileAuthorized(ctx context.Context) bool {
 	epoch, _ := ctx.Value(accountEpochKey{}).(context.Context)
-	return len(s.account.key) == 32 && epoch != nil && epoch == s.account.epoch && epoch.Err() == nil && ctx.Err() == nil
+	return epoch != nil && epoch == s.account.epoch && epoch.Err() == nil && ctx.Err() == nil
 }
 
 func mobileLaunchArgs(launcher string, account claudeSelection) ([]string, error) {

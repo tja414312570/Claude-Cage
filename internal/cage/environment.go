@@ -1,8 +1,10 @@
 package cage
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +37,14 @@ func LoadEnvironmentRecord(profile string) (EnvironmentRecord, error) {
 // DefaultEnvironmentDir keeps download transfers outside the default profile,
 // including independent profiles stored below that profile's directory.
 func DefaultEnvironmentDir(profile string) string {
+	exe, err := os.Executable()
+	if err != nil {
+		return defaultEnvironmentDirFor(profile, "")
+	}
+	return defaultEnvironmentDirFor(profile, exe)
+}
+
+func defaultEnvironmentDirFor(profile, exe string) string {
 	path := filepath.Clean(profile) + "-downloads"
 	if home, err := os.UserHomeDir(); err == nil {
 		defaultProfile := filepath.Join(home, ".claude-cage")
@@ -42,6 +52,16 @@ func DefaultEnvironmentDir(profile string) string {
 			if relative, err := filepath.Rel(defaultProfile, profile); err == nil {
 				path = filepath.Join(defaultProfile+"-downloads", relative)
 			}
+		}
+	}
+	if exe != "" {
+		exeDir := filepath.Clean(filepath.Dir(exe))
+		if rel, err := filepath.Rel(exeDir, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			// Development roots often live under _output next to cage.exe.
+			// Lima refuses to share the executable's own tree, so keep this
+			// managed instance's transfer directory beside it instead.
+			sum := sha256.Sum256([]byte(filepath.Clean(profile)))
+			path = filepath.Join(filepath.Dir(exeDir), "CageData", "environments", fmt.Sprintf("%x", sum[:6]))
 		}
 	}
 	if real, err := filepath.EvalSymlinks(path); err == nil {

@@ -190,13 +190,15 @@ func TestTrustedLocalUnlockIsPrivateToDesktop(t *testing.T) {
 		t.Fatal("trusted login escaped desktop view")
 	}
 	if _, allowed := a.accessFor(false, true); allowed {
-		t.Fatal("legacy passwordless workspace granted phone access")
+		// Passwordless local access also covers the paired phone tunnel.
+	} else {
+		t.Fatal("legacy passwordless workspace blocked the account-free phone tunnel")
 	}
-	if response := request(s, "GET", "/api/favorites", "", "", true); response.Code != http.StatusLocked {
-		t.Fatalf("session cookie alone opened favorites: %d", response.Code)
+	if response := request(s, "GET", "/api/favorites", "", "", true); response.Code == http.StatusLocked {
+		t.Fatalf("session cookie was gated by the legacy account: %d", response.Code)
 	}
-	if response := request(s, "POST", "/api/account/profile", s.origin, `{"username":"Different"}`, true); response.Code != http.StatusLocked {
-		t.Fatalf("session cookie alone changed profile: %d", response.Code)
+	if response := request(s, "POST", "/api/account/profile", s.origin, `{"username":"Different"}`, true); response.Code == http.StatusLocked {
+		t.Fatalf("legacy account gated profile update: %d", response.Code)
 	}
 	req, _ := http.NewRequest("GET", s.origin, nil)
 	req.AddCookie(&http.Cookie{Name: s.cookieName() + "-desktop", Value: trustedViewProof(s.token)})
@@ -290,7 +292,7 @@ func TestTrustedLocalDesktopEntryAndWorkload(t *testing.T) {
 	}
 }
 
-func TestLegacyPasswordlessWorkspaceReturnsActionableMobileState(t *testing.T) {
+func TestAccountFreeWorkspaceAllowsPairedPhone(t *testing.T) {
 	s := testServer(t)
 	a, err := loadLocalAccount(s.profile)
 	if err != nil {
@@ -310,51 +312,20 @@ func TestLegacyPasswordlessWorkspaceReturnsActionableMobileState(t *testing.T) {
 	}}
 	s.phones.mu.Unlock()
 
-	if _, state := a.accessStateFor(false, true); state != accountAccessDesktopOnly {
-		t.Fatalf("expected desktop-only state for legacy passwordless workspace, got %v", state)
+	if _, state := a.accessStateFor(false, true); state != accountAccessGranted {
+		t.Fatalf("expected account-free phone access, got %v", state)
 	}
-	if _, allowed := a.accessFor(false, true); allowed {
-		t.Fatal("legacy passwordless workspace must not grant phone access")
+	if _, allowed := a.accessFor(false, true); !allowed {
+		t.Fatal("account-free workspace blocked the paired phone")
 	}
 
 	got := phoneRequestForTest(t, s, "GET", "/api/mobile/cli/projects", "", proof)
-	if got.Code != http.StatusLocked || got.Header().Get("X-Cage-Recovery") != "desktop-account-mobile-access" || !strings.Contains(got.Body.String(), "免密码本机工作区") || !strings.Contains(got.Body.String(), "设置账户密码") {
-		t.Fatalf("expected actionable legacy workspace prompt, got %d header=%q body=%q", got.Code, got.Header().Get("X-Cage-Recovery"), got.Body.String())
+	if got.Code != http.StatusOK {
+		t.Fatalf("account-free phone request failed: %d %s", got.Code, got.Body.String())
 	}
 
 	pairStatus := desktopRequestForTest(s, "GET", "/api/mobile-pair", nil)
-	if pairStatus.Code != http.StatusOK || !strings.Contains(pairStatus.Body.String(), `"mobile_access_blocked":true`) {
-		t.Fatalf("expected desktop mobile-pair status to flag blocked mobile access: %d %s", pairStatus.Code, pairStatus.Body.String())
-	}
-
-	// Setting a password and enabling remember-me enables phone access on resumed sessions.
-	if err = a.trustedLogin("protect", "first-password", devices); err != nil {
-		t.Fatal(err)
-	}
-	if err = a.trustedLogin("enable", "first-password", devices); err != nil {
-		t.Fatal(err)
-	}
-	a.lock()
-	if err = a.trustedLogin("resume", "", devices); err != nil {
-		t.Fatal(err)
-	}
-	if _, state := a.accessStateFor(false, true); state != accountAccessGranted {
-		t.Fatalf("expected granted phone access with remember-me enabled, got %v", state)
-	}
-
-	// Turning off remember-me during a resumed trusted session switches to actionable desktop-only prompt.
-	if err = a.trustedLogin("disable", "", devices); err != nil {
-		t.Fatal(err)
-	}
-	got = phoneRequestForTest(t, s, "GET", "/api/mobile/cli/projects", "", proof)
-	if got.Code != http.StatusLocked || got.Header().Get("X-Cage-Recovery") != "desktop-account-mobile-access" || !strings.Contains(got.Body.String(), "记住登录") {
-		t.Fatalf("expected remember-me prompt, got %d header=%q body=%q", got.Code, got.Header().Get("X-Cage-Recovery"), got.Body.String())
-	}
-
-	// Truly locked account reports normal locked state without recovery header.
-	a.lock()
-	got = phoneRequestForTest(t, s, "GET", "/api/mobile/cli/projects", "", proof)
-	if got.Code != http.StatusLocked || got.Header().Get("X-Cage-Recovery") != "" || !strings.Contains(got.Body.String(), "Cage 已锁定") {
-		t.Fatalf("expected normal locked response, got %d header=%q body=%q", got.Code, got.Header().Get("X-Cage-Recovery"), got.Body.String())
+	if pairStatus.Code != http.StatusOK || strings.Contains(pairStatus.Body.String(), `"mobile_access_blocked":true`) {
+		t.Fatalf("mobile pairing still reports an account gate: %d %s", pairStatus.Code, pairStatus.Body.String())
 	}
 }

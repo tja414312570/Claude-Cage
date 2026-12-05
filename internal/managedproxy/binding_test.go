@@ -16,6 +16,9 @@ func boundFixture(t *testing.T) (hubProfile, instance string, proxy Listener) {
 	s := hubFixture(t)
 	proxy = listener("00000001", nodeID(t, s, "tokyo"), 18101)
 	s.Listeners = []Listener{proxy}
+	// A listener read from a store carries the digest of its node; the
+	// revision an instance applies includes it.
+	proxy.Digest = s.NodeDigest(proxy)
 	for _, dir := range []string{Dir(hubProfile), Dir(instance)} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			t.Fatal(err)
@@ -63,6 +66,22 @@ func TestBoundViewKeepsTheInstanceChecksValid(t *testing.T) {
 	}
 }
 
+func TestBoundRevisionFollowsTheNodeConfiguration(t *testing.T) {
+	s := hubFixture(t)
+	l := listener("00000001", nodeID(t, s, "tokyo"), 18101)
+	before := s.RevisionOf(l)
+	for i := range s.Sources[0].Nodes {
+		if s.Sources[0].Nodes[i].ID == l.Node {
+			s.Sources[0].Nodes[i].Config["server"] = "192.0.2.99"
+			s.Sources[0].Nodes[i].Config["port"] = 8443
+		}
+	}
+	after := s.RevisionOf(l)
+	if before == after {
+		t.Fatalf("a changed server kept the exit revision %q", before)
+	}
+}
+
 func TestChangingTheNodeClosesTheGateUntilReapplied(t *testing.T) {
 	hubProfile, instance, proxy := boundFixture(t)
 	var reader StoreReader
@@ -81,7 +100,7 @@ func TestChangingTheNodeClosesTheGateUntilReapplied(t *testing.T) {
 	if err := reader.Applied(instance, proxy.Endpoint(), BoundRevision(proxy)); err == nil {
 		t.Fatal("the instance kept its network after its exit node changed")
 	}
-	if err := reader.Applied(instance, proxy.Endpoint(), BoundRevision(hub.Listeners[0])); err != nil {
+	if err := reader.Applied(instance, proxy.Endpoint(), hub.RevisionOf(hub.Listeners[0])); err != nil {
 		t.Errorf("re-applying the new node: %v", err)
 	}
 }

@@ -725,8 +725,8 @@ func testSharedTerminalConversation(t *testing.T) {
 		t.Fatal("purged history was restored", response.Code)
 	}
 	s.account.lock()
-	if response := request(s, "GET", "/api/mobile/cli/sessions/"+id, s.origin, "", true); response.Code != 423 {
-		t.Fatal("lock did not revoke mobile access", response.Code)
+	if response := request(s, "GET", "/api/mobile/cli/sessions/"+id, s.origin, "", true); response.Code == 423 {
+		t.Fatal("legacy account lock revoked mobile access", response.Code)
 	}
 }
 

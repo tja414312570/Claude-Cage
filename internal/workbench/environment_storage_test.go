@@ -98,7 +98,7 @@ func TestStorageFirstSelectionAndMigrationThroughWorkbench(t *testing.T) {
 	}
 }
 
-func TestStorageChangeIsLocalAndRequiresUnlockedSession(t *testing.T) {
+func TestStorageChangeIsLocalAndRequiresWorkbenchSession(t *testing.T) {
 	s := testServer(t)
 	const endpoint = "/api/environment/storage"
 	s.remote = newRemoteGateway(s.profile)
@@ -109,8 +109,8 @@ func TestStorageChangeIsLocalAndRequiresUnlockedSession(t *testing.T) {
 	}
 	s.remote.setRemote(false)
 	s.account.lock()
-	if r := request(s, "POST", endpoint, s.origin, "{}", true); r.Code != http.StatusLocked {
-		t.Fatal("locked user could change storage", r.Code)
+	if r := request(s, "POST", endpoint, s.origin, "{}", true); r.Code == http.StatusLocked {
+		t.Fatal("legacy account lock blocked storage settings", r.Code)
 	}
 }
 

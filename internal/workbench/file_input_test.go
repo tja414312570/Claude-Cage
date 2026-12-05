@@ -35,8 +35,8 @@ func TestFileInputBrowserGestureAuthorizationAndTarget(t *testing.T) {
 		}
 	}
 	s.account.lock()
-	if w := request(s, "POST", path, s.origin, body, true); w.Code != 423 || calls != 1 {
-		t.Fatal("locked gesture reached guest", w.Code, calls)
+	if w := request(s, "POST", path, s.origin, body, true); w.Code != 200 || calls != 2 {
+		t.Fatal("legacy account lock blocked file input", w.Code, calls)
 	}
 }
 

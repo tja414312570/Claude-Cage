@@ -23,8 +23,7 @@ import (
 // while Cage is locked is in plugin-settings.json: plain values, which
 // secrets are set, and whether the user agreed that a plugin inside the
 // environment receives its secrets. The secrets themselves are in
-// plugin-secrets.json, sealed with a key derived from the account key as the
-// password vault is, so they are readable only while Cage is unlocked.
+// plugin-secrets.json, sealed with the account-free local device key.
 const (
 	pluginSettingsFile  = "plugin-settings.json"
 	pluginSecretsFile   = "plugin-secrets.json"
@@ -76,10 +75,14 @@ func (a *localAccount) withPluginSecrets(mutate bool, fn func(map[string]map[str
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.key) != 32 {
+	accountKey := a.key
+	if len(accountKey) != 32 {
+		accountKey = a.localKey
+	}
+	if len(accountKey) != 32 {
 		return errPluginSecretsLocked
 	}
-	mac := hmac.New(sha256.New, a.key)
+	mac := hmac.New(sha256.New, accountKey)
 	mac.Write([]byte(pluginSecretsDomain))
 	key := mac.Sum(nil)
 	defer clear(key)

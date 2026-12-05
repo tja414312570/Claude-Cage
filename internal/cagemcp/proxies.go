@@ -43,6 +43,10 @@ type proxyDeleteInput struct {
 type proxyInput struct {
 	Proxy string `json:"proxy" jsonschema:"proxy id or name"`
 }
+type proxyRenameInput struct {
+	Proxy string `json:"proxy" jsonschema:"proxy id or name"`
+	Name  string `json:"name" jsonschema:"new proxy name"`
+}
 type connectionsInput struct {
 	Proxy string `json:"proxy,omitempty" jsonschema:"only the connections of this proxy"`
 }
@@ -172,6 +176,14 @@ func (s *Server) registerProxyTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{Name: "proxy_set_node", Description: "Keep a proxy's port and make it leave through one node. Instances using it lose their network until each checks it again."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in proxyNodeInput) (*mcp.CallToolResult, any, error) {
 			v, err := s.Proxies.SetNode(ctx, in.Proxy, in.Node)
+			if err != nil {
+				return nil, nil, err
+			}
+			return jsonResult(v)
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "proxy_rename", Description: "Rename a proxy while keeping its id, port, route and bound instances."},
+		func(_ context.Context, _ *mcp.CallToolRequest, in proxyRenameInput) (*mcp.CallToolResult, any, error) {
+			v, err := s.Proxies.Rename(in.Proxy, in.Name)
 			if err != nil {
 				return nil, nil, err
 			}

@@ -37,8 +37,9 @@ func NewStream(store *Store, source, level string, sink func(string)) *Stream {
 }
 
 // NewStreamWithConsumer lets an internal parser consume complete, bounded lines
-// before redaction. The consumer must not publish raw text. A true return hides
-// the line from sink; diagnostic storage always receives the redacted message.
+// before redaction. Raw text must stay on local-only surfaces and must never
+// enter diagnostic exports or remote responses. A true return hides the line
+// from sink; diagnostic storage always receives the redacted message.
 func NewStreamWithConsumer(store *Store, source, level string, sink func(string), consume func(string) bool) *Stream {
 	s := NewStream(store, source, level, sink)
 	s.consume = consume

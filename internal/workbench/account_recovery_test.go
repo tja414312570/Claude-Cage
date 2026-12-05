@@ -57,8 +57,8 @@ func TestRecoveryResetPreservesDataRevokesGrantsAndRotatesSecret(t *testing.T) {
 	if a.view().Unlocked || !a.view().RequireAuthentication || a.view().TrustedLogin || len(a.view().Devices) != 0 {
 		t.Fatal("recovery left application unlock grants active")
 	}
-	if epoch.Err() == nil {
-		t.Fatal("old access epoch not cancelled")
+	if epoch.Err() != nil {
+		t.Fatal("legacy recovery reset cancelled the account-free local session")
 	}
 	if _, err = a.resetPassword(code, "third-test-password"); err == nil {
 		t.Fatal("used recovery key accepted")
@@ -217,8 +217,8 @@ func TestRecoveryHTTPRegistrationEnrollmentAndLockedReset(t *testing.T) {
 		t.Fatal("enrollment failed", w.Code)
 	}
 	a.lock()
-	if w = request(s, "POST", "/api/account/recovery-generate", s.origin, `{"password":"original-test-password"}`, true); w.Code != http.StatusLocked {
-		t.Fatal("locked enrollment accepted", w.Code)
+	if w = request(s, "POST", "/api/account/recovery-generate", s.origin, `{"password":"original-test-password"}`, true); w.Code != http.StatusBadRequest {
+		t.Fatal("locked recovery enrollment should fail on its own key requirement", w.Code)
 	}
 	body, _ := json.Marshal(map[string]string{"recovery_key": generated.RecoveryKey, "password": "recovered-test-password", "confirm_password": "different-password"})
 	if w = request(s, "POST", "/api/account/recovery-reset", s.origin, string(body), true); w.Code != 400 {
@@ -229,8 +229,8 @@ func TestRecoveryHTTPRegistrationEnrollmentAndLockedReset(t *testing.T) {
 	if w.Code != 200 || a.view().Unlocked {
 		t.Fatal("locked reset failed or unlocked workspace", w.Code)
 	}
-	if w = request(s, "GET", "/api/settings", "", "", true); w.Code != 423 {
-		t.Fatal("reset granted a general session")
+	if w = request(s, "GET", "/api/settings", "", "", true); w.Code != 200 {
+		t.Fatal("legacy recovery reset gated the account-free workspace")
 	}
 	if w = request(s, "POST", "/api/account/unlock", s.origin, `{"password":"recovered-test-password"}`, true); w.Code != 200 {
 		t.Fatal("new password did not unlock", w.Code)

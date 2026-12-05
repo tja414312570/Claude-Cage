@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
@@ -28,11 +29,14 @@ internal sealed class MainWindow : Form
     private readonly Button retry = new() { Text = InterfaceLanguage.Text("重试连接"), AutoSize = true, Visible = false };
     private readonly Button existing = new() { Text = InterfaceLanguage.Text("打开现有环境保存文件"), AutoSize = true, Visible = false };
     private readonly Button complete = new() { Text = InterfaceLanguage.Text("保存后停止环境并完成更新"), AutoSize = true, Visible = false };
+    private readonly System.Windows.Forms.Timer stoppedWatch = new() { Interval = 1500 };
+    private readonly string stoppedMarker = Path.Combine(Backend.Root, "desktop-stopped");
     private readonly NotifyIcon tray;
     private readonly ToolStripMenuItem completeUpdateTrayItem;
     private readonly AppUpdater updater;
     private int expectedPort;
-    private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen;
+    private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen, stoppedShown;
+    private readonly bool hubMode = Environment.GetEnvironmentVariable("CAGE_DESKTOP_HUB") == "1";
     private bool? lastPublishedVisible, lastPublishedFocused;
     private bool completingSmoke;
     // Bridge requests still running on the UI thread, such as refreshSession's "desktop".
@@ -55,7 +59,8 @@ internal sealed class MainWindow : Form
         };
         Deactivate += (_, _) => { PublishFocus(false); Script("window.dispatchEvent(new Event('cage-window-deactivated'));"); };
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
-        Text = "Cage";
+        Text = WindowTitle();
+        if (hubMode) message.Text = InterfaceLanguage.Text("正在打开 Cage 全局管理…");
         chrome = LoadSavedAppearance() ?? WindowChrome.SystemDefault();
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = chrome.Background;
@@ -72,6 +77,8 @@ internal sealed class MainWindow : Form
         complete.Click += async (_, _) => {
             if (ConfirmStop()) await Bootstrap("--complete-update");
         };
+        stoppedWatch.Tick += (_, _) => { RefreshWindowTitle(); CheckStopped(); };
+        stoppedWatch.Start();
         var trayMenu = new TrayMenu();
         AddTrayItem("打开 Cage", TrayIconKind.Open, (_, _) => RestoreWindow());
         AddTrayItem("重新加载界面", TrayIconKind.CheckUpdates, async (_, _) => await ReloadWorkbench());
@@ -92,7 +99,7 @@ internal sealed class MainWindow : Form
                 if (item.Tag is TrayItemMetadata meta) item.Text = InterfaceLanguage.Text(meta.SourceKey);
             (chrome ?? WindowChrome.SystemDefault()).ApplyMenu(trayMenu);
         };
-        tray = new NotifyIcon { Icon = Icon, Text = "Cage", Visible = true, ContextMenuStrip = trayMenu };
+        tray = new NotifyIcon { Icon = Icon, Text = WindowTitle(), Visible = true, ContextMenuStrip = trayMenu };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
         tray.DoubleClick += (_, _) => RestoreWindow();
         tray.BalloonTipClicked += (_, _) => {
@@ -106,6 +113,7 @@ internal sealed class MainWindow : Form
         };
         updater = new AppUpdater(PublishUpdate, () => { allowQuit = true; Close(); }, () => _ = Bootstrap(), report: message => _ = Backend.Report(message));
         Shown += async (_, _) => {
+            ForceForeground();
             if (Program.SmokeOutput != null) _ = SmokeDeadline();
             await Initialize();
         };
@@ -114,7 +122,7 @@ internal sealed class MainWindow : Form
             SaveWindowPlacement();
             if (!allowQuit && web.Visible && !webFailed && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (_, _) => { lifetime.Cancel(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
+        FormClosed += (_, _) => { lifetime.Cancel(); stoppedWatch.Dispose(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
         ToolStripItem AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false)
         {
             var item = trayMenu.Items.Add(InterfaceLanguage.Text(source), null, action);
@@ -151,6 +159,49 @@ internal sealed class MainWindow : Form
             File.WriteAllText(Path.Combine(Backend.Root, "window-appearance.json"), JsonSerializer.Serialize(appearance));
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static string? RegistryInstanceName()
+    {
+        var id = Path.GetFileName(Backend.Root);
+        var directory = new DirectoryInfo(Backend.Root);
+        for (var depth = 0; depth < 4 && directory != null; depth++, directory = directory.Parent)
+        {
+            var registry = Path.Combine(directory.FullName, "instances.json");
+            try
+            {
+                if (!File.Exists(registry)) continue;
+                using var document = JsonDocument.Parse(File.ReadAllText(registry));
+                if (!document.RootElement.TryGetProperty("instances", out var instances) || instances.ValueKind != JsonValueKind.Array)
+                    continue;
+                foreach (var instance in instances.EnumerateArray())
+                {
+                    if (instance.TryGetProperty("id", out var instanceID) &&
+                        string.Equals(instanceID.GetString(), id, StringComparison.OrdinalIgnoreCase) &&
+                        instance.TryGetProperty("name", out var name) &&
+                        name.GetString() is { Length: > 0 } value)
+                        return value;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        }
+        return null;
+    }
+
+    private string WindowTitle()
+    {
+        if (hubMode) return InterfaceLanguage.Text("Cage 全局管理");
+        var name = RegistryInstanceName() ?? Environment.GetEnvironmentVariable("CAGE_INSTANCE_NAME");
+        if (string.IsNullOrWhiteSpace(name)) return controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
+        var appTitle = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
+        return $"{name} - {appTitle}";
+    }
+
+    private void RefreshWindowTitle()
+    {
+        var title = WindowTitle();
+        if (Text != title) Text = title;
+        if (tray != null && tray.Text != title) tray.Text = title;
     }
 
     protected override void OnLoad(EventArgs e)
@@ -233,7 +284,28 @@ internal sealed class MainWindow : Form
         InterfaceLanguage.Text("请先保存编辑器中的文件并结束正在运行的工作。继续后 Cage 会停止环境、安装已验证的更新并重新启动。"),
         InterfaceLanguage.Text("保存并停止环境后安装重启"), MessageBoxButtons.OKCancel, MessageBoxIcon.Information) == DialogResult.OK;
 
-    public void RestoreWindow() { Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; Activate(); PublishVisibility(); }
+    public void RestoreWindow() { Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; ForceForeground(); PublishVisibility(); }
+
+    // A window launched from the Hub otherwise opens behind it. Raising it
+    // briefly through the topmost band makes the new instance window the
+    // visible result of the action, then returns it to normal z-order.
+    private void ForceForeground()
+    {
+        if (!IsHandleCreated) return;
+        ShowWindow(Handle, SW_RESTORE);
+        SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(Handle);
+        BringWindowToTop(Handle);
+        SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    }
+
+    private const int SW_RESTORE = 9;
+    private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_SHOWWINDOW = 0x0040;
+    private static readonly IntPtr HWND_TOPMOST = new(-1), HWND_NOTOPMOST = new(-2);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int command);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int width, int height, uint flags);
     private async Task ReloadWorkbench()
     {
         RestoreWindow();
@@ -315,6 +387,19 @@ internal sealed class MainWindow : Form
         message.Text = text; status.Show(); status.BringToFront(); retry.Show(); web.Hide();
     }
 
+    // A stop from global management closes the desktop gateway on purpose.
+    // The instance window goes away with the instance, as a VM console does.
+    private void CheckStopped()
+    {
+        if (hubMode || stoppedShown || bootstrapping || initializing || webFailed || allowQuit || IsDisposed) return;
+        if (!web.Visible || !File.Exists(stoppedMarker)) return;
+        if (File.Exists(Path.Combine(Backend.Root, "desktop-entry", "control.json"))) return;
+        stoppedShown = true;
+        _ = Backend.Report("Instance stopped; closing the instance window");
+        allowQuit = true;
+        Close();
+    }
+
     private async Task Initialize(bool recreate = false, params string[] bootstrapOptions)
     {
         if (initializing) return;
@@ -371,6 +456,8 @@ internal sealed class MainWindow : Form
                         _ => InterfaceLanguage.Format("打开工作台失败：内置网页组件未能加载本机工作台（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此错误提示并反馈给维护者。后台任务不会因此自动结束。", e.WebErrorStatus.ToString()),
                     }); return;
                 }
+                stoppedShown = false;
+                try { File.Delete(stoppedMarker); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
                 status.Hide(); web.Show(); web.Focus(); PublishVisibility(force: true);
             };
             await core.AddScriptToExecuteOnDocumentCreatedAsync(BridgeScript);
@@ -512,7 +599,8 @@ internal sealed class MainWindow : Form
         {
             smokePhase = "starting_backend";
             TimeSpan? deadline = options.Contains("--complete-update") ? Backend.UpdateStopDeadline : null;
-            var (exit, data) = await Backend.Json(["desktop", "--json", ..options], lifetime.Token, deadline);
+            string[] arguments = hubMode ? ["hub", "--json"] : ["desktop", "--json", ..options];
+            var (exit, data) = await Backend.Json(arguments, lifetime.Token, deadline);
             smokePhase = "backend_returned";
             if (exit != 0) throw new IOException(data.Text("message") is { Length: > 0 } detail ? detail : InterfaceLanguage.Text("工作台未能启动"));
             controllerNeedsUpdate = data.Text("status") != "ready";
@@ -520,9 +608,9 @@ internal sealed class MainWindow : Form
             {
                 message.Text = data.Text("message"); existing.Show(); complete.Show(); return;
             }
-            var entry = UpdatePolicy.Entry(data.Text("url")); expectedPort = entry.Port;
+            var entry = hubMode ? UpdatePolicy.HubEntry(data.Text("url")) : UpdatePolicy.Entry(data.Text("url")); expectedPort = entry.Port;
             smokePhase = "loading_workbench";
-            Text = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
+            RefreshWindowTitle();
             web.CoreWebView2.Navigate(entry.AbsoluteUri);
         }
         catch (OperationCanceledException) { if (!lifetime.IsCancellationRequested) Error(InterfaceLanguage.Text("启动工作台失败：等待本机后台响应超时。请点击“重试连接”；仍失败时请保留此提示并反馈给维护者。")); }
@@ -762,7 +850,7 @@ internal sealed class MainWindow : Form
                     retry.Text = InterfaceLanguage.Text("重试连接");
                     existing.Text = InterfaceLanguage.Text("打开现有环境保存文件");
                     complete.Text = InterfaceLanguage.Text("保存后停止环境并完成更新");
-                    Text = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
+                    RefreshWindowTitle();
                     result = true; break;
                 case "appearance":
                     var mode = request.Text("mode"); var background = request.Text("background");
@@ -832,14 +920,23 @@ internal sealed class MainWindow : Form
                     PublishVisibility();
                     result = true;
                     break;
+                case "topmostWindow":
+                    RestoreWindow();
+                    TopMost = !request.TryGetProperty("enabled", out var topmostValue) || topmostValue.ValueKind != JsonValueKind.False;
+                    BringToFront();
+                    Activate();
+                    PublishVisibility();
+                    result = new { topmost = TopMost };
+                    break;
                 case "openNotificationSettings":
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true });
                     result = true; break;
                 case "refreshSession":
                     if (updater.Installing) throw new IOException("正在安装更新，Cage 将自动重新启动");
-                    var (exit, data) = await Backend.Json(controllerNeedsUpdate ? ["desktop", "--json", "--existing"] : ["desktop", "--json"], lifetime.Token);
+                    string[] sessionArguments = hubMode ? ["hub", "--json"] : controllerNeedsUpdate ? ["desktop", "--json", "--existing"] : ["desktop", "--json"];
+                    var (exit, data) = await Backend.Json(sessionArguments, lifetime.Token);
                     if (exit != 0) throw new IOException("工作台会话恢复失败");
-                    result = new { url = UpdatePolicy.Entry(data.Text("url")).AbsoluteUri }; break;
+                    result = new { url = (hubMode ? UpdatePolicy.HubEntry(data.Text("url")) : UpdatePolicy.Entry(data.Text("url"))).AbsoluteUri }; break;
                 case "reconnect": result = true; _ = Bootstrap(); break;
                 case "quitNow": result = true; allowQuit = true; BeginInvoke(Close); break;
                 default: throw new InvalidDataException("未知原生操作");

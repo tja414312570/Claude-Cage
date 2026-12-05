@@ -52,13 +52,13 @@ export function watchPixelRatio(changed, view = window, { interval = 1000 } = {}
 // Serialize guest changes: a slow old request must finish before the newest
 // size is applied. Failed changes get bounded retries even without another
 // window resize. Disposing never starts another request.
-export function displaySizeSync(resize, { onError = () => {}, onSuccess = () => {}, delay = 160 } = {}) {
+export function displaySizeSync(resize, { onError = () => {}, onSuccess = () => {}, delay = 160, enabled = () => true } = {}) {
   let desired, applied = "", timer, busy = false, disposed = false, retries = 0;
   const key = (size) => size ? `${size.width}x${size.height}@${size.scale ?? ""}` : "";
   const schedule = (ms) => { clearTimeout(timer); timer = setTimeout(apply, ms); };
   async function apply() {
     timer = null;
-    if (disposed || busy || !desired || key(desired) === applied) return;
+    if (disposed || busy || !desired || key(desired) === applied || !enabled()) return;
     const target = desired;
     let retryDelay;
     busy = true;
@@ -107,10 +107,13 @@ export function displaySizeSync(resize, { onError = () => {}, onSuccess = () => 
 // dispose.
 export function followDisplaySize({
   client, container, resize, desktop = false, zoom = () => 1, density, follow = false,
+  enabled = () => true,
   onError = () => {}, onSuccess = () => {}, view = window, verifyDelay = 1500,
 }) {
   let followScreen = follow, disposed = false, verifyTimer, reasserted = -Infinity;
+  let pending;
   const reassert = () => {
+    if (!enabled()) return;
     const want = sizeSync.target(), shown = client.cageFramebufferSize;
     if (disposed || !want || !shown?.width || (shown.width === want.width && shown.height === want.height)) return;
     if (view.performance.now() - reasserted < 3000) return;
@@ -119,10 +122,12 @@ export function followDisplaySize({
   };
   const update = () => {
     if (disposed) return;
-    sizeSync.update(displayGeometry(container.getBoundingClientRect(), {
+    pending = displayGeometry(container.getBoundingClientRect(), {
       desktop, zoom: zoom(), density,
       pixelRatio: followScreen ? view.devicePixelRatio : undefined,
-    }));
+    });
+    if (!enabled() || !pending) return;
+    sizeSync.update(pending);
   };
   const sizeSync = displaySizeSync(
     async (size) => {
@@ -133,6 +138,7 @@ export function followDisplaySize({
       }
     },
     {
+      enabled,
       onError,
       onSuccess: () => {
         onSuccess();
@@ -153,7 +159,11 @@ export function followDisplaySize({
   update();
   return {
     update,
-    retry: () => sizeSync.retry(),
+    retry: () => {
+      if (disposed || !enabled()) return;
+      if (pending) sizeSync.update(pending);
+      sizeSync.retry();
+    },
     dispose() {
       if (disposed) return;
       disposed = true;

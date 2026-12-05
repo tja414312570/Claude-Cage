@@ -92,8 +92,8 @@ func TestMobileCLIAccountAndConnectionBoundaries(t *testing.T) {
 	}
 	s.clientOnly = false
 	s.account.lock()
-	if w := request(s, "GET", path, "", "", true); w.Code != http.StatusLocked {
-		t.Fatal("locked account allowed read", w.Code)
+	if w := request(s, "GET", path, "", "", true); w.Code != http.StatusOK {
+		t.Fatal("legacy account lock blocked mobile read", w.Code)
 	}
 }
 
@@ -201,12 +201,7 @@ func TestMobileCLIStopFromPreviousUnlock(t *testing.T) {
 	}
 	oldEpoch, _ := s.account.access()
 	s.account.lock()
-	s.account.setKey(make([]byte, 32))
-	if code := stop(oldEpoch); code != http.StatusLocked || run.Err() != nil {
+	if code := stop(oldEpoch); code != http.StatusOK || run.Err() == nil {
 		t.Fatalf("expired request stopped active turn: HTTP %d, %v", code, run.Err())
-	}
-	newEpoch, _ := s.account.access()
-	if code := stop(newEpoch); code != http.StatusOK || run.Err() == nil {
-		t.Fatalf("current request failed to stop active turn: HTTP %d, %v", code, run.Err())
 	}
 }

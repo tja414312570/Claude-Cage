@@ -17,6 +17,8 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hostimage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
+	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -115,6 +117,9 @@ type Server struct {
 	conversationViews                                map[string]conversationView // guarded by conversationMu
 	conversationGeneration                           atomic.Uint64
 	proxyStore                                       managedproxy.StoreReader // read-only monitor parses
+	sharedHubMu                                      sync.Mutex
+	sharedHub                                        *proxyhub.Hub
+	sharedHubRoot                                    string
 	monitorTimingMu                                  sync.Mutex
 	monitorTimingLogs                                map[string]monitorTimingLog
 	mobileConnectMu                                  sync.Mutex
@@ -599,6 +604,7 @@ func (s *Server) handler() http.Handler {
 	mux.HandleFunc("POST /api/terminals/{id}/login-link", s.terminalLoginLink)
 	mux.HandleFunc("POST /api/terminals/{id}/metadata", s.terminalSessionMetadata)
 	mux.HandleFunc("GET /api/terminals/{id}/stream", s.terminalStream)
+	mux.HandleFunc("POST /api/guest/exec", s.guestExec)
 	web, _ := fs.Sub(assets, "web")
 	mux.Handle("GET /", http.FileServer(http.FS(web)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -648,6 +654,10 @@ func (s *Server) handler() http.Handler {
 				return
 			}
 		}
+		if r.Header.Get(mobilelink.PhoneRoomHeader) != "" && !strings.HasPrefix(r.URL.Path, "/api/mobile/") {
+			http.Error(w, "手机通道不能访问桌面管理接口", http.StatusForbidden)
+			return
+		}
 		// Shell preferences and metadata belong to this computer, even while an
 		// SSH workload is selected. They use local session authentication.
 		if r.URL.Path == "/api/client/about" || r.URL.Path == "/api/client/language" || r.URL.Path == "/api/client/notifications" ||
@@ -684,6 +694,10 @@ func (s *Server) handler() http.Handler {
 				http.Error(w, "请连接运行 Cage 环境的主机", http.StatusConflict)
 				return
 			}
+			if s.pairedPhoneRoom(r) == nil {
+				http.Error(w, "请通过已配对的手机连接", http.StatusForbidden)
+				return
+			}
 		} else if s.routeRemote(w, r) {
 			return
 		}
@@ -694,34 +708,21 @@ func (s *Server) handler() http.Handler {
 		}
 		defer finish()
 		r = r.WithContext(ctx)
-		accountRoute := r.URL.Path == "/api/account" || strings.HasPrefix(r.URL.Path, "/api/account/")
-		bootstrapRoute := r.URL.Path == "/api/session" || r.URL.Path == "/api/launch" || r.URL.Path == "/api/handoff" || r.URL.Path == "/api/remote/manifest"
-		trustedDesktop := s.hasTrustedView(r)
-		phoneRoom := s.pairedPhoneRoom(r)
-		if strings.HasPrefix(r.URL.Path, "/api/") && !accountRoute && !bootstrapRoute && !strings.HasPrefix(r.URL.Path, "/api/diagnostics") && !(r.Method == "GET" && r.URL.Path == "/api/appearance") {
-			epoch, access := s.account.accessStateFor(trustedDesktop, phoneRoom != nil)
-			if access != accountAccessGranted {
-				if access == accountAccessDesktopOnly {
-					w.Header().Set("X-Cage-Recovery", "desktop-account-mobile-access")
-					http.Error(w, s.account.desktopOnlyMobileMessage(), http.StatusLocked)
-					return
+		if s.account != nil {
+			s.account.mu.Lock()
+			epoch := s.account.epoch
+			s.account.mu.Unlock()
+			if epoch != nil {
+				sessionCtx, cancel := context.WithCancel(r.Context())
+				sessionCtx = context.WithValue(sessionCtx, accountEpochKey{}, epoch)
+				stop := context.AfterFunc(epoch, cancel)
+				defer func() { stop(); cancel() }()
+				if phoneRoom := s.pairedPhoneRoom(r); phoneRoom != nil {
+					stopPhone := context.AfterFunc(phoneRoom, cancel)
+					defer stopPhone()
 				}
-				if access == accountAccessLocked && phoneRoom == nil && s.account.exists() && s.lockedAgentRead(w, r) {
-					return
-				}
-				s.account.markMissingAccount(w)
-				http.Error(w, "Cage 已锁定，请先登录", http.StatusLocked)
-				return
+				r = r.WithContext(sessionCtx)
 			}
-			ctx, cancel := context.WithCancel(r.Context())
-			ctx = context.WithValue(ctx, accountEpochKey{}, epoch)
-			stop := context.AfterFunc(epoch, cancel)
-			defer func() { stop(); cancel() }()
-			if phoneRoom != nil {
-				stopPhone := context.AfterFunc(phoneRoom, cancel)
-				defer stopPhone()
-			}
-			r = r.WithContext(ctx)
 		}
 		defer interruptHTTPOnCancel(w, r)()
 		response := &diagnosticResponse{ResponseWriter: w}
@@ -1177,8 +1178,13 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 		}
 		if rebuild {
 			stateDir := filepath.Join(s.profile, "state")
-			marker, err := os.Stat(filepath.Join(stateDir, ".agent-vm-base-version"))
-			if err != nil || !marker.Mode().IsRegular() || !limaInstanceReady(filepath.Join(stateDir, "lima", vmname.Template)) {
+			if base, shared, err := cage.SharedBase(s.profile); err != nil {
+				return err
+			} else if shared {
+				if !cage.SharedBaseReady(base) {
+					return errors.New("全局基础环境尚未准备好，请先在全局管理中完成初始化")
+				}
+			} else if marker, err := os.Stat(filepath.Join(stateDir, ".agent-vm-base-version")); err != nil || !marker.Mode().IsRegular() || !limaInstanceReady(filepath.Join(stateDir, "lima", vmname.Template)) {
 				return errors.New("基础虚拟机尚未准备好，请先运行 cage setup")
 			}
 			if err := s.stopEnvironment(); err != nil {

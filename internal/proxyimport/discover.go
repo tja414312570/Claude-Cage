@@ -27,7 +27,7 @@ import (
 // on the host; ID is a content-bound, session-specific handle, not a file path.
 type Config struct {
 	ID             string `json:"id"`
-	SourceID       string `json:"-"`
+	SourceID       string `json:"source_id,omitempty"`
 	Client         string `json:"client"`
 	Name           string `json:"name"`
 	Current        bool   `json:"current"`

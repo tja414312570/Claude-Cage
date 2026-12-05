@@ -18,6 +18,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
 	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
@@ -801,6 +802,25 @@ var measureProxyDelay = func(ctx context.Context, profile, nodeID string) (int, 
 	return 0, "", managedproxy.DelayError(fallbackErr)
 }
 
+// measureNodeDelay uses the shared proxy management for a bound instance:
+// its node library belongs to the hub, and the hub can measure through a
+// temporary core even when no exit has been created. An unbound instance
+// keeps using its own core.
+func (s *Server) measureNodeDelay(ctx context.Context, nodeID string) (int, string, error) {
+	if binding, ok, err := managedproxy.ReadBinding(s.profile); err == nil && ok {
+		root := filepath.Dir(binding.Hub)
+		s.sharedHubMu.Lock()
+		if s.sharedHub == nil || s.sharedHubRoot != root {
+			s.sharedHub, s.sharedHubRoot = &proxyhub.Hub{Root: root}, root
+		}
+		hub := s.sharedHub
+		s.sharedHubMu.Unlock()
+		delay, err := hub.Delay(ctx, nodeID)
+		return delay, proxyDelayPrimaryURL, err
+	}
+	return measureProxyDelay(ctx, s.profile, nodeID)
+}
+
 // delayTarget names the measured target in replies only when it differs from
 // the primary, so the usual reply shape stays unchanged.
 func delayTarget(target string) string {
@@ -856,7 +876,7 @@ func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 			requestError(w, err)
 			return
 		}
-		delay, target, err := measureProxyDelay(r.Context(), s.profile, in.NodeID)
+		delay, target, err := s.measureNodeDelay(r.Context(), in.NodeID)
 		if err != nil {
 			requestError(w, err)
 			return
@@ -902,7 +922,7 @@ func (s *Server) proxyDelay(w http.ResponseWriter, r *http.Request) {
 					results[i] = proxyDelayResult{NodeID: id, Error: reason}
 					continue
 				}
-				delay, target, err := measureProxyDelay(r.Context(), s.profile, id)
+				delay, target, err := s.measureNodeDelay(r.Context(), id)
 				results[i] = proxyDelayResult{NodeID: id, Delay: delay, Target: delayTarget(target)}
 				if err != nil {
 					results[i] = proxyDelayResult{NodeID: id, Error: err.Error()}

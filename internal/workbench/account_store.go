@@ -49,10 +49,14 @@ type localAccount struct {
 	record         *accountRecord
 	trustedSession bool
 	key            []byte
-	vaultLease     string
-	epoch          context.Context
-	cancel         context.CancelFunc
-	nextAttempt    time.Time
+	// localKey is the account-free key for host-only integrations such as
+	// Desktop's guest keyring and encrypted plugin settings. It is generated
+	// and protected locally, so no login or user-supplied password is needed.
+	localKey    []byte
+	vaultLease  string
+	epoch       context.Context
+	cancel      context.CancelFunc
+	nextAttempt time.Time
 }
 
 type accountView struct {
@@ -70,34 +74,84 @@ type accountView struct {
 }
 
 func loadLocalAccount(profile string) (*localAccount, error) {
-	a := &localAccount{path: filepath.Join(profile, "account.json")}
+	a := &localAccount{path: filepath.Join(profile, "account.json"), vaultLease: randomToken()}
+	a.epoch, a.cancel = context.WithCancel(context.Background())
+	key, err := loadOrCreateLocalSecretKey(profile)
+	if err != nil {
+		return a, err
+	}
+	a.localKey = key
 	b, err := os.ReadFile(a.path)
 	if os.IsNotExist(err) {
 		return a, nil
 	}
 	if err != nil {
-		return nil, errors.New("无法读取本地账户，请检查配置目录")
+		return a, nil
 	}
 	if err = host.CheckPrivateFile(a.path); err != nil {
-		return nil, errors.New("本地账户文件权限不安全，请恢复私有文件权限")
+		return a, nil
 	}
 	var record accountRecord
 	if len(b) > 256<<10 || json.Unmarshal(b, &record) != nil || record.Version != 1 || !validTrustedID(record.TrustedDevice) || len(record.Salt) != 16 || len(record.Nonce) != 12 || len(record.SealedKey) != 48 || validAccountName(record.Username) != nil {
-		return nil, errors.New("本地账户文件损坏，请从备份恢复；已有数据未修改")
+		return a, nil
 	}
 	if device := record.TrustedUnlock; device != nil && (len(device.ID) != 64 || !validTrustedID(device.ID) || len(device.Nonce) != 12 || len(device.SealedKey) != 48 || record.TrustedDevice != "") {
-		return nil, errors.New("本机信任记录损坏，请从备份恢复")
+		return a, nil
 	}
 	a.record = &record
 	if record.Recovery != nil && (len(record.Recovery.Nonce) != 12 || len(record.Recovery.SealedKey) != 48) {
-		return nil, errors.New("账户恢复记录损坏，请从备份恢复；已有数据未修改")
+		return a, nil
 	}
 	for kind, device := range record.Devices {
 		if !validDeviceKind(kind) || len(device.ID) != 32 || len(device.Nonce) != 12 || len(device.SealedKey) != 48 {
-			return nil, errors.New("本地账户快捷登录记录损坏，请从备份恢复")
+			return a, nil
 		}
 	}
 	return a, nil
+}
+
+const localSecretKeyFile = "local-secret.key"
+
+// loadOrCreateLocalSecretKey makes account-free integrations work while
+// retaining the existing sealed-file formats. The key is private to the host
+// user; it is not a Cage login and is never shown in the interface.
+func loadOrCreateLocalSecretKey(profile string) ([]byte, error) {
+	path := filepath.Join(profile, localSecretKeyFile)
+	read := func() ([]byte, error) {
+		key, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if err := host.CheckPrivateFile(path); err != nil {
+			return nil, errors.New("本机密钥文件权限不安全")
+		}
+		if len(key) != 32 {
+			return nil, errors.New("本机密钥文件无效；现有文件未修改")
+		}
+		return key, nil
+	}
+	key, err := read()
+	if err == nil {
+		return key, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if err := host.EnsurePrivateDir(profile); err != nil {
+		return nil, err
+	}
+	key = make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	if err := host.CreatePrivateFile(path, key); err != nil {
+		clear(key)
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		return read()
+	}
+	return key, nil
 }
 
 func validAccountName(name string) error {
@@ -213,19 +267,7 @@ func (a *localAccount) accessStateFor(desktop, pairedPhone bool) (context.Contex
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.key) != 32 {
-		return a.epoch, accountAccessLocked
-	}
-	// Remember me also unlocks the enrolled phone's mobile routes. Legacy
-	// passwordless workspaces keep their local desktop-only access.
-	rememberedPhone := pairedPhone && a.record != nil && a.record.TrustedUnlock != nil
-	if !a.trustedSession || desktop || rememberedPhone {
-		return a.epoch, accountAccessGranted
-	}
-	if pairedPhone && a.trustedSession && a.record != nil && (a.record.TrustedDevice != "" || a.record.TrustedUnlock == nil) {
-		return a.epoch, accountAccessDesktopOnly
-	}
-	return a.epoch, accountAccessLocked
+	return a.epoch, accountAccessGranted
 }
 
 func (a *localAccount) exists() bool {
@@ -259,14 +301,13 @@ func (a *localAccount) desktopOnlyMobileMessage() string {
 }
 
 func (a *localAccount) setKey(key []byte) {
-	if a.cancel != nil {
-		a.cancel()
-	}
 	clear(a.key)
 	a.key = key
 	a.trustedSession = false
 	a.vaultLease = randomToken()
-	a.epoch, a.cancel = context.WithCancel(context.Background())
+	if a.epoch == nil {
+		a.epoch, a.cancel = context.WithCancel(context.Background())
+	}
 }
 
 func (a *localAccount) lock() {
@@ -275,10 +316,6 @@ func (a *localAccount) lock() {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.cancel != nil {
-		a.cancel()
-		a.cancel = nil
-	}
 	clear(a.key)
 	a.key = nil
 }
@@ -416,12 +453,16 @@ func (a *localAccount) passwordRecord(key []byte, newPassword string) (*accountR
 func (a *localAccount) desktopKey() ([]byte, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if len(a.key) != 32 {
-		return nil, errors.New("请先登录 Cage，再打开 Claude Desktop")
+	key := a.key
+	if len(key) != 32 {
+		key = a.localKey
+	}
+	if len(key) != 32 {
+		return nil, errors.New("本机密钥不可用，请检查配置目录权限")
 	}
 	// Base64 is accepted by the keyring without newline/encoding ambiguity.
-	encoded := make([]byte, base64.RawStdEncoding.EncodedLen(len(a.key)))
-	base64.RawStdEncoding.Encode(encoded, a.key)
+	encoded := make([]byte, base64.RawStdEncoding.EncodedLen(len(key)))
+	base64.RawStdEncoding.Encode(encoded, key)
 	return encoded, nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +30,30 @@ type AgentOperation struct {
 	Mutates      bool           `json:"mutates"`
 	InputSchema  map[string]any `json:"input_schema"`
 	method, path string
+	requestPath  func(json.RawMessage) (string, error)
+}
+
+func (op AgentOperation) endpoint(input json.RawMessage) (string, error) {
+	if op.requestPath != nil {
+		return op.requestPath(input)
+	}
+	return op.path, nil
+}
+
+func agentPathFields(input json.RawMessage, fields ...string) ([]string, error) {
+	var values map[string]json.RawMessage
+	if json.Unmarshal(input, &values) != nil || values == nil {
+		return nil, &AgentError{Code: "invalid_input", Message: "Expected one JSON object.", NextAction: "capabilities"}
+	}
+	out := make([]string, len(fields))
+	for i, field := range fields {
+		var value string
+		if json.Unmarshal(values[field], &value) != nil || value == "" || value == "." || value == ".." || strings.ContainsAny(value, "/\\\r\n") {
+			return nil, &AgentError{Code: "invalid_input", Message: "Invalid path field " + field + ".", NextAction: "capabilities"}
+		}
+		out[i] = url.PathEscape(value)
+	}
+	return out, nil
 }
 
 // Named operations are discoverable shortcuts for the same production handlers.
@@ -54,6 +79,22 @@ func AgentOperations() []AgentOperation {
 	get := func(name, description, path string) { add(name, description, "GET", path, object(nil)) }
 	post := func(name, description, path string, schema map[string]any) {
 		add(name, description, "POST", path, schema)
+	}
+	dynamic := func(name, description, method, pattern string, fields []string, schema map[string]any) {
+		ops = append(ops, AgentOperation{
+			Name: name, Description: description, Mutates: method != "GET", InputSchema: schema, method: method, path: pattern,
+			requestPath: func(input json.RawMessage) (string, error) {
+				values, err := agentPathFields(input, fields...)
+				if err != nil {
+					return "", err
+				}
+				args := make([]any, len(values))
+				for i, value := range values {
+					args[i] = value
+				}
+				return fmt.Sprintf(pattern, args...), nil
+			},
+		})
 	}
 	get("status", "Environment readiness, network checks and current job; while the account is locked returns only readiness and job progress with account_locked=true", "/api/status")
 	get("account.status", "Account presence and lock state; no credentials", "/api/account")
@@ -160,6 +201,46 @@ func AgentOperations() []AgentOperation {
 	post("favorites.change", "Save, move, reorder or delete using the same collection owner", "/api/favorites", from(favoriteChange{}))
 	get("terminals.get", "Read terminal sessions", "/api/terminals")
 	post("terminals.create", "Create the same shell/Claude terminal as the UI", "/api/terminals", from(terminalRequest{}))
+	dynamic("terminals.close", "Close one terminal session by id", "DELETE", "/api/terminals/%s", []string{"id"}, object(map[string]string{"id": "string"}))
+	post("guest.exec", "Run one non-interactive command in the Debian guest. Supports apt, dpkg, systemctl, ps, sudo -n, file operations and any other installed command. timeout_seconds kills the command at the deadline; max_output_bytes bounds stdout and stderr", "/api/guest/exec", from(guestExecRequest{}))
+	get("desktop-apps.list", "List enabled plugins and their contributed desktop applications", "/api/host-tools")
+	for _, action := range []string{"get", "start", "stop", "install", "update", "remove", "resize"} {
+		method := "POST"
+		if action == "get" {
+			method = "GET"
+		}
+		schema := object(map[string]string{"plugin": "string", "app": "string"})
+		schema["required"] = []string{"plugin", "app"}
+		if action == "resize" {
+			for name, value := range from(displaySize{})["properties"].(map[string]any) {
+				schema["properties"].(map[string]any)[name] = value
+			}
+		}
+		pathAction := action
+		if action == "get" {
+			pathAction = "status"
+		}
+		dynamic("desktop-apps."+action, "Use the plugin desktop app's production "+action+" handler", method, "/api/desktop-apps/%s/%s/"+pathAction, []string{"plugin", "app"}, schema)
+	}
+	get("claude-desktop.get", "Read Claude Desktop installation and running state", "/api/claude-desktop")
+	for _, action := range []string{"install", "update", "start", "stop"} {
+		post("claude-desktop."+action, "Use the production Claude Desktop "+action+" handler", "/api/claude-desktop/"+action, object(nil))
+	}
+	post("claude-desktop.resize", "Resize the Claude Desktop display", "/api/claude-desktop/resize", from(displaySize{}))
+	get("desktop-instances.get", "List the environment's independent account desktops", "/api/desktop-instances")
+	post("desktop-instances.create", "Create an independent account desktop using the production catalog handler", "/api/desktop-instances", object(map[string]string{"account_id": "string", "label": "string", "browser_profile": "boolean"}))
+	dynamic("desktop-instances.delete", "Delete one independent account desktop", "DELETE", "/api/desktop-instances/%s", []string{"id"}, object(map[string]string{"id": "string"}))
+	for _, action := range []string{"start", "stop"} {
+		schema := object(map[string]string{"id": "string"})
+		schema["required"] = []string{"id"}
+		dynamic("desktop-instances."+action, "Use the production independent desktop "+action+" handler", "POST", "/api/desktop-instances/%s/"+action, []string{"id"}, schema)
+	}
+	desktopResize := object(map[string]string{"id": "string"})
+	desktopResize["required"] = []string{"id", "width", "height"}
+	for name, value := range from(displaySize{})["properties"].(map[string]any) {
+		desktopResize["properties"].(map[string]any)[name] = value
+	}
+	dynamic("desktop-instances.resize", "Resize one independent account desktop", "POST", "/api/desktop-instances/%s/resize", []string{"id"}, desktopResize)
 	get("client.context", "Read the desktop connection generation; use desktop scope", "/api/client/context")
 	get("client.hosts", "Read saved SSH hosts; use desktop scope", "/api/client/hosts")
 	post("client.hosts.create", "Save an SSH host through the desktop store", "/api/client/hosts", from(remotehost.HostProfile{}))

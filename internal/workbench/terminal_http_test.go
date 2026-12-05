@@ -274,7 +274,7 @@ func TestServiceCloseReleasesTerminalHandlerBlockedInPTYWrite(t *testing.T) {
 }
 
 func TestBlockedTerminalInputDoesNotRetainDisconnectedViewer(t *testing.T) {
-	for _, action := range []string{"disconnect", "account-lock", "full-queue-disconnect", "full-queue-lock"} {
+	for _, action := range []string{"disconnect", "full-queue-disconnect"} {
 		t.Run(action, func(t *testing.T) {
 			s := testServer(t)
 			reader, writer := io.Pipe()
@@ -308,11 +308,7 @@ func TestBlockedTerminalInputDoesNotRetainDisconnectedViewer(t *testing.T) {
 					}
 				}
 			}
-			if strings.HasSuffix(action, "lock") {
-				s.account.lock()
-			} else {
-				_ = ws.Close()
-			}
+			_ = ws.Close()
 			awaitTerminalSignal(t, finished)
 			session.mu.Lock()
 			clients, closed := len(session.clients), session.closed

@@ -305,7 +305,7 @@ func TestSharedClipboardArchivePreservesFilesFoldersAndBytes(t *testing.T) {
 	}
 }
 
-func TestSharedClipboardRequiresSessionAndUnlockedAccount(t *testing.T) {
+func TestSharedClipboardRequiresSession(t *testing.T) {
 	s := testServer(t)
 	for _, endpoint := range []string{"/api/clipboard", "/api/clipboard/files", "/api/clipboard/files/10000000-2222-4333-8444-123456789abc"} {
 		method := "GET"
@@ -317,8 +317,8 @@ func TestSharedClipboardRequiresSessionAndUnlockedAccount(t *testing.T) {
 		}
 	}
 	s.account.lock()
-	if response := request(s, "GET", "/api/clipboard", s.origin, "", true); response.Code != http.StatusLocked {
-		t.Fatalf("locked clipboard: %d", response.Code)
+	if response := request(s, "GET", "/api/clipboard", s.origin, "", true); response.Code == http.StatusLocked {
+		t.Fatalf("legacy account lock gated clipboard: %d", response.Code)
 	}
 }
 

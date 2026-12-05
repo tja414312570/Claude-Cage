@@ -110,6 +110,14 @@ func TestExecutionFailureNamesMissingQEMU(t *testing.T) {
 	}
 }
 
+func TestExecutionFailureNamesMissingGuestAccount(t *testing.T) {
+	output := "cage-maintenance-operation.service: Failed to determine user credentials: No such process\ncage-maintenance-operation.service: Main process exited, code=exited, status=217/USER\n"
+	message := executionFailure("安装或更新环境软件", errors.New("exit status 1"), output).Error()
+	if !strings.Contains(message, "找不到当前客机账户") || strings.Contains(message, "可识别") {
+		t.Fatalf("%q", message)
+	}
+}
+
 func TestExecutionFailureNamesLimaHomeConflict(t *testing.T) {
 	rawSamples := []string{
 		`Error: could not query Lima: agent-vm's Lima home C:\Users\alice\.claude-cage\state\lima is also your own Lima's home: set AGENT_VM_LIMA_HOME to a folder for agent-vm alone`,

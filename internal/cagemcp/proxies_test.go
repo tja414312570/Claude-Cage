@@ -39,6 +39,9 @@ func (f *fakeProxies) SetRoute(_ context.Context, sel string, hops []managedprox
 func (f *fakeProxies) SetNode(_ context.Context, sel, node string) (proxyhub.ProxyView, error) {
 	return proxyhub.ProxyView{ID: sel, Node: node}, nil
 }
+func (f *fakeProxies) Rename(sel, name string) (proxyhub.ProxyView, error) {
+	return proxyhub.ProxyView{ID: sel, Name: name}, nil
+}
 func (f *fakeProxies) SetExitPolicy(sel string, p exitpolicy.Policy) (proxyhub.ProxyView, error) {
 	f.policy = p
 	return proxyhub.ProxyView{ID: sel, ExitPolicy: p}, nil
@@ -112,7 +115,7 @@ func TestProxyToolsAreListedOnlyWithProxyManagement(t *testing.T) {
 		}
 		got[tool.Name] = true
 	}
-	for _, name := range []string{"proxy_status", "proxy_nodes", "proxy_create", "proxy_set_node", "proxy_set_route", "proxy_delete", "proxy_delay",
+	for _, name := range []string{"proxy_status", "proxy_nodes", "proxy_create", "proxy_set_node", "proxy_set_route", "proxy_rename", "proxy_delete", "proxy_delay",
 		"proxy_exit_policy", "proxy_verify", "proxy_connections", "proxy_diagnostics", "proxy_source_add", "proxy_source_refresh",
 		"proxy_source_edit", "proxy_source_remove", "proxy_node_edit", "proxy_local_configs", "proxy_import_local", "proxy_core", "instance_set_proxy"} {
 		if !got[name] {

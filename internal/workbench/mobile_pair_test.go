@@ -153,7 +153,7 @@ func TestDesktopPhonePairingLifecycle(t *testing.T) {
 	}
 	testSharedPhoneFavorites(t, ctx, s, client)
 	testPairedBrowser(t, ctx, s, client, networkGate)
-	read(client, 423)
+	read(client, 200)
 	client.Close()
 	s.phones.mu.Lock()
 	powerCtx, powerDone := s.phones.powerCtx, s.phones.powerDone
@@ -204,7 +204,7 @@ func TestDesktopPhonePairingLifecycle(t *testing.T) {
 		{"/api/settings", proof},
 		{"/api/mobile-pair", proof},
 	} {
-		if got := phoneRequestForTest(t, newHost, "GET", denied.path, "", denied.proof); got.Code != http.StatusLocked {
+		if got := phoneRequestForTest(t, newHost, "GET", denied.path, "", denied.proof); got.Code != http.StatusForbidden {
 			t.Fatalf("untrusted access to %s: HTTP %d", denied.path, got.Code)
 		}
 	}

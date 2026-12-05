@@ -1,7 +1,9 @@
-import React from "react";
-import { Plus, X } from "lucide-react";
+import React, { useState } from "react";
+import { Activity, Check, ChevronDown, LoaderCircle, Plus, Search, X } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
+import { localizeBackendMessage } from "../backend-message.mjs";
 import { RelayHopField } from "../relay-hop-field";
+import { hubApi } from "./api.mjs";
 import {
   RELAY_STRATEGY_FALLBACK,
   RELAY_STRATEGY_URL_TEST,
@@ -18,8 +20,13 @@ import "../proxy.css";
 
 // usableIDs are the nodes a chain may use: not blocked. A node that needs a
 // relay is usable after the first hop.
-export function usableNodeIDs(sources) {
-  return new Set(sources.flatMap(src => src.nodes.filter(n => !n.blocked_reason).map(n => n.id)));
+export function usableNodeIDs(sources, editingProxy = null) {
+  const own = editingProxy?.name || "";
+  return new Set(sources.flatMap(src => src.nodes.filter(n => {
+    if (n.blocked_reason) return false;
+    const users = n.used_by || [];
+    return users.length === 0 || (own && users.every(name => name === own));
+  }).map(n => n.id)));
 }
 
 export function routeIssue(tr, code, label) {
@@ -52,11 +59,108 @@ export function hopsFromProxy(p) {
   });
 }
 
+function nodeAddress(n) {
+  const host = typeof n?.server === "string" ? n.server : n?.server == null ? "" : String(n.server);
+  const port = n?.port == null ? "" : String(n.port);
+  return host && port ? `${host}:${port}` : host;
+}
+
+// FinalExitPicker is the final-exit chooser. A native select cannot show the
+// server address or a measured delay, so this list shows both and can
+// measure a node without leaving the form.
+function FinalExitPicker({ id, label, hop, sources, disabled, claimed, usableIDs, index, delays, onDelay, onChange }) {
+  const tr = useTranslation();
+  // A new exit opens straight into the node list so its names, addresses and
+  // measured delays are visible without another click.
+  const [open, setOpen] = useState(!hop.node_id);
+  const [filter, setFilter] = useState("");
+  const [measuring, setMeasuring] = useState("");
+  const nodes = sources.flatMap(src => src.nodes.map(n => ({ ...n, sourceName: src.name })));
+  const selected = nodes.find(n => n.id === hop.node_id);
+  const needle = filter.trim().toLowerCase();
+  const filtered = nodes.filter(n => !needle || `${n.name} ${n.sourceName} ${nodeAddress(n)}`.toLowerCase().includes(needle));
+  const ordered = [...filtered].sort((a, b) => {
+    const am = delays[a.id]?.ms, bm = delays[b.id]?.ms;
+    if (am != null && bm != null) return am - bm;
+    if (am != null) return -1;
+    if (bm != null) return 1;
+    return 0;
+  });
+  const measure = async n => {
+    if (measuring) return;
+    setMeasuring(n.id);
+    onDelay(n.id, { label: "…" });
+    try {
+      const reply = await hubApi("/proxies", { action: "delay", node: n.id });
+      onDelay(n.id, { label: `${reply.delay} ms`, ms: reply.delay });
+    } catch (e) {
+      onDelay(n.id, { label: tr("失败"), reason: e.message });
+    } finally {
+      setMeasuring("");
+    }
+  };
+  const unavailable = n => Boolean(n.blocked_reason || (index === 0 && n.relay_required) || claimed.has(n.id) || !usableIDs.has(n.id));
+  const reasonOf = n => n.blocked_reason
+    ? localizeBackendMessage(n.blocked_reason, tr)
+    : claimed.has(n.id) ? tr("已在代理链其他跳使用")
+      : !usableIDs.has(n.id) ? tr("代理 {0}", n.used_by?.join("、") || "")
+      : index === 0 && n.relay_required ? tr("需要先添加中转节点") : "";
+  const delayLabel = n => delays[n.id]?.label || tr("未测速");
+
+  return (
+    <div className="proxy-exit-picker">
+      <button type="button" id={id} className="proxy-exit-selected" disabled={disabled} aria-expanded={open} aria-haspopup="listbox" onClick={() => setOpen(v => !v)}>
+        <span className="proxy-exit-selected-text">
+          <strong>{selected ? selected.name : tr("选择最终出口节点")}</strong>
+          <small>{selected ? [nodeAddress(selected) || tr("地址未提供"), selected.sourceName].filter(Boolean).join(" · ") : tr("显示名称、服务器地址和已测延迟")}</small>
+        </span>
+        <span className={`hub-badge ${selected && delays[selected.id]?.ms ? "passed" : "unknown"}`}>{selected ? delayLabel(selected) : ""}</span>
+        <ChevronDown size={16} aria-hidden="true" />
+      </button>
+      {open && (
+        <div className="proxy-exit-menu" role="listbox" aria-label={label}>
+          <label className="proxy-exit-search">
+            <Search size={14} aria-hidden="true" />
+            <input autoFocus aria-label={tr("搜索节点或地址")} placeholder={tr("搜索节点、服务器或地址")} value={filter} onChange={e => setFilter(e.target.value)} />
+          </label>
+          {ordered.length === 0 ? <p className="field-help">{tr("没有匹配的节点。")}</p> : (
+            <ul className="proxy-exit-list">
+              {ordered.map(n => {
+                const blocked = unavailable(n);
+                const reason = reasonOf(n);
+                return (
+                  <li key={n.id} className={`proxy-exit-row${blocked ? " is-unavailable" : ""}`}>
+                    <button type="button" role="option" aria-selected={hop.node_id === n.id} className="proxy-exit-choice" disabled={blocked}
+                      onClick={() => { onChange(nodeHop(n.id)); setOpen(false); }}>
+                      <span className="proxy-exit-choice-text">
+                        <strong>{n.name}</strong>
+                        <small>{[nodeAddress(n) || tr("地址未提供"), n.sourceName].filter(Boolean).join(" · ")}</small>
+                        {reason && <span className="hub-warning">{reason}</span>}
+                      </span>
+                      {hop.node_id === n.id && <Check size={16} aria-hidden="true" />}
+                    </button>
+                    <button type="button" className="quiet-button proxy-exit-measure" disabled={disabled || Boolean(n.blocked_reason) || (index === 0 && n.relay_required) || measuring === n.id}
+                      title={delays[n.id]?.reason ? localizeBackendMessage(delays[n.id].reason, tr) : tr("测速这个节点")}
+                      onClick={() => measure(n)}>
+                      {measuring === n.id ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}
+                      {delayLabel(n)}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // RouteEditor edits an exit's chain, from entry to exit: a single node, or
 // relays (fixed or automatic groups) before a fixed final node.
-export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "route" }) {
+export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "route", delays = {}, onDelay = () => {}, editingProxy = null }) {
   const tr = useTranslation();
-  const usableIDs = usableNodeIDs(sources);
+  const usableIDs = usableNodeIDs(sources, editingProxy);
   const allNodes = sources.flatMap(src => src.nodes);
   const nameOf = id => allNodes.find(n => n.id === id)?.name || id;
   const sourceName = id => sources.find(src => src.id === id)?.name || id;
@@ -97,20 +201,9 @@ export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "rou
                 </div>
                 {final ? (
                   <>
-                    <select id={`${idPrefix}-hop-${index}`} aria-label={label(index)} value={hop.node_id} disabled={disabled}
-                      onChange={e => onChange(hops.map((h, i) => (i === index ? nodeHop(e.target.value) : h)))}>
-                      <option value="" disabled>{tr("选择最终出口节点")}</option>
-                      {hop.node_id && !allNodes.some(n => n.id === hop.node_id) && <option value={hop.node_id} disabled>{tr("节点已被移除，请重新选择")}</option>}
-                      {sources.map(src => (
-                        <optgroup key={src.id} label={src.name}>
-                          {src.nodes.map(n => (
-                            <option key={n.id} value={n.id} disabled={Boolean(n.blocked_reason || (index === 0 && n.relay_required)) || claimed.has(n.id)}>
-                              {n.blocked_reason ? tr("{0}（需迁移）", n.name) : n.name}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </select>
+                    <FinalExitPicker id={`${idPrefix}-hop-${index}`} label={label(index)} hop={hop} sources={sources}
+                      disabled={disabled} claimed={claimed} usableIDs={usableIDs} index={index} delays={delays} onDelay={onDelay}
+                      onChange={next => onChange(hops.map((h, i) => (i === index ? next : h)))} />
                     <small>{tr("目标网站和 Claude 看到此节点的出口 IP 与地区")}</small>
                   </>
                 ) : (
@@ -161,6 +254,6 @@ export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "rou
 }
 
 // routeValid reports whether a chain can be saved.
-export function routeValid(hops, sources) {
-  return validateRouteHops(hops, sources, usableNodeIDs(sources)).valid;
+export function routeValid(hops, sources, editingProxy = null) {
+  return validateRouteHops(hops, sources, usableNodeIDs(sources, editingProxy)).valid;
 }

@@ -75,6 +75,10 @@ func (s *Server) limaEnvironmentPrepared() bool {
 	if dir := s.instanceDir(); dir != "" && limaInstanceReady(dir) {
 		return true
 	}
+	// A managed instance copies its environment from the shared base.
+	if base, shared, err := cage.SharedBase(s.profile); err == nil && shared {
+		return cage.SharedBaseReady(base)
+	}
 	if _, err := os.Stat(filepath.Join(s.profile, "state", ".agent-vm-base-version")); err != nil {
 		return false
 	}
@@ -335,6 +339,11 @@ func (s *Server) runCage(args ...string) error {
 		}
 	}
 	cmd.Env = append(vm.ChildEnv(), cage.ConfigEnv+"="+s.configPath)
+	if base, shared, err := cage.SharedBase(s.profile); err != nil {
+		return err
+	} else if shared {
+		cmd.Env = append(cmd.Env, cage.SharedBaseEnv+"="+base)
+	}
 	execution := s.jobs.execution()
 	if len(args) == 1 && args[0] == "setup" {
 		cmd.Env = append(cmd.Env, "CAGE_SETUP_PROGRESS=1")
@@ -575,6 +584,12 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 		}
 	} else if probeErr != nil {
 		s.setMessage("代理出口无法通过检查，正在启动离线环境…")
+	}
+	if base, shared, err := cage.SharedBase(s.profile); err != nil {
+		return err
+	} else if shared && !containerenv.Configured(s.profile) && !s.limaEnvironmentPrepared() {
+		// The instance never builds a base of its own.
+		return fmt.Errorf("全局基础环境尚未准备好（%s），请先在全局管理中完成初始化", filepath.Base(base))
 	}
 	if !containerenv.Configured(s.profile) && !s.limaEnvironmentPrepared() {
 		s.setMessage("首次准备 Linux 环境与开发工具，可能需要数分钟…")

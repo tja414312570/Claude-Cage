@@ -15,6 +15,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/mobilelink"
 )
 
 // settledTempDir is t.TempDir for directories that fixture processes or server
@@ -90,6 +91,22 @@ func request(s *Server, method, path, origin, body string, auth bool) *httptest.
 	r.Header.Set("Content-Type", "application/json")
 	if auth {
 		r.AddCookie(&http.Cookie{Name: s.cookieName(), Value: s.session})
+	}
+	if auth && strings.HasPrefix(path, "/api/mobile/") {
+		s.phones.mu.Lock()
+		if len(s.phones.slots) == 0 {
+			s.phones.slots = []*phoneSlot{{
+				record:  phoneRecord{ID: "test-phone", Lookup: "test-lookup"},
+				roomCtx: context.Background(),
+			}}
+		}
+		proof := s.phones.slots[0].roomProof
+		if proof == "" {
+			proof = randomToken()
+			s.phones.slots[0].roomProof = proof
+		}
+		s.phones.mu.Unlock()
+		r.Header.Set(mobilelink.PhoneRoomHeader, proof)
 	}
 	w := httptest.NewRecorder()
 	s.handler().ServeHTTP(w, r)

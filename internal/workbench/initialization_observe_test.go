@@ -179,7 +179,7 @@ func TestInitializationIgnoresUnrelatedJobsAndReadyEnvironments(t *testing.T) {
 	}
 }
 
-func TestInitializationBeginObservationKeepsAccountGate(t *testing.T) {
+func TestInitializationBeginObservationWorksWithoutAccount(t *testing.T) {
 	s := testServer(t)
 	account, err := loadLocalAccount(s.profile)
 	if err != nil {
@@ -188,7 +188,7 @@ func TestInitializationBeginObservationKeepsAccountGate(t *testing.T) {
 	s.account = account
 	t.Cleanup(account.lock)
 	runAgentJob(t, s, "start")
-	if w := initializationAs(s, jobInitiatorSetup, "begin"); w.Code != http.StatusLocked {
+	if w := initializationAs(s, jobInitiatorSetup, "begin"); w.Code != http.StatusOK {
 		t.Fatalf("begin without an account: %d %s", w.Code, w.Body.String())
 	}
 }

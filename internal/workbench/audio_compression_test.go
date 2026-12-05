@@ -347,7 +347,7 @@ func TestAudioCompressionRejectsMalformedClientFrames(t *testing.T) {
 	}
 }
 
-func TestAudioCompressionPreservesAccountBoundary(t *testing.T) {
+func TestAudioCompressionPreservesSessionBoundary(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		auth   bool
@@ -355,7 +355,7 @@ func TestAudioCompressionPreservesAccountBoundary(t *testing.T) {
 		status int
 	}{
 		{"no session", false, false, http.StatusUnauthorized},
-		{"locked account", true, true, http.StatusLocked},
+		{"authenticated without guest", true, true, http.StatusConflict},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := testServer(t)

@@ -30,18 +30,11 @@ cage --version
 
 npm 安装终端入口。单独输入 `cage` 可查看帮助。运行 `cage version` 时，入口会查找本机已安装的 Cage。已有兼容版本便直接使用原来的安装和账号；新电脑会下载同版本的官方安装包并校验，Linux 按系统提示授权 APT 安装。macOS 上已有的旧版若提示先在工作台升级，请完成升级后重试。首次下载需要联网。`cage update --check` 只检查版本，尚未安装原生程序时也不会触发安装。之后可用 `cage update` 升级本机应用。进入项目文件夹后运行 `cage claude` 使用默认账号，或用 `cage sarah` 只为这次调用选择名为 `sarah` 的账号。若旧预览版不支持按名选择，请按终端提示升级工作台。Linux 上若需保留系统已有的同名 `cage` 命令，可把 npm 包安装到独立前缀，运行该前缀下的 `bin/claude-cage`。[终端使用示例](workbench.md#在本机终端使用-claude-code)
 
-<figure class="guide-shot">
-  <a href="../../www/public/docs/screenshots/account-setup.jpg" target="_blank" rel="noopener" aria-label="查看原图：首次创建 Cage 账户"><img src="../../www/public/docs/screenshots/account-setup.jpg" alt="首次创建 Cage 账户" width="2560" height="1764" loading="lazy" decoding="async" /></a>
-  <figcaption>首次创建 Cage 账户。截图版本：0.1.6-alpha-preview（开发构建） · macOS 原生应用 · 2026-11-07。<a href="../../www/public/docs/screenshots/account-setup.jpg" target="_blank" rel="noopener">查看原图（2560 × 1764） ↗</a></figcaption>
-</figure>
+## 本机访问
 
-## 创建 Cage 账户
+Cage 本机版不需要创建账户或输入账户密码。首次打开直接进入存储与代理设置；工作台仍会校验本机会话、页面来源、启动令牌和已配对手机通道。Claude 订阅需要另外在环境里登录。
 
-首次使用需要先创建用户名和密码，密码至少 8 个字符。这个账户用于解锁当前 Cage，Claude 订阅需要另外在环境里登录。注册后请保存恢复密钥，忘记密码时可在登录页使用它重置；保存与补设步骤见[账户恢复](settings.md#保存恢复密钥)。
-
-完整桌面版在创建账户时默认勾选“记住我”，可以取消；勾选后同一系统用户以后打开 Cage 可自动进入。新安装没有跳过注册的入口；以前创建的免账号工作区仍可继续使用，适用范围见[受信任的本机登录](https://github.com/Lee-xeo/Claude-Cage/blob/main/docs/getting-started.md#受信任的本机登录)。已有账户可在登录页或“设置 → 账户”调整“记住我”。在支持 Touch ID 的 macOS 安装包中，还可以开启指纹解锁。手动锁定后仍需验证，退出账户会撤销快捷登录授权。账户密码不会加密整个项目目录或虚拟磁盘。
-
-若以前已有账户，现在再次出现创建页面，先停止操作并查[数据目录问题](troubleshooting.md#原账户与数据看不见了)。
+旧版的 `account.json` 会留在配置目录，但不再用于锁定工作台、复制到新实例或阻止基础环境构建。
 
 ## 初始化系统与存储
 

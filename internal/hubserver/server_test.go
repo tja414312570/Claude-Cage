@@ -9,12 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
-	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
 type fakeController struct{ running map[string]bool }
@@ -92,8 +93,14 @@ func TestAccessChecks(t *testing.T) {
 	if w := do(s, "GET", "/api/instances", "", true); w.Code != 200 {
 		t.Errorf("with session: %d %s", w.Code, w.Body.String())
 	}
-	if w := do(s, "GET", "/", "", false); w.Code != 200 || !strings.Contains(w.Body.String(), "hub") || w.Header().Get("Content-Security-Policy") == "" {
-		t.Errorf("page: %d %q", w.Code, w.Body.String())
+	page := do(s, "GET", "/", "", false)
+	cookies := page.Result().Cookies()
+	if page.Code != 200 || !strings.Contains(page.Body.String(), "hub") || page.Header().Get("Content-Security-Policy") == "" ||
+		len(cookies) != 1 || cookies[0].Name != cookieName || cookies[0].Value != strings.Repeat("s", 64) {
+		t.Errorf("page: %d %q %+v", page.Code, page.Body.String(), cookies)
+	}
+	if w := do(s, "GET", "/api/instances", "", true); w.Code != 200 {
+		t.Errorf("direct local page did not establish its session: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -153,29 +160,41 @@ func TestInstanceCreateNeedsAProxyAndShowsIt(t *testing.T) {
 	}
 }
 
-func TestInstanceDeleteNeedsTheExactName(t *testing.T) {
+func waitInstanceGone(t *testing.T, s *Server) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := s.Instances.Resolve("work"); err != nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("instance work still exists")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestInstanceDeleteNeedsOnlyConfirmation(t *testing.T) {
 	s, _ := testServer(t)
 	do(s, "POST", "/api/instances", `{"action":"create","name":"work","proxy":"Tokyo"}`, true)
-	if w := do(s, "POST", "/api/instances", `{"action":"delete","instance":"work","confirm_name":"Work"}`, true); w.Code != 400 {
-		t.Errorf("wrong confirmation: %d", w.Code)
-	}
 	if w := do(s, "POST", "/api/instances", `{"action":"clone","instance":"work","name":"copy"}`, true); w.Code != 400 {
 		t.Errorf("a clone without a proxy: %d", w.Code)
 	}
 	if w := do(s, "POST", "/api/instances", `{"action":"explode","instance":"work"}`, true); w.Code != 400 {
 		t.Errorf("unknown action: %d", w.Code)
 	}
+	if w := do(s, "POST", "/api/instances", `{"action":"delete","instance":"work"}`, true); w.Code != 200 {
+		t.Fatalf("delete without typed name: %d %s", w.Code, w.Body.String())
+	}
+	waitInstanceGone(t, s)
 }
 
 func TestProxyInUseCannotBeDeleted(t *testing.T) {
 	s, _ := testServer(t)
 	do(s, "POST", "/api/instances", `{"action":"create","name":"work","proxy":"Tokyo"}`, true)
-	w := do(s, "POST", "/api/proxies", `{"action":"delete","proxy":"Tokyo","confirm_name":"Tokyo"}`, true)
+	w := do(s, "POST", "/api/proxies", `{"action":"delete","proxy":"Tokyo"}`, true)
 	if w.Code != 400 || !strings.Contains(w.Body.String(), "work") {
 		t.Errorf("deleted a proxy in use: %d %s", w.Code, w.Body.String())
-	}
-	if w := do(s, "POST", "/api/proxies", `{"action":"delete","proxy":"Tokyo","confirm_name":"tokyo"}`, true); w.Code != 400 {
-		t.Errorf("wrong confirmation: %d", w.Code)
 	}
 	st := do(s, "GET", "/api/proxies", "", true)
 	if !strings.Contains(st.Body.String(), `"used_by":["work"]`) || strings.Contains(st.Body.String(), strings.Repeat("ab", 24)) {
@@ -183,6 +202,15 @@ func TestProxyInUseCannotBeDeleted(t *testing.T) {
 	}
 	if nodes := do(s, "GET", "/api/proxies/nodes", "", true); nodes.Code != 200 || !strings.Contains(nodes.Body.String(), `"used_by":["Tokyo"]`) {
 		t.Errorf("nodes: %s", nodes.Body.String())
+	}
+	// Once the instance is gone, the same single-confirmation request deletes
+	// the proxy without asking the user to type its name.
+	if w := do(s, "POST", "/api/instances", `{"action":"delete","instance":"work"}`, true); w.Code != 200 {
+		t.Fatalf("delete instance: %d %s", w.Code, w.Body.String())
+	}
+	waitInstanceGone(t, s)
+	if w := do(s, "POST", "/api/proxies", `{"action":"delete","proxy":"Tokyo"}`, true); w.Code != 200 {
+		t.Fatalf("delete unused proxy without typed name: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -200,7 +228,7 @@ func TestPreviewOnlyOfARunningInstance(t *testing.T) {
 	}
 	controller.running[s.Instances.Profile(inst)] = true
 	w := do(s, "GET", "/api/instances/"+inst.ID+"/preview", "", true)
-	if w.Code != 200 || w.Header().Get("Content-Type") != "image/jpeg" || w.Body.Len() != 3 {
+	if w.Code != 200 || w.Header().Get("Content-Type") != "image/jpeg" || w.Header().Get("Cache-Control") != "no-store" || w.Body.Len() != 3 {
 		t.Errorf("preview: %d %q", w.Code, w.Header().Get("Content-Type"))
 	}
 	if len(asked) != 1 || asked[0] != s.Instances.ConfigPath(inst) {
@@ -213,6 +241,68 @@ func TestPreviewOnlyOfARunningInstance(t *testing.T) {
 	}
 	if w := do(s, "GET", "/api/instances/work/preview", "", true); w.Code != 404 {
 		t.Errorf("a preview by name: %d", w.Code)
+	}
+}
+
+func TestPreviewKeepsTheLastFrameWhileRefreshing(t *testing.T) {
+	s, controller := testServer(t)
+	do(s, "POST", "/api/instances", `{"action":"create","name":"work","proxy":"Tokyo"}`, true)
+	inst, _ := s.Instances.Resolve("work")
+	controller.running[s.Instances.Profile(inst)] = true
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	s.Preview = func(ctx context.Context, _ string) ([]byte, string, error) {
+		call := calls.Add(1)
+		if call == 1 {
+			return []byte("first"), "image/jpeg", nil
+		}
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		select {
+		case <-release:
+			return []byte("second"), "image/jpeg", nil
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
+	}
+	defer func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	}()
+
+	if w := do(s, "GET", "/api/instances/"+inst.ID+"/preview", "", true); w.Code != 200 || w.Body.String() != "first" {
+		t.Fatalf("first preview: %d %q", w.Code, w.Body.String())
+	}
+	previewCache.Lock()
+	previewCache.at[inst.ID] = time.Now().Add(-time.Minute)
+	previewCache.Unlock()
+	if w := do(s, "GET", "/api/instances/"+inst.ID+"/preview", "", true); w.Code != 200 || w.Body.String() != "first" || w.Header().Get("X-Cage-Preview-Stale") != "1" {
+		t.Fatalf("stale preview: %d %q %q", w.Code, w.Body.String(), w.Header().Get("X-Cage-Preview-Stale"))
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("background capture did not start")
+	}
+	if w := do(s, "GET", "/api/instances/"+inst.ID+"/preview", "", true); w.Code != 200 || w.Body.String() != "first" || calls.Load() != 2 {
+		t.Fatalf("concurrent stale preview: %d %q calls=%d", w.Code, w.Body.String(), calls.Load())
+	}
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if data, _, at, ok := readPreview(inst.ID); ok && string(data) == "second" && time.Since(at) < time.Second {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("refreshed frame was not stored")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -249,36 +339,23 @@ func TestProxyActionsRejectBadInput(t *testing.T) {
 	}
 }
 
-func TestHubRegistersTheSharedAccountOnce(t *testing.T) {
+func TestHubUsesNoAccountAndSharesThePlaintextVault(t *testing.T) {
 	s, _ := testServer(t)
 	do(s, "POST", "/api/instances", `{"action":"create","name":"before","proxy":"Tokyo"}`, true)
-	if w := do(s, "GET", "/api/hub", "", true); !strings.Contains(w.Body.String(), `"account":{"exists":false}`) {
-		t.Fatalf("hub before registration: %s", w.Body.String())
+	if w := do(s, "GET", "/api/hub", "", true); !strings.Contains(w.Body.String(), `"account":{"disabled":true,"exists":false,"required":false}`) {
+		t.Fatalf("hub still requires an account: %s", w.Body.String())
 	}
-	if w := do(s, "POST", "/api/hub/account", `{"username":"me","password":"long-password-1","confirm_password":"other-password"}`, true); w.Code != 400 {
-		t.Errorf("mismatched confirmation: %d", w.Code)
-	}
-	w := do(s, "POST", "/api/hub/account", `{"username":"me","password":"long-password-1","confirm_password":"long-password-1"}`, true)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"recovery_key":"`) || !strings.Contains(w.Body.String(), `"shared":1`) {
-		t.Fatalf("register: %d %s", w.Code, w.Body.String())
-	}
-	if w := do(s, "GET", "/api/hub", "", true); !strings.Contains(w.Body.String(), `"exists":true,"username":"me"`) {
-		t.Errorf("hub after registration: %s", w.Body.String())
-	}
-	if w := do(s, "POST", "/api/hub/account", `{"username":"x","password":"long-password-2","confirm_password":"long-password-2"}`, true); w.Code != 409 {
-		t.Errorf("registered twice: %d", w.Code)
-	}
-	// The instance made before, and one made after, open with the password.
-	do(s, "POST", "/api/instances", `{"action":"create","name":"after","proxy":"Tokyo"}`, true)
 	all, _ := s.Instances.Registered()
 	for _, inst := range all {
-		key, err := workbench.OpenVaultKey(s.Instances.Profile(inst), "long-password-1")
-		if err != nil {
-			t.Errorf("%s: %v", inst.Name, err)
+		profile := s.Instances.Profile(inst)
+		if _, err := os.Stat(filepath.Join(profile, instances.VaultPointerFile)); err != nil {
+			t.Errorf("%s does not use the shared plaintext vault: %v", inst.Name, err)
 		}
-		clear(key)
 	}
 	if list := do(s, "GET", "/api/instances", "", true).Body.String(); strings.Contains(list, `"needs_setup":true`) {
 		t.Errorf("an instance still needs its own setup: %s", list)
+	}
+	if w := do(s, "GET", "/api/vault", "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"plaintext":true`) {
+		t.Errorf("vault does not open without an account: %d %s", w.Code, w.Body.String())
 	}
 }

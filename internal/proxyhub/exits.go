@@ -131,7 +131,12 @@ func (h *Hub) Find(selector string) (managedproxy.Listener, error) {
 	if err != nil {
 		return managedproxy.Listener{}, err
 	}
-	return findProxy(s, selector)
+	l, err := findProxy(s, selector)
+	if err != nil {
+		return managedproxy.Listener{}, err
+	}
+	l.Digest = s.NodeDigest(l)
+	return l, nil
 }
 
 // route turns the hops a user gave, entry to exit, into an exit's node and
@@ -204,6 +209,9 @@ func (h *Hub) CreateRoute(ctx context.Context, name string, hops []managedproxy.
 		if err != nil {
 			return err
 		}
+		if err := nodeClaimConflict(*s, managedproxy.Listener{Node: node, RouteHops: chain}, ""); err != nil {
+			return err
+		}
 		id, err := newListenerID(*s)
 		if err != nil {
 			return err
@@ -218,10 +226,7 @@ func (h *Hub) CreateRoute(ctx context.Context, name string, hops []managedproxy.
 		}
 		next := *s
 		next.Listeners = append(append([]managedproxy.Listener(nil), s.Listeners...), l)
-		if err := h.apply(ctx, *s, next); err != nil {
-			return err
-		}
-		if err := h.save(next); err != nil {
+		if err := h.commit(ctx, *s, next); err != nil {
 			return err
 		}
 		created = proxyView(next, l)
@@ -248,12 +253,13 @@ func (h *Hub) edit(ctx context.Context, selector string, reload bool, change fun
 				return err
 			}
 			if reload {
-				if err := h.apply(ctx, *s, next); err != nil {
+				if err := h.commit(ctx, *s, next); err != nil {
 					return err
 				}
-			}
-			if err := h.save(next); err != nil {
-				return err
+			} else {
+				if err := h.save(next); err != nil {
+					return err
+				}
 			}
 			edited = proxyView(next, next.Listeners[i])
 		}
@@ -276,12 +282,36 @@ func (h *Hub) SetRoute(ctx context.Context, selector string, hops []managedproxy
 		if err != nil {
 			return err
 		}
+		candidate := *l
+		candidate.Node, candidate.RouteHops = node, chain
+		if err := nodeClaimConflict(s, candidate, l.ID); err != nil {
+			return err
+		}
 		l.Node, l.RouteHops = node, chain
 		if err := s.CheckListener(*l); err != nil {
 			return fmt.Errorf("这个出口不能使用：%w", err)
 		}
 		return nil
 	})
+}
+
+// nodeClaimConflict keeps every library node bound to at most one exit. A
+// chain may reuse none of another exit's nodes, including its relay nodes.
+// Editing an exit ignores that exit itself, so its current chain stays valid.
+func nodeClaimConflict(s managedproxy.Store, candidate managedproxy.Listener, except string) error {
+	for _, source := range s.Sources {
+		for _, node := range source.Nodes {
+			if !usesNode(s, candidate, node.ID) {
+				continue
+			}
+			for _, listener := range s.Listeners {
+				if listener.ID != except && usesNode(s, listener, node.ID) {
+					return fmt.Errorf("节点“%s”已被代理“%s”使用，不能重复使用", node.Name, listener.Name)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // SetExitPolicy saves the IP rule of an exit for its current final node.
@@ -352,10 +382,7 @@ func (h *Hub) Delete(ctx context.Context, selector string) error {
 				next.Listeners = append(next.Listeners, other)
 			}
 		}
-		if err := h.apply(ctx, *s, next); err != nil {
-			return err
-		}
-		return h.save(next)
+		return h.commit(ctx, *s, next)
 	})
 }
 
@@ -369,13 +396,17 @@ const (
 // delayOf times one core proxy, retrying once on a second target when the
 // first times out.
 func (h *Hub) delayOf(ctx context.Context, name string) (int, error) {
+	return h.delayOn(ctx, h.Profile(), name)
+}
+
+func (h *Hub) delayOn(ctx context.Context, profile, name string) (int, error) {
 	var lastErr error
 	for _, target := range []string{delayPrimary, delayFallback} {
 		var v struct {
 			Delay int `json:"delay"`
 		}
 		path := "/proxies/" + url.PathEscape(name) + "/delay?timeout=5000&url=" + url.QueryEscape(target)
-		lastErr = managedproxy.API(ctx, h.Profile(), "GET", path, nil, &v)
+		lastErr = managedproxy.API(ctx, profile, "GET", path, nil, &v)
 		if lastErr == nil {
 			return v.Delay, nil
 		}
@@ -400,9 +431,13 @@ func (h *Hub) Delay(ctx context.Context, node string) (int, error) {
 		return 0, err
 	}
 	if !h.running(ctx, s) {
-		return 0, errors.New("代理核心没有运行，请先新建代理或启动核心")
+		return h.probeDelay(ctx, s, probeNodeListener(s, nodeID), nodeID)
 	}
-	return h.delayOf(ctx, nodeID)
+	delay, err := h.delayOf(ctx, nodeID)
+	if err != nil && managedproxy.DelayUnavailable(err) {
+		return h.probeDelay(ctx, s, probeNodeListener(s, nodeID), nodeID)
+	}
+	return delay, err
 }
 
 // DelayProxy times an exit's whole chain through the running core.
@@ -423,7 +458,11 @@ func (h *Hub) DelayProxy(ctx context.Context, selector string) (int, error) {
 		return 0, err
 	}
 	if !h.running(ctx, s) {
-		return 0, errors.New("代理核心没有运行，请先启动核心")
+		return h.probeDelay(ctx, s, l, target)
 	}
-	return h.delayOf(ctx, target)
+	delay, err := h.delayOf(ctx, target)
+	if err != nil && managedproxy.DelayUnavailable(err) {
+		return h.probeDelay(ctx, s, l, target)
+	}
+	return delay, err
 }

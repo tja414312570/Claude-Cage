@@ -77,7 +77,7 @@ func TestGuestClientShareRequiresWorkbenchSessionOriginAndUnlock(t *testing.T) {
 		t.Fatalf("foreign origin: HTTP %d", got.Code)
 	}
 	s.account.lock()
-	if got := request(s, "POST", url, s.origin, "", true); got.Code != http.StatusLocked {
-		t.Fatalf("locked account: HTTP %d", got.Code)
+	if got := request(s, "POST", url, s.origin, "", true); got.Code == http.StatusLocked {
+		t.Fatalf("legacy account lock blocked client share: HTTP %d", got.Code)
 	}
 }

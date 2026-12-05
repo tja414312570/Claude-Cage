@@ -34,6 +34,9 @@ func executionFailure(action string, err error, output string) error {
 	if strings.Contains(output, vm.DirectoryProbeFailure) {
 		return usererror.New(action, "多次检查后仍无法确认环境内的目录访问状态", "请稍后重试。若仍失败，请打开操作详情查看连接错误。", err)
 	}
+	if strings.Contains(output, "status=217/USER") || strings.Contains(output, "Failed to determine user credentials") {
+		return usererror.New(action, "环境维护服务找不到当前客机账户", "基础环境与实例的客机账户配置不一致。请重新创建该实例；若使用旧实例，请保留数据并导出诊断包。", err)
+	}
 	if strings.Contains(output, vm.ErrStartPending.Error()) {
 		return usererror.New(action, "虚拟机管理进程尚未就绪，启动状态待确认", "请稍候，再次启动时 Cage 会检查已有进程。若持续无响应，请查看操作详情。", err)
 	}

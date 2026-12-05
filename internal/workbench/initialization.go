@@ -26,7 +26,7 @@ func (s *Server) writeInitialization(r *http.Request, record initializationRecor
 		return errors.New("账户状态正在更新，请稍后重新进入工作台")
 	}
 	defer s.account.mu.Unlock()
-	if epoch == nil || epoch != s.account.epoch || epoch.Err() != nil || len(s.account.key) != 32 {
+	if epoch == nil || epoch != s.account.epoch || epoch.Err() != nil {
 		return errors.New("Cage 登录状态已变化，请重新进入工作台")
 	}
 	if err := r.Context().Err(); err != nil {
@@ -100,6 +100,9 @@ type initializationRecord struct {
 }
 
 type initializationView struct {
+	// Managed: global management prepares this instance's environment from
+	// the shared base; it has no first-run setup of its own.
+	Managed       bool `json:"managed,omitempty"`
 	Required      bool `json:"required"`
 	Started       bool `json:"started"`
 	Tracked       bool `json:"tracked"`
@@ -110,6 +113,13 @@ type initializationView struct {
 func (s *Server) initializationState() (initializationView, error) {
 	if !s.localVMStorage() || s.storageRecoveryStatus().Required {
 		return initializationView{}, nil
+	}
+	if _, shared, err := cage.SharedBase(s.profile); err != nil {
+		return initializationView{}, err
+	} else if shared {
+		// Required only while the shared base is missing; the window then
+		// points to global management instead of a setup of its own.
+		return initializationView{Managed: true, Required: !s.environmentPrepared(), Prepared: s.environmentPrepared()}, nil
 	}
 	data, err := os.ReadFile(filepath.Join(s.profile, "initialization.json"))
 	if err == nil {

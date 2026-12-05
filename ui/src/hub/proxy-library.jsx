@@ -11,35 +11,78 @@ const intervals = [[0, "仅手动更新"], [1, "每小时"], [6, "每 6 小时"]
 
 // ---- nodes ----
 
-export function NodesTab({ status, send, busy, setError }) {
+export function NodesTab({ status, send, busy, setError, delays = {}, onDelay = () => {} }) {
   const tr = useTranslation();
-  const [delays, setDelays] = useState({}), [testing, setTesting] = useState(false);
+  const [summary, setSummary] = useState(""), [testing, setTesting] = useState(false);
+  const [progress, setProgress] = useState(null);
   const [edit, setEdit] = useState(null); // { source, node, server, port }
   const [filter, setFilter] = useState("");
+  const [selectedNodes, setSelectedNodes] = useState(new Set());
+  const [batchResult, setBatchResult] = useState(null);
   const sources = status.sources || [];
   const nodes = sources.flatMap(src => src.nodes.map(n => ({ ...n, remote: src.remote })));
   const shown = filter ? nodes.filter(n => n.name.toLowerCase().includes(filter.toLowerCase()) || n.source.toLowerCase().includes(filter.toLowerCase())) : nodes;
   const groups = groupNodesByRegion(shown, activeInterfaceLanguage());
+  const canTest = Boolean(status.core_available);
+  const selectable = list => list.filter(n => !n.problem && !n.blocked_reason && !n.relay_required && !n.used_by?.length).map(n => n.id);
 
-  const measure = async id => {
-    setDelays(d => ({ ...d, [id]: "…" }));
+  const measure = async (id, quiet = false) => {
+    onDelay(id, { label: "…" });
     try {
       const reply = await hubApi("/proxies", { action: "delay", node: id });
-      setDelays(d => ({ ...d, [id]: `${reply.delay} ms` }));
-    } catch {
-      setDelays(d => ({ ...d, [id]: tr("超时") }));
+      onDelay(id, { label: `${reply.delay} ms`, ms: reply.delay });
+      return true;
+    } catch (e) {
+      onDelay(id, { label: tr("失败"), reason: e.message });
+      if (!quiet) setError(e.message);
+      return false;
     }
   };
   const measureAll = async () => {
     setTesting(true);
-    const queue = shown.filter(n => !n.problem).map(n => n.id);
-    const worker = async () => { while (queue.length) await measure(queue.shift()); };
+    setError("");
+    setSummary("");
+    setProgress(null);
+    const queue = shown.filter(n => !n.problem && !n.blocked_reason).map(n => n.id);
+    const total = queue.length;
+    let ok = 0, failed = 0, completed = 0;
+    if (!total) {
+      setTesting(false);
+      setSummary(tr("当前筛选没有可测速的节点。"));
+      return;
+    }
+    const worker = async () => {
+      while (queue.length) {
+        if (await measure(queue.shift(), true)) ok++;
+        else failed++;
+        completed++;
+        setProgress({ completed, total });
+      }
+    };
     await Promise.all(Array.from({ length: 6 }, worker));
+    setSummary(failed
+      ? tr("测速完成：{0} 个可用，{1} 个失败。", ok, failed)
+      : tr("测速完成：全部 {0} 个节点可用。", ok));
     setTesting(false);
   };
   const saveNode = event => {
     event.preventDefault();
     send(edit.node, { action: "node-edit", source: edit.source, node: edit.node, server: edit.server.trim(), server_port: Number(edit.port) }, () => { setEdit(null); });
+  };
+  const toggleNode = id => setSelectedNodes(current => {
+    const next = new Set(current);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+  const createSelected = async () => {
+    if (!selectedNodes.size) return;
+    setBatchResult(null);
+    const reply = await send("batch-create", { action: "batch-create", nodes: [...selectedNodes] });
+    if (reply) {
+      setBatchResult(reply);
+      setSelectedNodes(new Set());
+    }
   };
 
   if (nodes.length === 0) return <p className="hub-callout">{tr("还没有节点。请在「订阅」中导入订阅、配置或已有代理软件的节点。")}</p>;
@@ -47,11 +90,44 @@ export function NodesTab({ status, send, busy, setError }) {
     <section className="hub-section">
       <div className="hub-row-form">
         <input aria-label={tr("搜索节点")} placeholder={tr("搜索节点或来源")} value={filter} onChange={e => setFilter(e.target.value)} />
-        <button className="quiet-button" disabled={!status.running || testing} title={status.running ? undefined : tr("代理核心运行后可测速")} onClick={measureAll}>
+        <button className="quiet-button" disabled={!canTest || testing} title={canTest ? (status.running ? undefined : tr("测速时会临时启动独立核心")) : tr("代理核心不可用")} onClick={measureAll}>
           {testing ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{tr("全部测速")}
         </button>
       </div>
-      {!status.running && <p className="field-help">{tr("代理核心运行后可测速")}</p>}
+      {!status.running && canTest && <p className="field-help">{tr("测速时会临时启动独立核心，不接收实例流量，也不会改变已保存的代理。")}</p>}
+      {!canTest && <p className="hub-warning">{tr("代理核心不可用，无法测速；请检查随附的 mihomo 是否安装完整。")}</p>}
+      {testing && progress && <p className="hub-notice" role="status">{tr("正在测速：{0}/{1}", progress.completed, progress.total)}</p>}
+      {summary && <p className="hub-notice" role="status">{summary}</p>}
+      <div className="hub-batch-bar">
+        <div>
+          <strong>批量创建代理</strong>
+          <p className="field-help">勾选节点后一次创建多个单节点代理；全选可覆盖所有订阅来源。</p>
+          {selectable(nodes).length === 0 && <p className="hub-warning">所有节点都已被代理使用；删除代理后才能再次选择。</p>}
+        </div>
+        <div className="hub-row-form hub-select-actions">
+        <button className="quiet-button" type="button" disabled={!selectable(shown).length} onClick={() => setSelectedNodes(new Set(selectable(shown)))}>{tr("全选当前筛选结果")} ({selectable(shown).length})</button>
+        <button className="quiet-button" type="button" disabled={!selectable(nodes).length} onClick={() => setSelectedNodes(new Set(selectable(nodes)))}>{tr("全选")} ALL</button>
+        <button className="quiet-button" type="button" disabled={!selectedNodes.size} onClick={() => setSelectedNodes(new Set())}>{tr("清空选择")}</button>
+        <button className="primary" type="button" disabled={!selectedNodes.size || !!busy} onClick={createSelected}>
+          {busy === "batch-create" ? <LoaderCircle size={14} className="spin" /> : <Plus size={14} />}批量创建代理 ({selectedNodes.size})
+        </button>
+        </div>
+      </div>
+      {batchResult && (
+        <p className="hub-notice" role="status">
+          <Check size={14} aria-hidden="true" /> {batchResult.created?.length || 0}
+          {batchResult.failed?.length ? ` / ${batchResult.failed.length}` : ""}
+        </p>
+      )}
+      {batchResult?.failed?.length > 0 && (
+        <div className="hub-callout">
+          <strong>{tr("操作失败：{0}", "")}</strong>
+          <ul>
+            {batchResult.failed.map(item => <li key={item.node_id}>{item.node_name || item.node_id}：{localizeBackendMessage(item.error, tr)}</li>)}
+          </ul>
+        </div>
+      )}
+      {shown.length === 0 && <p className="field-help">{tr("没有匹配的节点。")}</p>}
       {groups.map(group => (
         <div key={group.code} className="hub-node-group">
           <h3>{group.flag} {group.label} <span className="hub-meta-inline">{group.nodes.length}</span></h3>
@@ -59,14 +135,18 @@ export function NodesTab({ status, send, busy, setError }) {
             {group.nodes.map(n => (
               <li className="hub-item" key={n.id}>
                 <div className="hub-item-main">
+                  <input className="hub-node-check" type="checkbox" aria-label={`Select ${n.name}`}
+                    checked={selectedNodes.has(n.id)} disabled={Boolean(n.problem || n.blocked_reason || n.relay_required || n.used_by?.length)}
+                    onChange={() => toggleNode(n.id)} />
                   <div className="hub-item-info">
                     <strong>{n.name}</strong>
                     <span className="hub-meta">{`${n.type} · ${n.source}`}{n.server ? ` · ${n.server}:${n.port}` : ""}{n.used_by?.length ? ` · ${tr("代理 {0}", n.used_by.join("、"))}` : ""}</span>
                     {n.blocked_reason ? <span className="hub-warning">{localizeBackendMessage(n.blocked_reason, tr)}</span>
                       : n.relay_required ? <span className="hub-meta">{tr("需要中转：只能用作代理链中中转之后的一跳")}</span> : null}
+                    {delays[n.id]?.reason && <span className="hub-warning">{localizeBackendMessage(delays[n.id].reason, tr)}</span>}
                   </div>
                   <div className="hub-actions">
-                    {!n.problem && <button className="quiet-button" disabled={!status.running} onClick={() => measure(n.id)}><Activity size={14} />{delays[n.id] || tr("测速")}</button>}
+                    {!n.problem && !n.blocked_reason && <button className="quiet-button" disabled={!canTest || testing} title={delays[n.id]?.reason ? localizeBackendMessage(delays[n.id].reason, tr) : undefined} onClick={() => measure(n.id)}><Activity size={14} />{delays[n.id]?.label || tr("测速")}</button>}
                     {!n.remote && <button className="icon-button" aria-label={tr("编辑节点地址")} title={tr("编辑节点地址")} disabled={!!busy}
                       onClick={() => setEdit({ source: n.source_id, node: n.id, server: String(n.server || ""), port: String(n.port || "") })}><Pencil size={15} /></button>}
                   </div>
@@ -93,7 +173,7 @@ export function NodesTab({ status, send, busy, setError }) {
 
 // ---- configurations of other proxy programs ----
 
-function LocalImport({ send, busy }) {
+function LocalImport({ send, busy, sources }) {
   const tr = useTranslation();
   const [configs, setConfigs] = useState([]), [loading, setLoading] = useState(true), [error, setError] = useState("");
   const [imported, setImported] = useState({});
@@ -119,20 +199,24 @@ function LocalImport({ send, busy }) {
         : configs.length ? (
           <ul className="local-config-list">
             {configs.map(config => (
-              <li key={config.id}>
-                <div>
-                  <strong>{config.client} · {tr(config.name)}</strong>
-                  <p>{[config.current && tr("当前配置"), ...(config.error ? [localizeBackendMessage(config.error, tr)] : [tr("{0} 个可导入节点", config.nodes), config.skipped && tr("{0} 个节点不兼容", config.skipped), config.refreshable ? tr("保留订阅链接，可手动更新") : tr("本地副本")])].filter(Boolean).join(" · ")}</p>
-                  {config.warning && <p className="local-config-warning">{localizeBackendMessage(config.warning, tr)}</p>}
-                </div>
-                <button type="button" disabled={!!busy || Boolean(config.error) || imported[config.id]}
-                  onClick={() => send("local-" + config.id, { action: "import-local", id: config.id }, reply => {
-                    setImported(v => ({ ...v, [config.id]: true }));
-                    return tr("已导入来源“{0}”，{1} 个节点。", reply.name, reply.node_count);
-                  })}>
-                  {imported[config.id] ? <><Check size={14} />{tr("已导入")}</> : busy === "local-" + config.id ? <LoaderCircle size={14} className="spin" /> : tr("导入此配置")}
-                </button>
-              </li>
+              (() => {
+                const alreadyImported = Boolean(config.source_id && sources.some(source => source.id === config.source_id));
+                const done = imported[config.id] || alreadyImported;
+                return <li key={config.id}>
+                  <div>
+                    <strong>{config.client} · {tr(config.name)}</strong>
+                    <p>{[config.current && tr("当前配置"), ...(config.error ? [localizeBackendMessage(config.error, tr)] : [tr("{0} 个可导入节点", config.nodes), config.skipped && tr("{0} 个节点不兼容", config.skipped), config.refreshable ? tr("保留订阅链接，可手动更新") : tr("本地副本")])].filter(Boolean).join(" · ")}</p>
+                    {config.warning && <p className="local-config-warning">{localizeBackendMessage(config.warning, tr)}</p>}
+                  </div>
+                  <button type="button" disabled={!!busy || Boolean(config.error) || done}
+                    onClick={() => send("local-" + config.id, { action: "import-local", id: config.id }, reply => {
+                      setImported(v => ({ ...v, [config.id]: true }));
+                      return tr("已导入来源“{0}”，{1} 个节点。", reply.name, reply.node_count);
+                    })}>
+                    {done ? <><Check size={14} />{tr("已导入")}</> : busy === "local-" + config.id ? <LoaderCircle size={14} className="spin" /> : tr("导入此配置")}
+                  </button>
+                </li>;
+              })()
             ))}
           </ul>
         ) : <p role="status">{tr("还没有找到可导入的配置。你可以使用下方“添加来源”，粘贴订阅链接或选择配置文件。")}</p>}
@@ -188,7 +272,7 @@ export function SourcesTab({ status, send, busy }) {
 
   return (
     <>
-      <LocalImport send={send} busy={busy} />
+      <LocalImport send={send} busy={busy} sources={sources} />
       <section className="hub-section">
         <h2>{tr("添加来源")}</h2>
         <form className="hub-source-form" onSubmit={add}>

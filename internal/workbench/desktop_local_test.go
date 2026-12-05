@@ -32,7 +32,7 @@ func TestDesktopLocalProbeLeavesColdProfileUntouched(t *testing.T) {
 	}
 }
 
-func TestDesktopLocalReleaseHasIndependentLauncherAndAccountGuards(t *testing.T) {
+func TestDesktopLocalReleaseHasIndependentLauncherGuards(t *testing.T) {
 	s := testServer(t)
 	path := filepath.Join(s.profile, "state", "lima", "fixture", "cage-running.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -51,7 +51,6 @@ func TestDesktopLocalReleaseHasIndependentLauncherAndAccountGuards(t *testing.T)
 		{"browser cookie cannot stop", "", observed, true, 401},
 		{"previous controller", s.token, "previous", true, 409},
 		{"idle handoff cannot stop workload", s.token, observed, false, 409},
-		{"locked account", s.token, observed, true, 423},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, _ := json.Marshal(desktopLocalRequest{Token: tc.token, ControllerID: tc.identity, Running: true, Stop: tc.stop})

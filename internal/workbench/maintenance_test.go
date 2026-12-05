@@ -209,9 +209,9 @@ func TestMaintenanceScriptScopesThirdPartyDesktopAppAPTSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, body := range map[string]string{
-		"debian.sources":               "Types: deb\n",
+		"debian.sources":                   "Types: deb\n",
 		"desktop-app-" + codexID + ".list": "deb https://persistent.oaistatic.com/codex-app-prod/linux/deb stable main\n",
-		"openai-vendor.list":           "deb https://persistent.oaistatic.com/codex-app-prod/linux/deb stable main\n",
+		"openai-vendor.list":               "deb https://persistent.oaistatic.com/codex-app-prod/linux/deb stable main\n",
 		"desktop-app-" + otherID + ".list": "deb https://other.example.test/deb stable main\n",
 	} {
 		if err := os.WriteFile(sourcesDir+"/"+name, []byte(body), 0o644); err != nil {

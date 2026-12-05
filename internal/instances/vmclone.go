@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/state"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
@@ -67,6 +68,29 @@ func CloneVM(ctx context.Context, src, dst string) error {
 		// The half-made copy sits in the source's home under the new name.
 		_ = os.RemoveAll(filepath.Join(srcHome, dstName))
 		return fmt.Errorf("移动复制出的虚拟机失败：%w", err)
+	}
+	if err := inheritVMMarkers(filepath.Join(src, "state"), filepath.Join(dst, "state"), srcName, dstName); err != nil {
+		return fmt.Errorf("复制虚拟机的版本记录失败：%w", err)
+	}
+	return nil
+}
+
+// inheritVMMarkers carries the immutable provenance of the copied disk to its
+// new VM name. Lima's VM clone does not know about Cage's sidecar markers; a
+// copy without them is mistaken for a legacy 0.1.0 VM and refuses to start.
+func inheritVMMarkers(src, dst, oldName, newName string) error {
+	from, to := state.Dir(src), state.Dir(dst)
+	for _, kind := range []string{state.VersionOf, state.BuiltByOf, state.SSHFSOf, state.TermOf} {
+		data, err := os.ReadFile(from.Marker(kind, oldName))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := to.Write(kind+newName, data); err != nil {
+			return err
+		}
 	}
 	return nil
 }

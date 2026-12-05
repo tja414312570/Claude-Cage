@@ -21,6 +21,18 @@ internal static partial class UpdatePolicy
         return url;
     }
 
+    // The global management entry carries its one-use ticket in the query,
+    // because it is an ordinary page rather than a launch-fragment entry.
+    public static Uri HubEntry(string raw)
+    {
+        if (!Uri.TryCreate(raw, UriKind.Absolute, out var url) ||
+            !IsWorkbench(raw, url.Port) || url.Port <= 0 ||
+            url.AbsolutePath != "/" || !url.Query.StartsWith("?t=", StringComparison.Ordinal) ||
+            url.Query.Length <= 3 || url.Fragment.Length != 0)
+            throw new InvalidDataException("后台返回了无效的全局管理地址");
+        return url;
+    }
+
     [GeneratedRegex(@"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")]
     private static partial Regex VersionPattern();
 

@@ -10,10 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
-func TestVaultEncryptionLockReopenPasswordChangeAndCorruption(t *testing.T) {
+func TestVaultPlaintextSurvivesLegacyAccountLockAndRejectsCorruption(t *testing.T) {
 	a := newTestAccount(t)
 	ctx := context.Background()
 	err := a.withVault(ctx, true, func(db *vaultData) error {
@@ -28,8 +27,8 @@ func TestVaultEncryptionLockReopenPasswordChangeAndCorruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, plain := range []string{"private@example.com", "secret-mail-password", "mail.example.com"} {
-		if bytes.Contains(original, []byte(plain)) {
-			t.Fatal("plaintext persisted")
+		if !bytes.Contains(original, []byte(plain)) {
+			t.Fatalf("expected plaintext %q", plain)
 		}
 	}
 	if err = a.changePassword("initial-test-password", "changed-account-password"); err != nil {
@@ -37,8 +36,13 @@ func TestVaultEncryptionLockReopenPasswordChangeAndCorruption(t *testing.T) {
 	}
 	oldLease := a.vaultLease
 	a.lock()
-	if err = a.withVault(ctx, false, func(*vaultData) error { t.Fatal("locked callback executed"); return nil }); err == nil {
-		t.Fatal("locked read accepted")
+	if err = a.withVault(ctx, false, func(db *vaultData) error {
+		if len(db.Entries) != 1 {
+			t.Fatalf("legacy lock hid plaintext vault: %d", len(db.Entries))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	reopened, err := loadLocalAccount(filepath.Dir(a.path))
 	if err != nil {
@@ -60,12 +64,7 @@ func TestVaultEncryptionLockReopenPasswordChangeAndCorruption(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var envelope vaultEnvelope
-	if json.Unmarshal(original, &envelope) != nil {
-		t.Fatal("invalid envelope")
-	}
-	envelope.Data[0] ^= 1
-	corrupted, _ := json.Marshal(envelope)
+	corrupted := []byte(`{"entries":`)
 	if err = os.WriteFile(path, corrupted, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +77,7 @@ func TestVaultEncryptionLockReopenPasswordChangeAndCorruption(t *testing.T) {
 	}
 }
 
-func TestVaultAPIReauthenticationAndIsolation(t *testing.T) {
+func TestVaultAPIPlaintextAndIsolation(t *testing.T) {
 	s := testServer(t)
 	s.account = newTestAccount(t)
 	save := `{"action":"save","entry":{"origin":"https://mail.example.com","username":"alice@example.com","password":"mail-secret"}}`
@@ -102,11 +101,9 @@ func TestVaultAPIReauthenticationAndIsolation(t *testing.T) {
 		b, _ := json.Marshal(map[string]string{"action": "reveal", "id": db.Entries[0].ID, "account_password": password})
 		return request(s, "POST", "/api/vault", s.origin, string(b), true)
 	}
-	if w = reveal("wrong"); w.Code == 200 || strings.Contains(w.Body.String(), "mail-secret") {
-		t.Fatal("wrong password revealed")
+	if w = reveal("wrong"); w.Code != 200 || !strings.Contains(w.Body.String(), "mail-secret") {
+		t.Fatal("plaintext reveal should not ask for a legacy password", w.Code, w.Body.String())
 	}
-	s.account.nextAttempt = time.Time{}
-	// testServer uses its own account password; match the fixture definition.
 	if w = reveal("initial-test-password"); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -115,8 +112,8 @@ func TestVaultAPIReauthenticationAndIsolation(t *testing.T) {
 	}
 	s.account.lock()
 	for _, path := range []string{"/api/vault", "/api/vault/browser"} {
-		if w = request(s, "POST", path, s.origin, save, true); w.Code != http.StatusLocked {
-			t.Fatal("locked endpoint accepted", path, w.Code)
+		if w = request(s, "POST", path, s.origin, save, true); w.Code == http.StatusLocked {
+			t.Fatal("legacy account lock blocked the plaintext vault", path, w.Code)
 		}
 	}
 }

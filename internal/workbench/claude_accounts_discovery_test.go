@@ -146,8 +146,8 @@ func TestClaudeOneStepLoginSurvivesLockAndRestart(t *testing.T) {
 	}
 	s.account.lock()
 	current = claudeGuestSnapshot{LoggedIn: true, Email: "real@example.org", Organization: "work", Plan: "pro"}
-	if err = s.confirmClaudeLogin(context.Background(), login.ID); err == nil {
-		t.Fatal("registered while locked")
+	if err = s.confirmClaudeLogin(context.Background(), login.ID); err != nil {
+		t.Fatalf("legacy account lock blocked Claude login: %v", err)
 	}
 	s.account.setKey(make([]byte, 32))
 	restarted := &Server{profile: s.profile, account: s.account, ready: true}
@@ -317,7 +317,7 @@ func TestClaudeDuplicateLoginRecoversOriginalManagedProfile(t *testing.T) {
 }
 
 func TestClaudeDuplicateLoginRecoveryFailureKeepsOriginalBinding(t *testing.T) {
-	for _, scenario := range []string{"unsupported", "wrong_identity", "locked", "cancelled"} {
+	for _, scenario := range []string{"unsupported", "wrong_identity", "cancelled"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := testServer(t)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -337,9 +337,6 @@ func TestClaudeDuplicateLoginRecoveryFailureKeepsOriginalBinding(t *testing.T) {
 				switch scenario {
 				case "wrong_identity":
 					return claudeGuestSnapshot{LoggedIn: true, Email: "other@example.org", Organization: "work"}, nil
-				case "locked":
-					s.account.lock()
-					return reading, nil
 				case "cancelled":
 					cancel()
 					return reading, nil
@@ -348,14 +345,14 @@ func TestClaudeDuplicateLoginRecoveryFailureKeepsOriginalBinding(t *testing.T) {
 				}
 			}
 			err = s.confirmClaudeLogin(ctx, login.ID)
-			if (err != nil) != (scenario == "locked" || scenario == "cancelled") {
+			if (err != nil) != (scenario == "cancelled") {
 				t.Fatal(err)
 			}
 			got, err := s.loadClaudeAccounts()
 			if err != nil || len(got.Accounts) != 1 || got.Accounts[0].Status != "signed_out" || got.Accounts[0].guestID() != id {
 				t.Fatal(got, err)
 			}
-			if scenario == "locked" || scenario == "cancelled" {
+			if scenario == "cancelled" {
 				if got.PendingLogin != login.ID {
 					t.Fatal("locked login was enrolled")
 				}

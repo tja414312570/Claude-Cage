@@ -49,6 +49,10 @@ type Listener struct {
 	Port         int                          `json:"port"`
 	Password     string                       `json:"password"`
 	Created      time.Time                    `json:"created"`
+	// Digest fingerprints the node configuration this exit uses. It is
+	// computed from the store when the exit is read, never saved: a source
+	// refresh changes it even when node ids stay the same.
+	Digest string `json:"-"`
 }
 
 // ExitPolicy is the rule of the exit's current final node, and whether one

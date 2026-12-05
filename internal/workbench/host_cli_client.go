@@ -257,6 +257,25 @@ func cliResumeTrusted(ctx context.Context, c *controllerClient) bool {
 	return cliCall(ctx, c, "POST", "/api/desktop-local/trusted-login", in, &reply) == nil && reply.Error == ""
 }
 
+// UnlockRemembered opens the Cage account of a profile's running service
+// with "Remember me" of this computer's system user, as the command line
+// does. It reports false when the account does not remember this computer.
+func UnlockRemembered(ctx context.Context, configPath string) (bool, error) {
+	c, err := agentConnect(ctx, configPath)
+	if err != nil {
+		return false, err
+	}
+	defer c.close()
+	var account accountView
+	if err := cliCall(ctx, c, "GET", "/api/account", nil, &account); err != nil {
+		return false, err
+	}
+	if account.Unlocked {
+		return true, nil
+	}
+	return cliResumeTrusted(ctx, c), nil
+}
+
 func cliWaitAccess(ctx context.Context, c *controllerClient, config string, interactive, needsEnvironment bool, stderr io.Writer) (status hostCLIStatus, err error) {
 	shown, triedTrust := false, false
 	for {
@@ -326,6 +345,37 @@ func connectHostCage(ctx context.Context, config string, ensure bool) (*controll
 	return c, err
 }
 
+// connectHostCageForStop joins the controller that is already running even
+// when it belongs to a previous build. Stopping only uses the stable control
+// protocol; refusing it after an update would leave the user unable to stop or
+// delete an instance without the old executable. Agent calls keep the strict
+// build check.
+func connectHostCageForStop(ctx context.Context, config string) (*controllerClient, error) {
+	c, err := connectController(filepath.Dir(config))
+	if errors.Is(err, errControllerUnavailable) {
+		// No controller exists. An orphaned VM still needs one of this build to
+		// close the network gate and stop its tasks.
+		return connectHostCage(ctx, config, true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if c.launch.Controller.Protocol != controlProtocol || c.launch.DesktopGateway ||
+		c.launch.ClientOnly || !sameControllerConfig(c.launch.ConfigPath, config) {
+		c.close()
+		return nil, &AgentError{Code: "controller_mismatch", Message: "Use the CLI shipped with the running workload. No controller was replaced.", NextAction: "open_desktop"}
+	}
+	u, _ := url.Parse(c.launch.URL)
+	code, err := c.callContext(ctx, "POST", "/api/session", map[string]string{"token": u.Fragment}, nil)
+	if err != nil || code != 200 {
+		c.close()
+		return nil, agentHTTPError(401)
+	}
+	c.connectionID = "local"
+	c.client.Timeout = 2 * time.Minute
+	return c, nil
+}
+
 func stopHostCage(ctx context.Context, config string, interactive bool, stderr io.Writer) error {
 	profile := filepath.Dir(config)
 	free, err := controllerLockStatus(profile)
@@ -343,7 +393,7 @@ func stopHostCage(ctx context.Context, config string, interactive bool, stderr i
 	}
 	// An orphaned VM needs its workload controller to close the network gate,
 	// stop tasks and unmount projects through the same path as the workbench.
-	c, err := connectHostCage(ctx, config, true)
+	c, err := connectHostCageForStop(ctx, config)
 	if err != nil {
 		return err
 	}

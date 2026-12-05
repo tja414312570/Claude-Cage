@@ -99,7 +99,7 @@ func TestProjectRemovalPersistsRevocation(t *testing.T) {
 }
 
 func TestProjectRemovalRejectsActiveUsersAndUntrustedRequests(t *testing.T) {
-	for _, kind := range []string{"terminal", "mobile", "observed-cli", "editor", "browser-failure", "operation", "job", "closing", "locked", "origin", "unauthenticated"} {
+	for _, kind := range []string{"terminal", "mobile", "observed-cli", "editor", "browser-failure", "operation", "job", "closing", "origin", "unauthenticated"} {
 		t.Run(kind, func(t *testing.T) {
 			s := testServer(t)
 			root, _ := filepath.EvalSymlinks(t.TempDir())
@@ -140,9 +140,6 @@ func TestProjectRemovalRejectsActiveUsersAndUntrustedRequests(t *testing.T) {
 			case "closing":
 				s.closing = true
 				want = 503
-			case "locked":
-				s.account.lock()
-				want = 423
 			case "origin", "unauthenticated":
 				origin, auth := s.origin, true
 				if kind == "origin" {

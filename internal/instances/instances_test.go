@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
+	"github.com/Lee-xeo/Claude-Cage/internal/state"
 )
 
 type call struct{ op, profile string }
@@ -142,7 +144,11 @@ func TestCreateBindsTheInstanceToItsProxy(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s config: %v", inst.Name, err)
 		}
-		if cfg.ProxyURL != proxy.Endpoint() || cfg.ProxyRevision != managedproxy.BoundRevision(proxy) {
+		bound, err := m.Proxies.Find(proxy.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ProxyURL != proxy.Endpoint() || cfg.ProxyRevision != managedproxy.BoundRevision(bound) {
 			t.Errorf("%s points at %s", inst.Name, cfg.ProxyURL)
 		}
 		// The shared check of the gate accepts what was written.
@@ -167,6 +173,58 @@ func TestCreateNeedsAProxy(t *testing.T) {
 	}
 }
 
+func TestCreateInheritsBaseGuestAccounts(t *testing.T) {
+	m, _ := newManager(t)
+	if err := m.EnsureBase("Tokyo"); err != nil {
+		t.Fatal(err)
+	}
+	base, err := guestprofile.Create(m.BaseProfile(), guestprofile.Options{
+		Hostname:        "BASE-GUEST",
+		Username:        "basework",
+		BrowserUsername: "baseweb",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := create(t, m, "inherits accounts")
+	got, err := guestprofile.Load(m.Profile(inst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || *got != *base {
+		t.Fatalf("instance profile = %+v, want base profile %+v", got, base)
+	}
+}
+
+func TestVMMarkersFollowACloneToItsNewName(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
+	from := state.Dir(src)
+	for kind, value := range map[string]string{
+		state.VersionOf: "1796348313\n",
+		state.BuiltByOf: "0.2.4\n",
+		state.SSHFSOf:   "1\n",
+		state.TermOf:    "xterm-256color\n",
+		state.PolicyOf:  "stale-source-policy\n",
+	} {
+		if err := from.Write(kind+"old-vm", []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := inheritVMMarkers(src, dst, "old-vm", "new-vm"); err != nil {
+		t.Fatal(err)
+	}
+	to := state.Dir(dst)
+	for _, kind := range []string{state.VersionOf, state.BuiltByOf, state.SSHFSOf, state.TermOf} {
+		if got, want := to.ReadMarker(kind, "new-vm"), from.ReadMarker(kind, "old-vm"); got != want {
+			t.Errorf("%s = %q, want %q", kind, got, want)
+		}
+	}
+	if got := to.ReadMarker(state.PolicyOf, "new-vm"); got != "" {
+		t.Errorf("source policy leaked into clone: %q", got)
+	}
+}
+
 func TestCreateRejectsBadAndDuplicateNames(t *testing.T) {
 	m, _ := newManager(t)
 	create(t, m, "Work")
@@ -188,6 +246,30 @@ func TestNoDefaultInstance(t *testing.T) {
 	}
 	if _, err := m.Resolve("default"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("default: %v", err)
+	}
+}
+
+func TestLegacyRootBecomesTheDefaultInstance(t *testing.T) {
+	m, _ := newManager(t)
+	if err := os.WriteFile(filepath.Join(m.Root, "config.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	added, err := m.EnsureDefault()
+	if err != nil || !added {
+		t.Fatalf("default registration: %v %v", added, err)
+	}
+	inst, err := m.Resolve(DefaultID)
+	if err != nil || inst.ID != DefaultID || inst.Name != DefaultName {
+		t.Fatalf("default: %+v %v", inst, err)
+	}
+	if got := m.Profile(inst); got != filepath.Clean(m.Root) {
+		t.Errorf("default profile %q, want the root %q", got, m.Root)
+	}
+	if added, err := m.EnsureDefault(); err != nil || added {
+		t.Errorf("registered twice: %v %v", added, err)
+	}
+	if err := m.Delete(context.Background(), DefaultID); err == nil || !strings.Contains(err.Error(), "不能删除") {
+		t.Errorf("deleted the default environment: %v", err)
 	}
 }
 
@@ -435,6 +517,87 @@ func TestFailedCloneLeavesNothingBehind(t *testing.T) {
 	}
 }
 
+type gatedController struct {
+	*fakeController
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedController) Start(ctx context.Context, profile string, out, errOut io.Writer) error {
+	g.entered <- struct{}{}
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return g.fakeController.Start(ctx, profile, out, errOut)
+}
+
+func TestLifecycleOperationsOfOneInstanceDoNotOverlap(t *testing.T) {
+	m, fake := newManager(t)
+	create(t, m, "alpha")
+	gated := &gatedController{fakeController: fake, entered: make(chan struct{}, 1), release: make(chan struct{})}
+	m.Controller = gated
+	ctx := context.Background()
+	started := make(chan error, 1)
+	go func() { started <- m.Start(ctx, "alpha", io.Discard, io.Discard) }()
+	<-gated.entered
+	stopped := make(chan error, 1)
+	go func() { stopped <- m.Stop(ctx, "alpha", io.Discard, io.Discard) }()
+	select {
+	case err := <-stopped:
+		t.Fatalf("stop ran while start held the instance: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(gated.release)
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.calls) != 2 || fake.calls[0].op != "start" || fake.calls[1].op != "stop" {
+		t.Errorf("operations ran out of order: %+v", fake.calls)
+	}
+}
+
+func TestLegacyTrustedDeviceAccountDoesNotBlockBase(t *testing.T) {
+	m, _ := newManager(t)
+	const validShape = `{"version":1,"username":"本机用户","trusted_device":"abc","salt":"AAAAAAAAAAAAAAAAAAAAAA==","nonce":"AAAAAAAAAAAAAAAA","sealed_key":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`
+	if err := os.WriteFile(filepath.Join(m.Root, "account.json"), []byte(validShape), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exists, err := m.AccountExists()
+	if err != nil || !exists {
+		t.Fatalf("a trusted-device account was treated as absent: %v %v", exists, err)
+	}
+	shareable, err := m.ShareableAccount()
+	if err != nil || shareable {
+		t.Fatalf("a trusted-device account was offered for copying: %v %v", shareable, err)
+	}
+	if err := m.EnsureBase("Tokyo"); err != nil {
+		t.Fatalf("legacy account state blocked the account-free base: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(m.BaseProfile(), "config.json")); err != nil {
+		t.Errorf("base configuration was not written: %v", err)
+	}
+}
+
+func TestCorruptLegacyAccountDoesNotBlockBase(t *testing.T) {
+	m, _ := newManager(t)
+	if err := os.WriteFile(filepath.Join(m.Root, "account.json"), []byte(`{"version":1,"username":"demo"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AccountExists(); err == nil || !strings.Contains(err.Error(), "账户文件损坏") {
+		t.Fatalf("a truncated account looked usable: %v", err)
+	}
+	if err := m.EnsureBase("Tokyo"); err != nil {
+		t.Fatalf("a legacy account file blocked the account-free base: %v", err)
+	}
+}
+
 func TestUnfinishedCloneCannotStart(t *testing.T) {
 	m, _ := newManager(t)
 	create(t, m, "alpha")
@@ -513,5 +676,26 @@ func TestEnvForReplacesProfileVariables(t *testing.T) {
 	got := strings.Join(env, "|")
 	if got != "PATH=/bin|HOME=/h|CLAUDE_CAGE_CONFIG=/me/config.json" {
 		t.Errorf("env: %s", got)
+	}
+}
+
+func TestInstanceCommandsRunOutsideTheCageSourceTree(t *testing.T) {
+	profile := filepath.Join(t.TempDir(), "inst", "abc123")
+	workdir := instanceWorkdir(profile)
+	if workdir == profile || strings.HasPrefix(workdir, profile+string(filepath.Separator)) {
+		t.Fatalf("instance workdir is inside the profile: %q", workdir)
+	}
+	if filepath.Base(workdir) != "abc123" {
+		t.Fatalf("unexpected instance workdir: %q", workdir)
+	}
+}
+
+func TestInstanceWorkdirAvoidsTheExecutableDirectory(t *testing.T) {
+	root := t.TempDir()
+	profile := filepath.Join(root, "_output", "hub", "inst", "abc123")
+	exe := filepath.Join(root, "_output", "cage.exe")
+	workdir := instanceWorkdirFor(profile, exe)
+	if strings.HasPrefix(workdir, filepath.Join(root, "_output")+string(filepath.Separator)) {
+		t.Fatalf("workdir remained inside the executable directory: %q", workdir)
 	}
 }

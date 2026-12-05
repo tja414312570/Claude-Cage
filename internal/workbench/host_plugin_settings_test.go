@@ -142,6 +142,41 @@ func TestPluginSecretsNeedCageUnlocked(t *testing.T) {
 	})
 }
 
+func TestPluginSecretsWorkWithoutAnAccount(t *testing.T) {
+	profile := t.TempDir()
+	account, err := loadLocalAccount(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account.exists() {
+		t.Fatal("fixture unexpectedly has a Cage account")
+	}
+	want := map[string]map[string]string{"notes": {"token": "local-secret"}}
+	if err := account.withPluginSecrets(true, func(all map[string]map[string]string) error {
+		for name, values := range want {
+			all[name] = values
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadLocalAccount(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reloaded.withPluginSecrets(false, func(all map[string]map[string]string) error {
+		if got := all["notes"]["token"]; got != "local-secret" {
+			t.Fatalf("plugin secret = %q", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reloaded.desktopKey(); err != nil {
+		t.Fatalf("Desktop key without an account: %v", err)
+	}
+}
+
 func TestGuestPluginSecretsNeedConsent(t *testing.T) {
 	s := testServer(t)
 	manifest := installSettingsPlugin(t, s, hostbridge.KindGuest)

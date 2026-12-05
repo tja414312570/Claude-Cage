@@ -52,8 +52,8 @@ func TestClaudeAccountPanelConcurrentWindowsAndLock(t *testing.T) {
 		t.Fatal(w.Code, w.Body)
 	}
 	s.account.lock()
-	if w = request(s, "GET", "/api/claude-accounts", "", "", true); w.Code != http.StatusLocked {
-		t.Fatal("locked Cage exposed account data", w.Code)
+	if w = request(s, "GET", "/api/claude-accounts", "", "", true); w.Code != http.StatusOK {
+		t.Fatal("legacy account lock blocked Claude account data", w.Code)
 	}
 }
 

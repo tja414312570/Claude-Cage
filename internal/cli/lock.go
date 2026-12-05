@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/state"
 )
 
 // lockVM takes the lock of name, which serialises what changes that VM
@@ -15,7 +17,13 @@ import (
 // locks/, kept for the next run: a crashed holder releases it with its
 // process.
 func (e *app) lockVM(ctx context.Context, name string) (unlock func(), err error) {
-	dir := e.state.Path("locks")
+	return e.lockVMIn(ctx, e.state, name)
+}
+
+// lockVMIn takes the lock of a VM of another state folder: the shared base
+// template's, for one.
+func (e *app) lockVMIn(ctx context.Context, st state.Dir, name string) (unlock func(), err error) {
+	dir := st.Path("locks")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}

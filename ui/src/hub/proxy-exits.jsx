@@ -48,14 +48,20 @@ function Verification({ result }) {
   );
 }
 
-export function ExitsTab({ status, send, busy, setError }) {
+export function ExitsTab({ status, send, busy, setError, nodeDelays = {}, onNodeDelay = () => {}, onBatch = () => {} }) {
   const tr = useTranslation();
   const sources = status.sources || [];
   const proxies = status.proxies || [];
   const nodeCount = status.node_count || 0;
+  const freeNodeCount = sources.flatMap(src => src.nodes).filter(n => !n.blocked_reason && !n.used_by?.length).length;
   const [name, setName] = useState(""), [hops, setHops] = useState([nodeHop("")]);
+  const [showCreate, setShowCreate] = useState(false);
   const [form, setForm] = useState(null); // { id, kind: edit | policy | delete, ... }
-  const [delays, setDelays] = useState({}), [verifying, setVerifying] = useState(""), [verified, setVerified] = useState({});
+  const [selectedProxies, setSelectedProxies] = useState(new Set());
+  const [batchConfirm, setBatchConfirm] = useState(false);
+  const [deleteResult, setDeleteResult] = useState(null);
+  const [exitDelays, setExitDelays] = useState({}), [verifying, setVerifying] = useState(""), [verified, setVerified] = useState({});
+  const selectableProxies = proxies.filter(p => !p.used_by?.length);
 
   // An exit left unnamed takes its final node's name, made unique.
   const defaultName = () => {
@@ -71,21 +77,29 @@ export function ExitsTab({ status, send, busy, setError }) {
     send("create", { action: "create", name: name.trim() || defaultName(), ...serializeHopsForAPI(hops) }, reply => {
       setName("");
       setHops([nodeHop("")]);
+      setShowCreate(false);
       return tr("已新建代理“{0}”，端口 {1}。", reply.name, reply.port);
     });
   };
   const measure = async p => {
-    setDelays(d => ({ ...d, [p.id]: "…" }));
+    setExitDelays(d => ({ ...d, [p.id]: "…" }));
     try {
       const reply = await hubApi("/proxies", { action: "delay-proxy", proxy: p.id });
-      setDelays(d => ({ ...d, [p.id]: `${reply.delay} ms` }));
+      setExitDelays(d => ({ ...d, [p.id]: `${reply.delay} ms` }));
     } catch (e) {
-      setDelays(d => ({ ...d, [p.id]: tr("不可用") }));
+      setExitDelays(d => ({ ...d, [p.id]: tr("不可用") }));
       setError(e.message);
     }
   };
   const verify = async p => {
     setVerifying(p.id);
+    setError("");
+    setVerified(v => {
+      if (!(p.id in v)) return v;
+      const next = { ...v };
+      delete next[p.id];
+      return next;
+    });
     try {
       const reply = await hubApi("/proxies", { action: "verify", proxy: p.id });
       setVerified(v => ({ ...v, [p.id]: reply }));
@@ -118,34 +132,86 @@ export function ExitsTab({ status, send, busy, setError }) {
         return tr("已保存出口规则。运行中的实例在下次启动时使用新规则。");
       });
     } else if (form.kind === "delete") {
-      send(form.id, { action: "delete", proxy: form.id, confirm_name: form.value }, () => { setForm(null); });
+      send(form.id, { action: "delete", proxy: form.id }, () => { setForm(null); });
     }
+  };
+  const deleteSelected = async () => {
+    const ids = [...selectedProxies];
+    const reply = await send("batch-delete", { action: "batch-delete", proxies: ids },
+      r => `已删除 ${r.deleted?.length || 0} 个代理${r.failed?.length ? `，${r.failed.length} 个失败` : ""}`);
+    if (!reply) return;
+    setDeleteResult(reply);
+    setSelectedProxies(new Set());
+    setBatchConfirm(false);
   };
   const editedRouteChanged = p => JSON.stringify(serializeHopsForAPI(form.hops)) !== JSON.stringify(serializeHopsForAPI(hopsFromProxy(p)));
 
   return (
     <>
       <section className="hub-section">
-        <h2>{tr("新建代理")}</h2>
-        <p className="field-help">{tr("每个代理是一个本机端口，经一个节点或一条代理链出网，有自己的密码。代理与实例无关；新建实例时选择一个代理，使用同一代理的实例共用这个端口。")}</p>
+        <div className="hub-section-heading">
+          <div>
+            <h2>{tr("新建代理")}</h2>
+            <p className="field-help">{tr("每个代理是一个本机端口，经一个节点或一条代理链出网，有自己的密码。代理与实例无关；新建实例时选择一个代理，使用同一代理的实例共用这个端口。")}</p>
+          </div>
+          {freeNodeCount > 0 && !showCreate && (
+            <div className="hub-intro-actions">
+              <button className="quiet-button" disabled={!!busy} onClick={onBatch}>批量选择节点</button>
+              <button className="primary" disabled={!!busy} onClick={() => setShowCreate(true)}><Plus size={14} />{tr("新建代理")}</button>
+            </div>
+          )}
+        </div>
         {nodeCount === 0 ? (
           <p className="hub-callout">{tr("先在「订阅」中导入节点，再新建代理。")}</p>
-        ) : (
+        ) : freeNodeCount === 0 ? (
+          <p className="hub-callout">所有节点都已被代理使用。一个节点只能属于一个代理；删除一个代理后才能重新使用它的节点。</p>
+        ) : showCreate ? (
           <form className="hub-source-form" onSubmit={create}>
             <input aria-label={tr("代理名称")} placeholder={tr("代理名称")} maxLength={60} value={name} onChange={e => setName(e.target.value)} />
             {!name.trim() && hops.at(-1)?.node_id && <p className="field-help">{tr("名称留空时使用：{0}", defaultName())}</p>}
-            <RouteEditor hops={hops} onChange={setHops} sources={sources} disabled={!!busy} idPrefix="new" />
+            <RouteEditor hops={hops} onChange={setHops} sources={sources} disabled={!!busy} idPrefix="new" delays={nodeDelays} onDelay={onNodeDelay} />
             <div className="hub-form-actions">
+              <button className="quiet-button" type="button" onClick={() => setShowCreate(false)}>{tr("取消")}</button>
               <button className="primary" type="submit" disabled={!!busy || !routeValid(hops, sources)}>
                 {busy === "create" ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{tr("新建代理")}
               </button>
             </div>
           </form>
-        )}
+        ) : null}
       </section>
 
       <section className="hub-section">
         <h2>{tr("代理")}</h2>
+        {proxies.length > 0 && (
+          <div className="hub-batch-bar">
+            <div>
+              <strong>批量删除代理</strong>
+              <p className="field-help">使用中的代理不能删除，会自动置灰；其余可一次删除。</p>
+            </div>
+            <div className="hub-row-form hub-select-actions">
+              <button className="quiet-button" type="button" disabled={!selectableProxies.length} onClick={() => setSelectedProxies(new Set(selectableProxies.map(p => p.id)))}>{tr("全选")} ({selectableProxies.length})</button>
+              <button className="quiet-button" type="button" disabled={!selectedProxies.size} onClick={() => setSelectedProxies(new Set())}>{tr("清空选择")}</button>
+              <button className="quiet-button" type="button" disabled={!selectedProxies.size || !!busy} onClick={() => setBatchConfirm(true)}>批量删除 ({selectedProxies.size})</button>
+            </div>
+          </div>
+        )}
+        {batchConfirm && (
+          <div className="hub-callout">
+            <span>将删除 {selectedProxies.size} 个代理，无法恢复。</span>
+            <div className="hub-form-actions">
+              <button className="quiet-button" type="button" onClick={() => setBatchConfirm(false)}>{tr("取消")}</button>
+              <button className="primary danger" type="button" disabled={!!busy} onClick={deleteSelected}>{tr("确认删除")}</button>
+            </div>
+          </div>
+        )}
+        {deleteResult?.failed?.length > 0 && (
+          <div className="hub-callout">
+            <div>
+              <strong>以下代理没有删除：</strong>
+              <ul>{deleteResult.failed.map(item => <li key={item.selector}>{item.selector}：{localizeBackendMessage(item.error, tr)}</li>)}</ul>
+            </div>
+          </div>
+        )}
         {proxies.length === 0 ? <p className="field-help">{tr("还没有代理。")}</p> : (
           <ul className="hub-list">
             {proxies.map(p => {
@@ -154,6 +220,13 @@ export function ExitsTab({ status, send, busy, setError }) {
               return (
                 <li className="hub-item" key={p.id} data-proxy={p.name}>
                   <div className="hub-item-main">
+                    <input className="hub-node-check" type="checkbox" aria-label={`Select ${p.name}`}
+                      checked={selectedProxies.has(p.id)} disabled={!!busy || Boolean(p.used_by?.length)}
+                      onChange={() => setSelectedProxies(current => {
+                        const next = new Set(current);
+                        if (next.has(p.id)) next.delete(p.id); else next.add(p.id);
+                        return next;
+                      })} />
                     <span className={`hub-dot ${p.problem ? "unknown" : status.running ? "running" : "stopped"}`} aria-hidden="true" />
                     <div className="hub-item-info">
                       <strong>{p.name}</strong>
@@ -162,7 +235,7 @@ export function ExitsTab({ status, send, busy, setError }) {
                       {p.problem && <span className="hub-warning">{localizeBackendMessage(p.problem, tr)}</span>}
                     </div>
                     <div className="hub-actions">
-                      <button className="quiet-button" disabled={!status.running || !!p.problem} onClick={() => measure(p)} title={tr("经整条代理链测速")}><Activity size={14} />{delays[p.id] || tr("测速")}</button>
+                      <button className="quiet-button" disabled={!status.core_available || !!p.problem} onClick={() => measure(p)} title={tr("经整条代理链测速；核心未运行时使用临时测速核心")}><Activity size={14} />{exitDelays[p.id] || tr("测速")}</button>
                       <button className="quiet-button" disabled={!status.running || !!p.problem || verifying === p.id} onClick={() => verify(p)}>
                         {verifying === p.id ? <LoaderCircle size={14} className="spin" /> : <Globe2 size={14} />}{tr("验证出口")}
                       </button>
@@ -178,7 +251,7 @@ export function ExitsTab({ status, send, busy, setError }) {
                       {editing.kind === "edit" && (
                         <>
                           <input aria-label={tr("代理名称")} maxLength={60} value={editing.name} onChange={e => setForm({ ...editing, name: e.target.value })} />
-                          <RouteEditor hops={editing.hops} onChange={next => setForm({ ...editing, hops: next })} sources={sources} disabled={!!busy} idPrefix={`edit-${p.id}`} />
+                          <RouteEditor hops={editing.hops} onChange={next => setForm({ ...editing, hops: next })} sources={sources} disabled={!!busy} idPrefix={`edit-${p.id}`} delays={nodeDelays} onDelay={onNodeDelay} editingProxy={p} />
                           <p className="field-help">{tr("端口和密码不变。使用这个代理的实例会先断网，重新检查网络后经新节点联网。")}</p>
                         </>
                       )}
@@ -197,15 +270,14 @@ export function ExitsTab({ status, send, busy, setError }) {
                       )}
                       {editing.kind === "delete" && (
                         <>
-                          <p className="field-help">{tr("将关闭代理“{0}”的端口。输入代理名称以确认。", p.name)}</p>
-                          <input aria-label={tr("代理名称")} placeholder={p.name} autoFocus value={editing.value} onChange={e => setForm({ ...editing, value: e.target.value })} />
+                          <p className="field-help">{tr("将关闭代理“{0}”的端口，无法恢复。", p.name)}</p>
                         </>
                       )}
                       <div className="hub-form-actions">
                         <button className="quiet-button" type="button" onClick={() => setForm(null)}>{tr("取消")}</button>
                         {editing.kind === "delete"
-                          ? <button className="primary danger" type="submit" disabled={!!busy || editing.value !== p.name}>{tr("确认删除")}</button>
-                          : <button className="primary" type="submit" disabled={!!busy || (editing.kind === "edit" && (!editing.name.trim() || !routeValid(editing.hops, sources) || (!editedRouteChanged(p) && editing.name.trim() === p.name)))}>{tr("保存")}</button>}
+                          ? <button className="primary danger" type="submit" disabled={!!busy} autoFocus>{tr("确认删除")}</button>
+                          : <button className="primary" type="submit" disabled={!!busy || (editing.kind === "edit" && (!editing.name.trim() || !routeValid(editing.hops, sources, p) || (!editedRouteChanged(p) && editing.name.trim() === p.name)))}>{tr("保存")}</button>}
                       </div>
                     </form>
                   )}

@@ -76,8 +76,8 @@ func TestTokenUsagePrivacyPersistenceAndControls(t *testing.T) {
 		t.Fatal("unauthenticated mutation admitted")
 	}
 	s.account.lock()
-	if request(s, "GET", "/api/token-usage", s.origin, "", true).Code != 423 {
-		t.Fatal("locked statistics exposed")
+	if request(s, "GET", "/api/token-usage", s.origin, "", true).Code != 200 {
+		t.Fatal("legacy account lock blocked token statistics")
 	}
 }
 

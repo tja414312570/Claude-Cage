@@ -114,15 +114,17 @@ func (m *jobManager) submitWithInitiatorTarget(operation sync.Locker, kind, targ
 	m.state = Job{ID: randomToken()[:12], Kind: kind, Target: target, Initiator: initiator, Running: true, Message: "正在准备…"}
 	m.previous = supersededJob(previous, m.state)
 	execution := &jobExecution{owner: m, id: m.state.ID, ctx: ctx, pauseVersion: pauseVersion}
-	execution.log = diagnostics.NewStreamWithConsumer(diagnostics.Default(), "task/"+kind, "info", func(line string) {
+	execution.log = diagnostics.NewStreamWithConsumer(diagnostics.Default(), "task/"+kind, "info", nil, func(line string) bool {
 		if m.state.ID == execution.id {
-			m.state.Log += line
-			if len(m.state.Log) > 24000 {
-				m.state.Log = m.state.Log[len(m.state.Log)-24000:]
+			// This is the local desktop/CLI job view, not the diagnostic
+			// export. Keep complete local output here; diagnostics.Default()
+			// still stores its separately redacted copy.
+			if !strings.HasPrefix(line, "CAGE_") {
+				m.state.Log += line + "\n"
+				if len(m.state.Log) > 1<<20 {
+					m.state.Log = strings.ToValidUTF8(m.state.Log[len(m.state.Log)-(1<<20):], "")
+				}
 			}
-		}
-	}, func(line string) bool {
-		if m.state.ID == execution.id {
 			if m.state.SetupProgress != nil {
 				if p := parseSetupProgress(line); p != nil {
 					previous := m.state.SetupProgress

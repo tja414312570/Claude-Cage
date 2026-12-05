@@ -165,12 +165,13 @@ func (h *Hub) importSource(ctx context.Context, id, name, rawURL string, content
 			return err
 		}
 		if replacing && h.running(ctx, *s) {
-			if err := h.apply(ctx, *s, next); err != nil {
+			if err := h.commit(ctx, *s, next); err != nil {
 				return err
 			}
-		}
-		if err := h.save(next); err != nil {
-			return err
+		} else {
+			if err := h.save(next); err != nil {
+				return err
+			}
 		}
 		result = sourceViews(next)[i]
 		result.Pruned = pruned
@@ -381,12 +382,13 @@ func (h *Hub) EditNode(ctx context.Context, sourceID, nodeID, server string, por
 			return err
 		}
 		if h.running(ctx, *s) {
-			if err := h.apply(ctx, *s, next); err != nil {
+			if err := h.commit(ctx, *s, next); err != nil {
 				return err
 			}
-		}
-		if err := h.save(next); err != nil {
-			return err
+		} else {
+			if err := h.save(next); err != nil {
+				return err
+			}
 		}
 		edited = sourceViews(next)[i].Nodes[found]
 		return nil

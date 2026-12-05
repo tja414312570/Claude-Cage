@@ -209,7 +209,7 @@ func TestAgentDesktopConfigurationUsesExplicitSelection(t *testing.T) {
 	}
 }
 
-func TestAgentSocketUsesTheSameTerminalAndAccountLock(t *testing.T) {
+func TestAgentSocketSurvivesLegacyAccountLock(t *testing.T) {
 	s := agentTestController(t)
 	t.Cleanup(s.terminals.close)
 	session, err := s.terminals.start(terminalChildCommand("echo"), "/project", "shell")
@@ -260,8 +260,24 @@ func TestAgentSocketUsesTheSameTerminalAndAccountLock(t *testing.T) {
 	}
 	output.Close()
 	s.account.lock()
-	if err := AgentSocket(context.Background(), s.configPath, AgentTarget{}, "/api/terminals/"+session.id+"/stream", io.NopCloser(strings.NewReader("")), io.Discard); err == nil {
-		t.Fatal("locked account retained terminal access")
+	lockedCtx, lockedCancel := context.WithCancel(context.Background())
+	defer lockedCancel()
+	lockedInput, lockedWriter := io.Pipe()
+	defer lockedWriter.Close()
+	lockedDone := make(chan error, 1)
+	go func() {
+		lockedDone <- AgentSocket(lockedCtx, s.configPath, AgentTarget{}, "/api/terminals/"+session.id+"/stream", lockedInput, io.Discard)
+	}()
+	select {
+	case err := <-lockedDone:
+		t.Fatalf("legacy account lock rejected an otherwise valid terminal stream: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	lockedCancel()
+	select {
+	case <-lockedDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancelled terminal stream did not stop")
 	}
 }
 

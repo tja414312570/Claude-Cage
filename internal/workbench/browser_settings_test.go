@@ -63,8 +63,8 @@ func TestBrowserPreferencesPatchAndFailure(t *testing.T) {
 		t.Fatal("guest homepage was not rolled back", homes)
 	}
 	s.account.lock()
-	if w := request(s, "GET", "/api/browser/preferences", "", "", true); w.Code != 423 {
-		t.Fatal("locked preferences accessible")
+	if w := request(s, "GET", "/api/browser/preferences", "", "", true); w.Code == http.StatusLocked {
+		t.Fatal("legacy account lock blocked browser preferences")
 	}
 }
 

@@ -14,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 func newTestAccount(t *testing.T) *localAccount {
@@ -116,17 +114,18 @@ func TestLocalAccountProfileAndAvatarPersistWithoutRekey(t *testing.T) {
 	}
 }
 
-func TestLocalAccountCorruptionCannotBecomeFirstRun(t *testing.T) {
+func TestCorruptLegacyAccountNoLongerBlocksTheWorkbench(t *testing.T) {
 	a := newTestAccount(t)
 	if err := os.WriteFile(a.path, []byte(`{"version":1}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadLocalAccount(filepath.Dir(a.path)); err == nil {
-		t.Fatal("corrupt account silently became setup/unlocked")
+	loaded, err := loadLocalAccount(filepath.Dir(a.path))
+	if err != nil || loaded.exists() {
+		t.Fatalf("corrupt legacy account still affects access: exists=%v err=%v", loaded.exists(), err)
 	}
 }
 
-func TestAccountLockBlocksRoutesAndCancelsAccess(t *testing.T) {
+func TestLegacyAccountLockDoesNotBlockRoutesOrCancelAccess(t *testing.T) {
 	s := testServer(t)
 	ctx, ok := s.account.access()
 	if !ok {
@@ -138,12 +137,12 @@ func TestAccountLockBlocksRoutesAndCancelsAccess(t *testing.T) {
 	}
 	select {
 	case <-ctx.Done():
+		t.Fatal("legacy account lock cancelled the local session")
 	default:
-		t.Fatal("active requests not cancelled")
 	}
 	for _, path := range []string{"/api/settings", "/api/terminals", "/api/vnc-credentials", "/api/claude-desktop/vnc-credentials", "/api/audio", "/api/audio/input"} {
-		if w = request(s, "GET", path, "", "", true); w.Code != 423 {
-			t.Fatal(path, w.Code)
+		if w = request(s, "GET", path, "", "", true); w.Code == http.StatusLocked {
+			t.Fatal(path, w.Code, w.Body.String())
 		}
 	}
 	if w = request(s, "GET", "/api/account", "", "", true); w.Code != 200 {
@@ -154,42 +153,7 @@ func TestAccountLockBlocksRoutesAndCancelsAccess(t *testing.T) {
 	}
 }
 
-func TestLockDisconnectsTerminalViewerWithoutEndingSession(t *testing.T) {
-	s := testServer(t)
-	term := &terminalSession{id: "keep", title: "ongoing work", history: []byte("still running"), clients: map[chan []byte]bool{}}
-	s.terminals.sessions = map[string]*terminalSession{term.id: term}
-	server := httptest.NewServer(s.handler())
-	defer server.Close()
-	s.origin = server.URL
-	headers := http.Header{"Origin": {server.URL}, "Cookie": {s.cookieName() + "=" + s.session}}
-	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/api/terminals/keep/stream", headers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ws.Close()
-	var marker struct {
-		Type string `json:"type"`
-	}
-	if err := ws.ReadJSON(&marker); err != nil || marker.Type != "history" {
-		t.Fatalf("history marker: %+v, %v", marker, err)
-	}
-	_, data, err := ws.ReadMessage()
-	if err != nil || string(data) != "still running" {
-		t.Fatal("viewer did not attach", err)
-	}
-	s.account.lock()
-	_ = ws.SetReadDeadline(time.Now().Add(time.Second))
-	if _, _, err = ws.ReadMessage(); err == nil {
-		t.Fatal("locked viewer retained its connection")
-	}
-	term.mu.Lock()
-	defer term.mu.Unlock()
-	if term.closed || string(term.history) != "still running" {
-		t.Fatal("locking destroyed the background terminal")
-	}
-}
-
-func TestLoginRequiresValidPasswordBeforeProtectedAPIs(t *testing.T) {
+func TestLegacyPasswordDoesNotGateProtectedAPIs(t *testing.T) {
 	s := testServer(t)
 	a := newTestAccount(t)
 	a.lock()
@@ -198,8 +162,8 @@ func TestLoginRequiresValidPasswordBeforeProtectedAPIs(t *testing.T) {
 	if w.Code != 400 {
 		t.Fatal(w.Code)
 	}
-	if w = request(s, "GET", "/api/settings", "", "", true); w.Code != 423 {
-		t.Fatal("wrong password granted access")
+	if w = request(s, "GET", "/api/settings", "", "", true); w.Code == http.StatusLocked {
+		t.Fatal("legacy password state gated the local API")
 	}
 	a.nextAttempt = time.Time{}
 	w = request(s, "POST", "/api/account/unlock", s.origin, `{"password":"initial-test-password"}`, true)

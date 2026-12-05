@@ -808,8 +808,19 @@ async function resizeDisplay(width, height, density) {
   return result;
 }
 let mutations = Promise.resolve();
+const mutationTimeoutMs = 30_000;
 function mutate(fn) {
-  const result = mutations.then(fn);
+  const result = mutations.then(async () => {
+    const watchdog = setTimeout(() => {
+      console.error("Browser controller mutation timed out; restarting");
+      process.exit(1);
+    }, mutationTimeoutMs);
+    try {
+      return await fn();
+    } finally {
+      clearTimeout(watchdog);
+    }
+  });
   mutations = result.catch(() => {});
   return result;
 }
@@ -923,6 +934,12 @@ const server = http.createServer(async (req, res) => {
     if (req.url === "/desktop-focus") {
       broadcastState(false, true);
       res.end('{"ok":true}');
+      return;
+    }
+    // Desktop keyboard/IME state is independent from browser tab mutations.
+    // Keep it available even while a page-automation operation is in flight.
+    if (req.url === "/ime" && input.target === "desktop") {
+      res.end(JSON.stringify(await nativeInput(input)));
       return;
     }
     if (req.url === "/upload-start" || req.url === "/upload-finish") {

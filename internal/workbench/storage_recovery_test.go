@@ -196,8 +196,8 @@ func TestStorageRecoveryKeepsAuthentication(t *testing.T) {
 		t.Fatal("unauthenticated recovery was admitted", response.Code)
 	}
 	s.account.lock()
-	if response := desktopRequestForTest(s, http.MethodPost, "/api/environment/storage/recover", []byte(`{}`)); response.Code != http.StatusLocked {
-		t.Fatal("locked account could recover storage", response.Code)
+	if response := desktopRequestForTest(s, http.MethodPost, "/api/environment/storage/recover", []byte(`{}`)); response.Code == http.StatusLocked {
+		t.Fatal("legacy account lock gated storage recovery", response.Code)
 	}
 	s.account.setKey(make([]byte, 32))
 	local := testServer(t)
@@ -324,8 +324,7 @@ func TestStorageRecoveryProductionStartupKeepsLoginAndDiagnostics(t *testing.T) 
 	}
 	call(http.MethodPost, "/api/session", fmt.Sprintf(`{"token":%q}`, entry.Fragment), http.StatusOK)
 	call(http.MethodGet, "/api/account", "", http.StatusOK)
-	call(http.MethodGet, "/api/status", "", http.StatusLocked)
-	call(http.MethodPost, "/api/account/unlock", `{"password":"synthetic-recovery-password"}`, http.StatusOK)
+	call(http.MethodGet, "/api/status", "", http.StatusOK)
 	var status struct {
 		Ready    bool                `json:"ready"`
 		Recovery storageRecoveryView `json:"storage_recovery"`

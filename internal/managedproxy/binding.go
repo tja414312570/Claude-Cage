@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
+	"github.com/Lee-xeo/Claude-Cage/internal/filelock"
 )
 
 const bindingFile = "binding.json"
@@ -85,16 +86,83 @@ func WriteBinding(profile string, b Binding) error {
 }
 
 // BoundRevision is the revision an instance applies for a proxy. It changes
-// with the proxy's node.
+// with the proxy's node, its chain, and the configuration of every node the
+// chain uses: refreshing a subscription in place keeps each node's id, but a
+// changed server, port or credential is still a different exit that must be
+// checked again.
 func BoundRevision(l Listener) string {
 	revision := "hub-" + l.ID + "-" + l.Node
-	if len(l.RouteHops) > 0 {
+	switch {
+	case l.Digest != "":
+		revision += "-" + l.Digest
+	case len(l.RouteHops) > 0:
 		// A changed chain is a new exit, as a changed node is.
 		b, _ := json.Marshal(l.RouteHops)
 		sum := sha256.Sum256(b)
 		revision += "-" + hex.EncodeToString(sum[:4])
 	}
 	return revision
+}
+
+// NodeDigest fingerprints the configuration of every node an exit uses,
+// entry to exit. Nodes are looked up by id, so a source refresh that keeps
+// ids but rewrites a node's server or credentials changes the digest.
+func (s Store) NodeDigest(l Listener) string {
+	type hop struct {
+		Node     string   `json:"node,omitempty"`
+		Relay    []string `json:"relay,omitempty"`
+		Strategy string   `json:"strategy,omitempty"`
+	}
+	hops := make([]hop, 0, len(l.RouteHops)+1)
+	if len(l.RouteHops) == 0 {
+		hops = append(hops, hop{Node: l.Node})
+	} else {
+		for _, h := range l.RouteHops {
+			if h.Relay != nil {
+				hops = append(hops, hop{Relay: append([]string(nil), h.Relay.NodeIDs...), Strategy: h.Relay.Strategy})
+			} else {
+				hops = append(hops, hop{Node: h.NodeID})
+			}
+		}
+	}
+	type node struct {
+		ID      string         `json:"id"`
+		Type    string         `json:"type,omitempty"`
+		Config  map[string]any `json:"config,omitempty"`
+		Missing bool           `json:"missing,omitempty"`
+	}
+	nodes := make([]node, 0, len(hops))
+	seen := map[string]bool{}
+	add := func(id string) {
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		if n, ok := s.Find(id); ok {
+			nodes = append(nodes, node{ID: id, Type: n.Type, Config: n.Config})
+			return
+		}
+		nodes = append(nodes, node{ID: id, Missing: true})
+	}
+	for _, h := range hops {
+		add(h.Node)
+		for _, id := range h.Relay {
+			add(id)
+		}
+	}
+	b, _ := json.Marshal(struct {
+		Hops  []hop  `json:"hops"`
+		Nodes []node `json:"nodes"`
+	}{hops, nodes})
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+// RevisionOf is BoundRevision evaluated against a store: it fills the
+// listener's node digest and returns the revision an instance would apply.
+func (s Store) RevisionOf(l Listener) string {
+	l.Digest = s.NodeDigest(l)
+	return BoundRevision(l)
 }
 
 // boundInfo is what a view keeps about the shared proxy it shows.
@@ -139,6 +207,7 @@ func boundView(b Binding, hub Store) (Store, error) {
 		view.bound = &boundInfo{hub: b.Hub, listener: Listener{ID: b.Proxy}, missing: true}
 		return view, nil
 	}
+	l.Digest = hub.NodeDigest(l)
 	view.Port, view.Auth, view.Selected, view.Revision = l.Port, l.Password, l.Node, BoundRevision(l)
 	// The exit's chain and IP rules belong to the exit, shared by every
 	// instance bound to it.
@@ -193,29 +262,11 @@ func checkBoundRunning(ctx context.Context, s Store) error {
 
 // LockHub takes the lock of the shared store at hub, which every Cage
 // process changing it takes: proxy management and the instances saving an
-// exit's IP rule. The lock is a file created exclusively; one older than any
-// operation is what a crashed process left.
+// exit's IP rule. The operating system releases the lock with a crashed
+// process, so it is never stolen by age.
 func LockHub(hub string) (func(), error) {
-	path := filepath.Join(hub, "hub.lock")
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			f.Close()
-			return func() { _ = os.Remove(path) }, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > 5*time.Minute {
-			_ = os.Remove(path)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, errors.New("代理管理正被另一个 Cage 操作使用，请稍后重试")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	return filelock.Acquire(context.Background(), filepath.Join(hub, "hub.lock"), 30*time.Second,
+		"代理管理正被另一个 Cage 操作使用")
 }
 
 // SaveBoundExitPolicy saves the IP rule of a bound instance's exit for the
