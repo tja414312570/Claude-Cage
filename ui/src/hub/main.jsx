@@ -98,7 +98,7 @@ function Hub() {
   }, []);
 
   useEffect(() => {
-    if (!appWindow) document.title = tr("Cage 全局管理");
+    if (!appWindow) document.title = tr("Cage 管理中心");
   });
   useEffect(() => {
     const sync = () => {
@@ -119,7 +119,7 @@ function Hub() {
     return (
       <main className="hub-start" role={state.error ? "alert" : "status"}>
         <img src={logo} alt="" width="56" height="56" />
-        <p>{state.error || tr("正在打开全局管理…")}</p>
+        <p>{state.error || tr("正在打开管理中心…")}</p>
       </main>
     );
   }
@@ -136,7 +136,7 @@ function Hub() {
   return (
     <div className="hub">
       <div className="hub-frame">
-      <nav className="hub-nav" aria-label={tr("全局管理")}>
+      <nav className="hub-nav" aria-label={tr("管理中心")}>
         <div className="hub-brand"><img src={logo} alt="" width="28" height="28" /><strong>Cage</strong></div>
         {pages.map(p => (
           <button key={p.id} className={`hub-nav-link ${page === p.id ? "selected" : ""}`} aria-current={page === p.id ? "page" : undefined}

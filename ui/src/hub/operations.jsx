@@ -73,7 +73,7 @@ export function OperationsPage() {
   return (
     <div className="hub-panel">
       <section className="hub-intro">
-        <p className="field-help">{tr("启动、停止、重启、复制和删除都会生成一个持久化操作。全局管理重启后，未完成的操作会标记为“已中断”。")}</p>
+        <p className="field-help">{tr("启动、停止、重启、复制和删除都会生成一个持久化操作。管理中心重启后，未完成的操作会标记为“已中断”。")}</p>
         <button className="icon-button" aria-label={tr("刷新")} title={tr("刷新")} onClick={load}><RefreshCw size={16} /></button>
       </section>
       {error && <p className="hub-error" role="alert">{error}</p>}

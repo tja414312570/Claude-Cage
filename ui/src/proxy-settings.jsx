@@ -1139,8 +1139,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
         <div className="section-title"><div className="proxy-heading"><h3>{tr("内置代理")}</h3></div></div>
         <div role="status" className="error-message proxy-bound-notice">
           {proxy.bound.missing
-            ? tr("这个实例绑定的代理已被删除，外网保持关闭。请在全局管理的实例管理中为它更换代理。")
-            : tr("这个实例的所有流量都经过全局管理中的代理“{0}”（本机端口 {1}）。节点、订阅和代理核心请在全局管理的代理管理中修改。", proxy.bound.name, proxy.bound.port)}
+            ? tr("这个实例绑定的代理已被删除，外网保持关闭。请在管理中心的实例管理中为它更换代理。")
+            : tr("这个实例的所有流量都经过管理中心中的代理“{0}”（本机端口 {1}）。节点、订阅和代理核心请在管理中心的代理管理中修改。", proxy.bound.name, proxy.bound.port)}
         </div>
         {!proxy.bound.missing && (
           <div className="proxy-summary">
@@ -1191,8 +1191,8 @@ export function ProxySettings({ status, onApplied, onConfirm, onDirty, onSetupSt
       {proxy.bound && (
         <div role="status" className="error-message proxy-bound-notice">
           {proxy.bound.missing
-            ? tr("这个实例绑定的代理已被删除，外网保持关闭。请在全局管理的实例管理中为它更换代理。")
-            : tr("这个实例的所有流量都经过全局管理中的代理“{0}”（本机端口 {1}）。节点、订阅和代理核心请在全局管理的代理管理中修改。", proxy.bound.name, proxy.bound.port)}
+            ? tr("这个实例绑定的代理已被删除，外网保持关闭。请在管理中心的实例管理中为它更换代理。")
+            : tr("这个实例的所有流量都经过管理中心中的代理“{0}”（本机端口 {1}）。节点、订阅和代理核心请在管理中心的代理管理中修改。", proxy.bound.name, proxy.bound.port)}
         </div>
       )}
       {!initializing && !proxy.bound && getClientContext().mode === "local" && <LocalConfigImport busy={busy} onImport={id => mutate("import-local", { id })} />}

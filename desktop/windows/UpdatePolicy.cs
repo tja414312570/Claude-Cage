@@ -29,7 +29,7 @@ internal static partial class UpdatePolicy
             !IsWorkbench(raw, url.Port) || url.Port <= 0 ||
             url.AbsolutePath != "/" || !url.Query.StartsWith("?t=", StringComparison.Ordinal) ||
             url.Query.Length <= 3 || url.Fragment.Length != 0)
-            throw new InvalidDataException("后台返回了无效的全局管理地址");
+            throw new InvalidDataException("后台返回了无效的管理中心地址");
         return url;
     }
 

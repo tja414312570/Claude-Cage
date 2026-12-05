@@ -307,7 +307,7 @@ export function MailPage() {
   const current = accounts.find(item => item.id === account);
   const oauthConfigured = Boolean(data?.oauth?.configured);
   return (
-    <div className="hub-panel hub-panel-wide hub-mail-page">
+    <div className="hub-panel hub-mail-page">
       <section className="hub-mail-toolbar">
         <div className="hub-mail-accounts">
           {accounts.map(item => (

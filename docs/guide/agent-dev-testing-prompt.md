@@ -124,7 +124,7 @@ $oldRecord = Get-Content (Join-Path $root 'hub\hub-control.json') -Raw | Convert
 $oldHub = (Get-Process -Id $oldRecord.pid -ErrorAction Stop).Path
 
 $oldHubUi = Get-Process Cage -ErrorAction SilentlyContinue |
-  Where-Object { $_.MainWindowTitle -eq 'Cage 全局管理' } |
+  Where-Object { $_.MainWindowTitle -eq 'Cage 管理中心' } |
   Select-Object -First 1
 
 & $oldHub hub stop
@@ -161,7 +161,7 @@ if (-not $record -or $record.pid -ne $newHub.Id) {
 }
 ```
 
-关闭旧 Hub UI，但只关闭标题为 `Cage 全局管理` 的旧进程。不要关闭 `cage-xx - Cage` 或 `cage-xx - Cage 设置`：
+关闭旧 Hub UI，但只关闭标题为 `Cage 管理中心` 的旧进程。不要关闭 `cage-xx - Cage` 或 `cage-xx - Cage 设置`：
 
 ```powershell
 if ($oldHubUi) {
@@ -569,7 +569,7 @@ padding: 7px 12px;
 Hub 重启后旧窗口会话失效，会出现：
 
 ```text
-全局管理的会话已失效
+管理中心的会话已失效
 ```
 
 这是预期行为。关闭旧 Hub 窗口并使用新入口重新打开。

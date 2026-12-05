@@ -42,7 +42,7 @@ type HubClient struct {
 // OpenHub opens a session with the running global management of root.
 func OpenHub(ctx context.Context, root string) (*HubClient, error) {
 	if !Running(root) {
-		return nil, errors.New("全局管理没有运行：请先运行 cage hub")
+		return nil, errors.New("管理中心没有运行：请先运行 cage hub")
 	}
 	r, err := readRecord(root)
 	if err != nil {
@@ -58,7 +58,7 @@ func OpenHub(ctx context.Context, root string) (*HubClient, error) {
 	}
 	u, err := url.Parse(launch.URL)
 	if err != nil || u.Query().Get("t") == "" {
-		return nil, errors.New("全局管理没有返回入口")
+		return nil, errors.New("管理中心没有返回入口")
 	}
 	if err := c.Do(ctx, http.MethodPost, "/api/session", map[string]string{"token": u.Query().Get("t")}, nil); err != nil {
 		return nil, err
@@ -87,7 +87,7 @@ func (c *HubClient) Do(ctx context.Context, method, path string, body, reply any
 	}
 	res, err := c.client.Do(req)
 	if err != nil {
-		return fmt.Errorf("全局管理没有响应：%w", err)
+		return fmt.Errorf("管理中心没有响应：%w", err)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))

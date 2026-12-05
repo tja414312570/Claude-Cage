@@ -154,7 +154,7 @@ func (rc *runCtx) mcpClient(ctx context.Context) (MCPClient, error) {
 		return rc.mcp.client, nil
 	}
 	if rc.e.MCP == nil {
-		return nil, errors.New("这个全局管理没有提供 MCP 服务")
+		return nil, errors.New("这个管理中心没有提供 MCP 服务")
 	}
 	client, err := rc.e.MCP(ctx)
 	if err != nil {

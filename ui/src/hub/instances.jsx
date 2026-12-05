@@ -1003,7 +1003,7 @@ export function InstancesPage({ onProxies }) {
   };
 
   return (
-    <div className={`hub-panel ${viewMode === "grid" ? "hub-instance-grid-panel" : ""}`}>
+    <div className="hub-panel">
       <section className="instances-overview">
         <p className="instances-subtitle">{tr("独立虚拟机、指纹和登录状态；每个实例绑定一个代理。")}</p>
         <div className="instances-primary-actions">

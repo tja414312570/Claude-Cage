@@ -1182,7 +1182,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request) {
 				return err
 			} else if shared {
 				if !cage.SharedBaseReady(base) {
-					return errors.New("全局基础环境尚未准备好，请先在全局管理中完成初始化")
+					return errors.New("全局基础环境尚未准备好，请先在管理中心中完成初始化")
 				}
 			} else if marker, err := os.Stat(filepath.Join(stateDir, ".agent-vm-base-version")); err != nil || !marker.Mode().IsRegular() || !limaInstanceReady(filepath.Join(stateDir, "lima", vmname.Template)) {
 				return errors.New("基础虚拟机尚未准备好，请先运行 cage setup")

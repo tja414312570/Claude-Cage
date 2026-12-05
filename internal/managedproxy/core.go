@@ -367,10 +367,10 @@ func Start(ctx context.Context, profile string, s Store) error {
 	if p, ok := s.Bound(); ok {
 		// The shared core belongs to proxy management; an instance only uses it.
 		if p.Missing {
-			return errors.New("实例绑定的代理已被删除，请在全局管理中为它选择代理")
+			return errors.New("实例绑定的代理已被删除，请在管理中心中为它选择代理")
 		}
 		if err := checkBoundRunning(ctx, s); err != nil {
-			return fmt.Errorf("代理“%s”没有运行，请在全局管理的代理管理中启动代理核心：%w", p.Name, err)
+			return fmt.Errorf("代理“%s”没有运行，请在管理中心的代理管理中启动代理核心：%w", p.Name, err)
 		}
 		return nil
 	}

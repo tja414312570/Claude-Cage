@@ -104,7 +104,7 @@ export function ProxiesPage({ initialTab = "", storageRoot = "" }) {
   };
 
   return (
-    <div className="hub-panel hub-panel-wide">
+    <div className="hub-panel">
       <section className="hub-section">
         <div className="hub-item-main">
           <span className={`hub-dot ${status.running ? "running" : proxies.length ? "unknown" : "stopped"}`} aria-hidden="true" />

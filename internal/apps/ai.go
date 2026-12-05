@@ -207,7 +207,7 @@ func (rc *runCtx) chat(ctx context.Context, params json.RawMessage) (any, error)
 	}
 	if p == nil {
 		if in.Provider == "" {
-			return nil, errors.New("还没有配置 AI 服务：请在全局管理的“应用 → AI 服务”里填写 API Key")
+			return nil, errors.New("还没有配置 AI 服务：请在管理中心的“应用 → AI 服务”里填写 API Key")
 		}
 		return nil, fmt.Errorf("没有 AI 服务“%s”", in.Provider)
 	}

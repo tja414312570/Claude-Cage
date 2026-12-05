@@ -46,13 +46,13 @@ func runHub(args []string, stdout, stderr io.Writer) int {
 		if err := hubserver.Stop(root); err != nil {
 			return fail(err)
 		}
-		fmt.Fprintln(stdout, "全局管理已停止。实例和代理核心保持原状。")
+		fmt.Fprintln(stdout, "管理中心已停止。实例和代理核心保持原状。")
 		return 0
 	case len(args) == 1 && args[0] == "status":
 		if hubserver.Running(root) {
-			fmt.Fprintln(stdout, "全局管理正在运行。")
+			fmt.Fprintln(stdout, "管理中心正在运行。")
 		} else {
-			fmt.Fprintln(stdout, "全局管理没有运行。")
+			fmt.Fprintln(stdout, "管理中心没有运行。")
 		}
 		return 0
 	case len(args) == 0 || len(args) == 1 && args[0] == "--json":
@@ -71,7 +71,7 @@ func runHub(args []string, stdout, stderr io.Writer) int {
 		if err := openWorkbench(address); err != nil {
 			return fail(err)
 		}
-		fmt.Fprintln(stdout, "已在浏览器中打开全局管理。")
+		fmt.Fprintln(stdout, "已在浏览器中打开管理中心。")
 		return 0
 	}
 	fmt.Fprintln(stderr, "Usage: cage hub [--json | status | stop | serve]")

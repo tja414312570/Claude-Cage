@@ -246,7 +246,7 @@ func (s *Server) Handler() http.Handler {
 		if !s.NoSession && strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/launch" && r.URL.Path != "/api/session" {
 			c, err := r.Cookie(cookieName)
 			if err != nil || !equalSecret(c.Value, s.session) {
-				http.Error(w, "请从 Cage 重新打开全局管理", http.StatusUnauthorized)
+				http.Error(w, "请从 Cage 重新打开管理中心", http.StatusUnauthorized)
 				return
 			}
 		}
@@ -287,7 +287,7 @@ func (s *Server) openSession(w http.ResponseWriter, r *http.Request) {
 			jsonReply(w, map[string]bool{"ok": true})
 			return
 		}
-		http.Error(w, "访问凭证无效，请从 Cage 重新打开全局管理。", http.StatusUnauthorized)
+		http.Error(w, "访问凭证无效，请从 Cage 重新打开管理中心。", http.StatusUnauthorized)
 		return
 	}
 	diagnostics.Log("info", "hub", "入口凭证已兑换："+r.UserAgent())
@@ -311,7 +311,7 @@ func listen(root string) (net.Listener, int, error) {
 	}
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
-		return nil, 0, fmt.Errorf("无法在本机回环地址上监听全局管理端口：%w", err)
+		return nil, 0, fmt.Errorf("无法在本机回环地址上监听管理中心端口：%w", err)
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	data, _ := json.Marshal(map[string]int{"port": port})
@@ -331,7 +331,7 @@ func Serve(root, exe string) error {
 	lock, err := workbench.LockFile(filepath.Join(dir, lockName))
 	if err != nil {
 		if errors.Is(err, workbench.ErrLocked) {
-			return errors.New("全局管理已经在运行")
+			return errors.New("管理中心已经在运行")
 		}
 		return err
 	}
@@ -361,7 +361,7 @@ func Serve(root, exe string) error {
 	// Recover jobs a previous Hub process left running before serving.
 	s.operations()
 	if s.NoSession {
-		diagnostics.Log("warn", "hub", "测试模式：全局管理不检查会话，本机任何浏览器都能直接打开")
+		diagnostics.Log("warn", "hub", "测试模式：管理中心不检查会话，本机任何浏览器都能直接打开")
 	}
 	record, _ := json.Marshal(Record{Port: port, Token: s.token, PID: os.Getpid()})
 	if err := managedproxy.Write(filepath.Join(dir, controlFile), record); err != nil {

@@ -45,7 +45,7 @@ type Binding struct {
 
 // ErrBound is returned for a change an instance cannot make to the proxy it
 // shares with other instances.
-var ErrBound = errors.New("此实例的代理由全局管理中的代理管理统一配置，请在那里修改")
+var ErrBound = errors.New("此实例的代理由管理中心中的代理管理统一配置，请在那里修改")
 
 // ErrBoundAccountExit is returned for a per-account exit of a bound instance:
 // every program of an instance leaves through its one proxy.

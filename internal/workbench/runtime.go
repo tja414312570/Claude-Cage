@@ -589,7 +589,7 @@ func (s *Server) startEnvironmentDisk(syncTimezone, rebuild bool) error {
 		return err
 	} else if shared && !containerenv.Configured(s.profile) && !s.limaEnvironmentPrepared() {
 		// The instance never builds a base of its own.
-		return fmt.Errorf("全局基础环境尚未准备好（%s），请先在全局管理中完成初始化", filepath.Base(base))
+		return fmt.Errorf("全局基础环境尚未准备好（%s），请先在管理中心中完成初始化", filepath.Base(base))
 	}
 	if !containerenv.Configured(s.profile) && !s.limaEnvironmentPrepared() {
 		s.setMessage("首次准备 Linux 环境与开发工具，可能需要数分钟…")

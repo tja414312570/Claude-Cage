@@ -29,7 +29,7 @@ async function uploadZip(file) {
   try {
     response = await fetch("/api/apps/upload", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/zip" }, body: file });
   } catch {
-    throw new Error(translate("全局管理服务没有响应。请运行 cage hub 重新打开。"));
+    throw new Error(translate("管理中心服务没有响应。请运行 cage hub 重新打开。"));
   }
   if (!response.ok) throw new Error(localizeBackendMessage((await response.text()).trim(), translate));
   return response.json();
@@ -276,7 +276,7 @@ export function AppWindowPage({ name, actionId }) {
       </header>
       {notice && <p className="hub-notice" role="status">{notice}</p>}
       {!ready
-        ? <p className="hub-warning">{tr("请先在全局管理的应用中心里确认权限并启用这个应用。")}</p>
+        ? <p className="hub-warning">{tr("请先在管理中心的应用中心里确认权限并启用这个应用。")}</p>
         : runId
           ? <RunDetail key={runId} id={runId} onBack={noForm ? start : () => setRunId("")} backLabel={tr("再次运行")} />
           : noForm

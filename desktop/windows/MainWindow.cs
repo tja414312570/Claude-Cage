@@ -66,7 +66,7 @@ internal sealed class MainWindow : Form
         Text = WindowTitle();
         WriteWindowRecord();
         if (settingsMode) message.Text = InterfaceLanguage.Text("正在打开实例设置…");
-        else if (hubMode) message.Text = InterfaceLanguage.Text("正在打开 Cage 全局管理…");
+        else if (hubMode) message.Text = InterfaceLanguage.Text("正在打开 Cage 管理中心…");
         chrome = LoadSavedAppearance() ?? WindowChrome.SystemDefault();
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = chrome.Background;
@@ -201,7 +201,7 @@ internal sealed class MainWindow : Form
             var settingsTitle = string.IsNullOrWhiteSpace(settingsName) ? settingsInstance : settingsName;
             return $"{settingsTitle} - {InterfaceLanguage.Text("Cage 设置")}";
         }
-        if (hubMode) return InterfaceLanguage.Text("Cage 全局管理");
+        if (hubMode) return InterfaceLanguage.Text("Cage 管理中心");
         var name = RegistryInstanceName() ?? Environment.GetEnvironmentVariable("CAGE_INSTANCE_NAME");
         if (string.IsNullOrWhiteSpace(name)) return controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
         var appTitle = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
@@ -997,7 +997,7 @@ internal sealed class MainWindow : Form
                 case "openAppWindow":
                 {
                     // Only global management opens these, and only on its own origin.
-                    if (!hubMode || webEnvironment == null) throw new InvalidOperationException("只有全局管理可以打开应用窗口");
+                    if (!hubMode || webEnvironment == null) throw new InvalidOperationException("只有管理中心可以打开应用窗口");
                     var path = request.Text("path");
                     if (path.Length is 0 or > 512 || path[0] != '/' || path.StartsWith("//") || path.Contains('\\') || path.Any(char.IsControl))
                         throw new InvalidDataException("窗口地址无效");

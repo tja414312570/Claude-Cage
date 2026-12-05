@@ -11,14 +11,14 @@ export async function hubApi(path, body, method) {
   try {
     response = await fetch("/api" + path, options);
   } catch {
-    throw new Error(translate("全局管理服务没有响应。请运行 cage hub 重新打开。"));
+    throw new Error(translate("管理中心服务没有响应。请运行 cage hub 重新打开。"));
   }
   if (!response.ok) {
     const text = (await response.text()).trim();
     let payload = null;
     try { payload = JSON.parse(text); } catch {}
     const error = new Error(response.status === 401
-      ? translate("全局管理的会话已失效。请运行 cage hub 重新打开。")
+      ? translate("管理中心的会话已失效。请运行 cage hub 重新打开。")
       : payload?.code === "settings_locked" ? translate("另一个实例的设置尚未保存。请先完成或关闭那个设置窗口。")
       : payload?.error ? localizeBackendMessage(payload.error, translate)
       : text ? localizeBackendMessage(text, translate) : translate("请求失败（HTTP {0}）", response.status));
@@ -41,7 +41,7 @@ export async function hubUpload(path, file) {
       body: file,
     });
   } catch {
-    throw new Error(translate("全局管理服务没有响应。请运行 cage hub 重新打开。"));
+    throw new Error(translate("管理中心服务没有响应。请运行 cage hub 重新打开。"));
   }
   if (!response.ok) {
     const text = (await response.text()).trim();

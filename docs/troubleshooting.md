@@ -30,9 +30,9 @@
 
 ## 没有账户、登录或解锁页面
 
-这是当前本机版的正常行为。Cage 不再使用应用账户或密码，旧版留下的 `account.json` 不会阻止全局管理、初始化、实例启动或工作台打开。全局管理和工作台仍要求从 Cage 生成的一次性启动地址进入，并校验 Host、Origin 和会话 Cookie；不要通过关闭这些检查来处理访问问题。
+这是当前本机版的正常行为。Cage 不再使用应用账户或密码，旧版留下的 `account.json` 不会阻止管理中心、初始化、实例启动或工作台打开。管理中心和工作台仍要求从 Cage 生成的一次性启动地址进入，并校验 Host、Origin 和会话 Cookie；不要通过关闭这些检查来处理访问问题。
 
-如果提示“请从 Cage 重新打开全局管理/工作台”，请从 Cage 页面或 `cage hub`、`cage instance open` 重新获取入口，而不是寻找账户登录按钮。需要备份时，完整保留配置目录、`password-vault.json`、`local-secret.key` 和虚拟磁盘；这些文件包含本机访问所需的私有数据。
+如果提示“请从 Cage 重新打开管理中心/工作台”，请从 Cage 页面或 `cage hub`、`cage instance open` 重新获取入口，而不是寻找账户登录按钮。需要备份时，完整保留配置目录、`password-vault.json`、`local-secret.key` 和虚拟磁盘；这些文件包含本机访问所需的私有数据。
 
 ## 主机 Git 设置与裸仓库
 

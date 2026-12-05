@@ -25,7 +25,7 @@ func readRecord(root string) (Record, error) {
 		return r, err
 	}
 	if json.Unmarshal(b, &r) != nil || r.Port < 1 || len(r.Token) != 64 {
-		return r, errors.New("全局管理的连接记录无效")
+		return r, errors.New("管理中心的连接记录无效")
 	}
 	return r, nil
 }
@@ -70,7 +70,7 @@ func EntryURL(ctx context.Context, root, exe string) (string, error) {
 			return cmd
 		})
 		if err != nil {
-			return "", fmt.Errorf("无法启动全局管理：%w", err)
+			return "", fmt.Errorf("无法启动管理中心：%w", err)
 		}
 	}
 	deadline := time.Now().Add(15 * time.Second)
@@ -86,7 +86,7 @@ func EntryURL(ctx context.Context, root, exe string) (string, error) {
 			}
 		}
 		if time.Now().After(deadline) || ctx.Err() != nil {
-			return "", errors.New("全局管理没有就绪，请查看 hub/logs 中的日志")
+			return "", errors.New("管理中心没有就绪，请查看 hub/logs 中的日志")
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
@@ -114,7 +114,7 @@ func Stop(root string) error {
 	deadline := time.Now().Add(5 * time.Second)
 	for Running(root) {
 		if time.Now().After(deadline) {
-			return errors.New("全局管理没有退出")
+			return errors.New("管理中心没有退出")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}

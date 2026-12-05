@@ -56,7 +56,7 @@ func runApp(args []string, stdout, stderr io.Writer) int {
 		}
 		state := "可用"
 		if !v.Granted {
-			state = "待在全局管理里确认权限"
+			state = "待在管理中心里确认权限"
 		}
 		fmt.Fprintf(stdout, "%s %s 从 %s 热加载，%s\n", v.Name, v.Version, v.Linked, state)
 		return 0

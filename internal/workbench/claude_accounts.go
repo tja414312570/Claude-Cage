@@ -249,7 +249,7 @@ func (list *claudeAccountList) assignNumbers() error {
 // errOneClaudeAccount: an instance bound to a shared proxy has one Claude
 // account, as all of its traffic leaves through one proxy. More accounts
 // take more instances.
-var errOneClaudeAccount = errors.New("每个实例只使用一个 Claude 账号；需要另一个账号时，请在全局管理中新建实例")
+var errOneClaudeAccount = errors.New("每个实例只使用一个 Claude 账号；需要另一个账号时，请在管理中心中新建实例")
 
 func (s *Server) saveClaudeAccounts(list claudeAccountList) error {
 	if _, bound, err := managedproxy.ReadBinding(s.profile); err != nil {

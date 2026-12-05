@@ -233,7 +233,7 @@ func (e *Engine) load() {
 		}
 		if r.State == StateRunning {
 			r.State = StateInterrupted
-			r.Error = "全局管理在运行结束前停止"
+			r.Error = "管理中心在运行结束前停止"
 			if r.Ended.IsZero() {
 				r.Ended = time.Now().UTC()
 			}

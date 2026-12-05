@@ -174,7 +174,7 @@ export function InstanceSettingsPage({ id }) {
     setError("");
     try {
       const reply = await hubApi("/instances", { action, instance: id });
-      if (reply?.operation_id) setNotice(tr("操作已开始，可在全局管理“操作”页查看。"));
+      if (reply?.operation_id) setNotice(tr("操作已开始，可在管理中心“操作”页查看。"));
     } catch (e) {
       setError(e.message);
     } finally {
@@ -188,7 +188,7 @@ export function InstanceSettingsPage({ id }) {
     setError("");
     try {
       const reply = await hubApi("/instances", { action: "clone", instance: id, name: cloneName.trim(), proxy: cloneProxy });
-      if (reply?.operation_id) setNotice(tr("操作已开始，可在全局管理“操作”页查看。"));
+      if (reply?.operation_id) setNotice(tr("操作已开始，可在管理中心“操作”页查看。"));
     } catch (e) {
       setError(e.message);
     } finally {

@@ -27,7 +27,7 @@ func retiredRouteCheck(profile string) error {
 
 func (p Store) checkApplied(profile, endpoint, revision string) error {
 	if p.bound != nil && p.bound.missing {
-		return errors.New("实例绑定的代理已被删除，请在全局管理中为它选择代理；外网保持关闭")
+		return errors.New("实例绑定的代理已被删除，请在管理中心中为它选择代理；外网保持关闭")
 	}
 	if _, ok := p.Find(p.Selected); !ok {
 		return errors.New("尚未选择代理节点，请在网络与代理中添加来源并选择节点")

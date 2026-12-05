@@ -14,7 +14,7 @@ import (
 
 // errSharedBaseMissing: the profile copies its environment from the shared
 // base template, which is not built yet.
-var errSharedBaseMissing = errors.New("全局基础环境尚未准备好，请先在全局管理中完成初始化")
+var errSharedBaseMissing = errors.New("全局基础环境尚未准备好，请先在管理中心中完成初始化")
 
 // sharedBase is the base profile this Cage profile copies its environment
 // from (cage.SharedBaseEnv), or "" when it uses its own base template.

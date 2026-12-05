@@ -51,11 +51,11 @@ func newOperationRunner(root string) *operationRunner {
 func (s *Server) operations() *operationRunner {
 	s.opsOnce.Do(func() {
 		s.ops = newOperationRunner(s.Root)
-		n, err := s.ops.store.InterruptUnfinished("Cage 全局管理已重启，操作被中断；请核对实例状态")
+		n, err := s.ops.store.InterruptUnfinished("Cage 管理中心已重启，操作被中断；请核对实例状态")
 		if err != nil {
 			diagnostics.Log("warn", "hub", "读取未完成操作："+err.Error())
 		} else if n > 0 {
-			diagnostics.Log("warn", "hub", fmt.Sprintf("有 %d 个操作因全局管理重启被中断", n))
+			diagnostics.Log("warn", "hub", fmt.Sprintf("有 %d 个操作因管理中心重启被中断", n))
 		}
 	})
 	return s.ops

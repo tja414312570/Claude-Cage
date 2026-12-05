@@ -149,7 +149,7 @@ export function SystemPage({ hub, onLanguage }) {
             {languages.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
           </select>
         </label>
-        <p className="field-help">{tr("全局管理与 Cage 桌面应用使用同一个界面语言设置。")}</p>
+        <p className="field-help">{tr("管理中心与 Cage 桌面应用使用同一个界面语言设置。")}</p>
         {error && <p className="hub-error" role="alert">{error}</p>}
       </section>
       <section className="hub-section">

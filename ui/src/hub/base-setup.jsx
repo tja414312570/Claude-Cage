@@ -198,7 +198,7 @@ export function BaseProgress({ base, load, proxy, onReady }) {
           : <button className={base.ready ? "quiet-button" : "primary"} disabled={busy || !proxy} title={proxy ? undefined : tr("请先选择代理")} onClick={() => base.ready ? setConfirmRebuild(true) : act({ action: "build", proxy })}>
               <Play size={14} />{base.ready ? tr("重新构建基础环境") : base.error ? tr("继续构建") : tr("开始构建")}
             </button>}
-        {base.ready && !base.building && onReady && <button className="primary" onClick={onReady}>{tr("进入全局管理")}</button>}
+        {base.ready && !base.building && onReady && <button className="primary" onClick={onReady}>{tr("进入管理中心")}</button>}
       </div>
       {confirmRebuild && (
         <Modal
