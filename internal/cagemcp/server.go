@@ -97,11 +97,18 @@ type TargetCaller func(ctx context.Context, configPath string, target workbench.
 type Requester func(ctx context.Context, configPath string, target workbench.AgentTarget, method, path string, input io.Reader, contentType, output string) (workbench.AgentResponse, error)
 
 // LocalCaller calls the instance's own controller.
+// LocalCaller runs a local workload operation. Browser operations on an
+// instance whose controller was started by another Cage build go to that
+// controller's own browser API, as global management does; nothing is
+// restarted or replaced.
 func LocalCaller(ctx context.Context, configPath, operation string, input json.RawMessage) (json.RawMessage, error) {
-	return workbench.AgentCallTarget(ctx, configPath, workbench.AgentTarget{Scope: "local"}, operation, input)
+	return hubserver.AgentCall(ctx, configPath, operation, input)
 }
 
 func LocalTargetCaller(ctx context.Context, configPath string, target workbench.AgentTarget, operation string, input json.RawMessage) (json.RawMessage, error) {
+	if target.Scope == "local" && target.Connection == "" {
+		return hubserver.AgentCall(ctx, configPath, operation, input)
+	}
 	return workbench.AgentCallTarget(ctx, configPath, target, operation, input)
 }
 
@@ -121,6 +128,9 @@ type Server struct {
 	TargetCall TargetCaller
 	Request    Requester
 	DialSocket SocketDialer
+	// Hub reaches the running global management for the hub_app_* tools;
+	// nil opens a session with the Hub of Root.
+	Hub func(ctx context.Context) (HubAPI, error)
 
 	terminals terminalBridges
 }
@@ -161,6 +171,10 @@ func (s *Server) build() *mcp.Server {
 	s.registerBrowserTools(server)
 	s.registerTerminalTools(server)
 	s.registerDesktopTools(server)
+	s.registerWindowTools(server)
+	if s.Root != "" || s.Hub != nil {
+		s.registerHubAppTools(server)
+	}
 	return server
 }
 
@@ -456,6 +470,11 @@ type typeInput struct {
 	Tab      string `json:"tab,omitempty"`
 	Text     string `json:"text" jsonschema:"text to insert into the focused field; click the field first"`
 }
+type activateInput struct {
+	Instance string `json:"instance,omitempty"`
+	Tab      string `json:"tab"`
+	Show     bool   `json:"show,omitempty" jsonschema:"also switch the instance's Cage window to the browser and show this tab"`
+}
 type keyInput struct {
 	Instance  string   `json:"instance,omitempty"`
 	Tab       string   `json:"tab,omitempty"`
@@ -466,6 +485,8 @@ type scrollInput struct {
 	Instance string `json:"instance,omitempty"`
 	Tab      string `json:"tab,omitempty"`
 	DeltaY   int    `json:"delta_y" jsonschema:"pixels to scroll down (positive) or up (negative), at most 5000"`
+	X        *int   `json:"x,omitempty" jsonschema:"where the wheel turns, from browser_snapshot; scroll a menu or panel by pointing at it. Default is the page's top-left corner"`
+	Y        *int   `json:"y,omitempty"`
 }
 
 func (s *Server) browser(ctx context.Context, instance, action string, input any) (json.RawMessage, error) {
@@ -509,8 +530,23 @@ func (s *Server) registerBrowserTools(server *mcp.Server) {
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}, nil, nil
 		})
+	mcp.AddTool(server, &mcp.Tool{Name: "browser_activate", Description: "Switch to a tab. Other browser tools act on the active tab unless told a tab. " +
+		"With show, the instance's Cage window also switches to the browser and shows this tab, so the user sees it."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in activateInput) (*mcp.CallToolResult, any, error) {
+			if in.Tab == "" {
+				return nil, nil, errors.New("tab is required")
+			}
+			body := map[string]any{"id": in.Tab}
+			if in.Show {
+				body["focus"] = true
+			}
+			data, err := s.browser(ctx, in.Instance, "activate", body)
+			if err != nil {
+				return nil, nil, err
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(data)}}}, nil, nil
+		})
 	for _, action := range []struct{ name, op, description string }{
-		{"browser_activate", "activate", "Switch to a tab. Other browser tools act on the active tab unless told a tab."},
 		{"browser_close", "close", "Close a tab."},
 		{"browser_back", "back", "Go back in a tab's history."},
 		{"browser_forward", "forward", "Go forward in a tab's history."},
@@ -519,7 +555,7 @@ func (s *Server) registerBrowserTools(server *mcp.Server) {
 		action := action
 		mcp.AddTool(server, &mcp.Tool{Name: action.name, Description: action.description},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in tabInput) (*mcp.CallToolResult, any, error) {
-				if in.Tab == "" && (action.op == "activate" || action.op == "close") {
+				if in.Tab == "" && action.op == "close" {
 					return nil, nil, errors.New("tab is required")
 				}
 				data, err := s.browser(ctx, in.Instance, action.op, map[string]string{"id": in.Tab})
@@ -579,9 +615,13 @@ func (s *Server) registerBrowserTools(server *mcp.Server) {
 		func(ctx context.Context, _ *mcp.CallToolRequest, in keyInput) (*mcp.CallToolResult, any, error) {
 			return s.automation(ctx, in.Instance, map[string]any{"id": in.Tab, "op": "key", "key": in.Key, "modifiers": in.Modifiers})
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "browser_scroll", Description: "Scroll the tab's page by a number of pixels."},
+	mcp.AddTool(server, &mcp.Tool{Name: "browser_scroll", Description: "Scroll the tab by a number of pixels, at x,y when given (to scroll an open menu or panel instead of the page)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in scrollInput) (*mcp.CallToolResult, any, error) {
-			return s.automation(ctx, in.Instance, map[string]any{"id": in.Tab, "op": "scroll", "deltaY": in.DeltaY})
+			body := map[string]any{"id": in.Tab, "op": "scroll", "deltaY": in.DeltaY}
+			if in.X != nil && in.Y != nil {
+				body["x"], body["y"] = *in.X, *in.Y
+			}
+			return s.automation(ctx, in.Instance, body)
 		})
 }
 

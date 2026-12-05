@@ -76,6 +76,8 @@ type Engine struct {
 	AI   *http.Client
 	// Catalog replaces the built-in offline catalog in tests.
 	Catalog fs.FS
+	// MCP opens an MCP session for apps with the mcp permission.
+	MCP MCPConnector
 
 	mu    sync.Mutex
 	runs  map[string]*Run
@@ -187,6 +189,9 @@ type Run struct {
 	Logs         int             `json:"logs"`
 	LogTruncated bool            `json:"logs_truncated,omitempty"`
 	Instances    []string        `json:"instances"`
+	// Status is what a running app says it is doing or waiting for
+	// (cage.status); the app window shows it prominently.
+	Status string `json:"status,omitempty"`
 
 	cancel   context.CancelFunc
 	logs     []LogEntry
@@ -442,7 +447,7 @@ func (e *Engine) StartRun(name, actionID string, inputs map[string]any) (Run, er
 	if !view.Enabled {
 		return Run{}, errors.New("应用已停用")
 	}
-	dir := e.dir("installed", name)
+	dir := e.appDir(name)
 	m, err := LoadManifest(dir)
 	if err != nil {
 		return Run{}, err
@@ -562,6 +567,7 @@ func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any) (
 // canceled or times out.
 func (e *Engine) drive(ctx context.Context, cancel context.CancelFunc, rc *runCtx, proc *Process, start message) {
 	defer cancel()
+	defer rc.closeMCP()
 	w := newWire(proc.Stdout, proc.Stdin)
 	if err := w.send(start); err != nil {
 		proc.Kill()
@@ -616,6 +622,10 @@ func (e *Engine) drive(ctx context.Context, cancel context.CancelFunc, rc *runCt
 				}(m)
 			case "log":
 				e.log(rc.run, m.Level, m.Text)
+			case "status":
+				e.mu.Lock()
+				rc.run.Status = limitText(e.redactRun(rc.run, m.Text), 500)
+				e.mu.Unlock()
 			case "step":
 				e.step(rc.run, m)
 			case "done":
@@ -770,6 +780,7 @@ func (e *Engine) finish(r *Run, result json.RawMessage, errText, stack, state st
 	}
 	r.State = state
 	r.Ended = time.Now().UTC()
+	r.Status = ""
 	r.Error = limitText(e.redactRun(r, errText), 16<<10)
 	r.Stack = limitText(e.redactRun(r, stack), 64<<10)
 	if result != nil {

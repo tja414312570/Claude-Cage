@@ -117,6 +117,46 @@ func TestGoogleOAuthStartUsesLoopbackPKCEAndGmailReadScope(t *testing.T) {
 	}
 }
 
+func TestSanitizeMailHTMLKeepsFormattingAndDropsActiveContent(t *testing.T) {
+	clean := sanitizeMailHTML(`<html><head><style>p{color:red}</style></head><body>
+		<p onclick="steal()">Hello <strong>world</strong></p>
+		<script>alert('hidden')</script>
+		<a href="javascript:alert(1)">bad</a>
+		<a href="https://example.test/x?a=1" style="color:red">good</a>
+		<img src="https://tracker.test/pixel.gif" alt="pixel">
+		<iframe src="https://evil.test"></iframe>
+		<blockquote>quoted</blockquote>
+	</body></html>`)
+	for _, want := range []string{"<p>Hello <strong>world</strong></p>", `href="https://example.test/x?a=1"`, `target="_blank"`, `rel="noreferrer noopener"`, "<blockquote>quoted</blockquote>"} {
+		if !strings.Contains(clean, want) {
+			t.Fatalf("sanitized HTML lost %q: %s", want, clean)
+		}
+	}
+	for _, unwanted := range []string{"script", "style", "onclick", "javascript:", "tracker.test", "evil.test", "alert", "color:red", "<img"} {
+		if strings.Contains(clean, unwanted) {
+			t.Fatalf("sanitized HTML kept %q: %s", unwanted, clean)
+		}
+	}
+}
+
+func TestSanitizeMailHTMLKeepsOnlyInlineImages(t *testing.T) {
+	png := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n"))
+	clean := sanitizeMailHTML(`<p><img src="` + png + `" alt="logo"><img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="></p>`)
+	if !strings.Contains(clean, `src="`+png+`"`) || !strings.Contains(clean, `alt="logo"`) {
+		t.Fatalf("inline image was dropped: %s", clean)
+	}
+	if strings.Contains(clean, "svg") || strings.Count(clean, "<img") != 1 {
+		t.Fatalf("svg image survived sanitizing: %s", clean)
+	}
+}
+
+func TestSanitizeMailHTMLClosesUnbalancedTags(t *testing.T) {
+	clean := sanitizeMailHTML(`<div><p>text<b>bold`)
+	if clean != "<div><p>text<b>bold</b></p></div>" {
+		t.Fatalf("unbalanced HTML = %q", clean)
+	}
+}
+
 func TestGoogleCloudConsoleButtonsUseTheSystemBrowser(t *testing.T) {
 	s, _ := testServer(t)
 	var opened string

@@ -55,6 +55,7 @@ func (e *Engine) CatalogList() ([]CatalogEntry, error) {
 		return nil, err
 	}
 	out := []CatalogEntry{}
+	seen := map[string]bool{}
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -64,12 +65,13 @@ func (e *Engine) CatalogList() ([]CatalogEntry, error) {
 			continue
 		}
 		m, err := ParseManifest(data)
-		if err != nil || m.Name != entry.Name() {
+		if err != nil || seen[m.Name] {
 			continue
 		}
+		seen[m.Name] = true
 		c := CatalogEntry{Name: m.Name, Title: m.Title(), Version: m.Version, Description: m.Description, Author: m.Author,
 			Permissions: append([]string{}, m.Permissions...), Network: append([]string{}, m.Network...)}
-		if have, err := LoadManifest(e.dir("installed", m.Name)); err == nil {
+		if have, err := LoadManifest(e.appDir(m.Name)); err == nil {
 			c.Installed = have.Version
 		}
 		out = append(out, c)
@@ -83,12 +85,33 @@ func (e *Engine) InstallCatalog(name string) (AppView, error) {
 	if !appName.MatchString(name) {
 		return AppView{}, errors.New("应用名称无效")
 	}
-	sub, err := fs.Sub(e.catalog(), name)
+	// A catalog folder may be named for people (e.g. "mcp功能测试"); the app
+	// is found by the name in its app.json.
+	cat := e.catalog()
+	folder := ""
+	entries, err := fs.ReadDir(cat, ".")
 	if err != nil {
 		return AppView{}, err
 	}
-	if _, err := fs.Stat(sub, ManifestFile); err != nil {
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		data, err := fs.ReadFile(cat, entry.Name()+"/"+ManifestFile)
+		if err != nil {
+			continue
+		}
+		if m, err := ParseManifest(data); err == nil && m.Name == name {
+			folder = entry.Name()
+			break
+		}
+	}
+	if folder == "" {
 		return AppView{}, fmt.Errorf("离线市场没有应用“%s”", name)
+	}
+	sub, err := fs.Sub(cat, folder)
+	if err != nil {
+		return AppView{}, err
 	}
 	files := map[string][]byte{}
 	err = fs.WalkDir(sub, ".", func(p string, d fs.DirEntry, err error) error {
@@ -269,6 +292,12 @@ func (e *Engine) install(files map[string][]byte, source string) (AppView, error
 			return AppView{}, fmt.Errorf("操作“%s”：%w", a.ID, err)
 		}
 	}
+	return e.commit(m, staging, source)
+}
+
+// commit replaces installed/<name> with staging and records the source. The
+// previous version moves to removed/ and comes back if anything fails.
+func (e *Engine) commit(m Manifest, staging, source string) (AppView, error) {
 	e.mu.Lock()
 	e.load()
 	if e.appBusyLocked(m.Name) {

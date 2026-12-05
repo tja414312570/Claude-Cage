@@ -186,6 +186,7 @@ WebSockets. The tool list is in [MCP](guide/mcp.md).
 | --- | --- | --- |
 | Instances | `instance_*` | `instances.Manager`; `instance_batch_create` uses `hubserver.BatchCreateInstances` (the Hub's `batch-create`); `instance_batch_delete` stops then deletes each instance like the Hub page; `instance_open` uses `hubserver.LaunchDesktopShell` (`CAGE_DESKTOP_SHELL`); focus/topmost/close-window are `native.submit` actions `focusWindow`, `topmostWindow`, `quitNow` |
 | Proxies | `proxy_*` | proxy hub manager; `proxy_batch_create` / `proxy_batch_delete` use `Hub.CreateNodes` / `Hub.DeleteMany` (one transaction, one core reload) |
+| Apps | `hub_app_*`, `hub_ai_providers` | Hub application engine and authenticated `/api/apps` routes; `hub_app_menus` / `hub_app_menu_data` expose enabled apps' manifest menus and their declared store columns |
 | Debian | `guest_exec` | `guest.exec` → `POST /api/guest/exec`: `timeout` kill, bounded stdout/stderr, quoted cwd/env, no command allow-list |
 | Terminals | `terminal_*` | `terminals.create` / `terminals.close` and `/api/terminals/{id}/stream` |
 | Desktops | `app_*`, `claude_desktop_*`, `desktop_instance_*`, `desktop_screenshot`, `desktop_input` | `desktop-apps.*`, `claude-desktop.*`, `desktop-instances.*`, the authenticated `/api/vnc` gateway |

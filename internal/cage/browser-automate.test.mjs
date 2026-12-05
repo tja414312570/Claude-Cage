@@ -79,6 +79,50 @@ test("snapshot evaluates a fixed function and never caller code", async () => {
   await assert.rejects(automate(failing.cdp, "s", { op: "snapshot" }));
 });
 
+// Runs the snapshot's page function against a minimal page holding a
+// password field with nothing but its typed value to name it.
+test("snapshot never names a password field by what was typed into it", async () => {
+  const { cdp, calls } = fake({ "Runtime.evaluate": () => ({ result: { value: { elements: [] } } }) });
+  await automate(cdp, "s", { op: "snapshot" });
+  const rect = { left: 10, top: 10, right: 210, bottom: 40, width: 200, height: 30 };
+  const field = (props) => ({ disabled: false, getBoundingClientRect: () => rect, getAttribute: () => null, innerText: "", title: "", name: "", placeholder: "", ...props });
+  const fields = [
+    field({ tagName: "INPUT", type: "password", value: "ixBwvfC7*u$vc2Yr" }),
+    field({ tagName: "INPUT", type: "password", value: "hunter2", placeholder: "确认密码" }),
+    field({ tagName: "INPUT", type: "text", value: "alice" }),
+  ];
+  const page = {
+    document: { querySelectorAll: () => fields, body: { innerText: "" }, title: "t", documentElement: { scrollHeight: 100 } },
+    getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+    innerWidth: 800, innerHeight: 600, scrollY: 0, location: { href: "https://a.example/" },
+  };
+  const run = new Function(...Object.keys(page), `return ${calls[0].params.expression};`);
+  const out = run(...Object.values(page));
+  const dump = JSON.stringify(out);
+  assert.ok(!dump.includes("ixBwvfC7") && !dump.includes("hunter2"), dump);
+  assert.equal(out.elements[0].secret, true);
+  assert.equal(out.elements[0].label, "");
+  assert.equal(out.elements[1].label, "确认密码");
+  assert.equal(out.elements[2].label, "alice");
+});
+
+test("snapshot reports the state of role=checkbox elements", async () => {
+  const { cdp, calls } = fake({ "Runtime.evaluate": () => ({ result: { value: { elements: [] } } }) });
+  await automate(cdp, "s", { op: "snapshot" });
+  const rect = { left: 10, top: 10, right: 210, bottom: 40, width: 200, height: 30 };
+  const box = (aria) => ({ tagName: "SPAN", type: undefined, disabled: false, getBoundingClientRect: () => rect,
+    getAttribute: (n) => (n === "role" ? "checkbox" : n === "aria-checked" ? aria : null), innerText: "", title: "", name: "", placeholder: "" });
+  const fields = [box("true"), box("false"), box(null)];
+  const page = {
+    document: { querySelectorAll: () => fields, body: { innerText: "" }, title: "t", documentElement: { scrollHeight: 100 } },
+    getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+    innerWidth: 800, innerHeight: 600, scrollY: 0, location: { href: "https://a.example/" },
+  };
+  const run = new Function(...Object.keys(page), `return ${calls[0].params.expression};`);
+  const out = run(...Object.values(page));
+  assert.deepEqual(out.elements.map((e) => e.checked), [true, false, undefined]);
+});
+
 test("unknown operations are refused", async () => {
   await assert.rejects(automate(fake().cdp, "s", { op: "evaluate" }));
 });

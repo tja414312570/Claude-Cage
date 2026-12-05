@@ -1,0 +1,85 @@
+.hub-panel.hub-mail-page { max-width: none; gap: 14px; }
+
+.hub-mail-page .hub-mail-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; }
+.hub-mail-page .hub-mail-accounts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.hub-mail-page .hub-mail-account { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 6px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink); text-align: start; cursor: pointer; }
+.hub-mail-page .hub-mail-account:hover { background: var(--hover); }
+.hub-mail-page .hub-mail-account.selected { border-color: var(--accent); background: var(--selected); }
+.hub-mail-page .hub-mail-account > svg { flex-shrink: 0; color: var(--muted); }
+.hub-mail-page .hub-mail-account span { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.hub-mail-page .hub-mail-account strong, .hub-mail-page .hub-mail-account small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hub-mail-page .hub-mail-account strong { font-size: 13px; font-weight: 560; }
+.hub-mail-page .hub-mail-account small { color: var(--muted); font-size: 11px; }
+.hub-mail-page .hub-mail-badge { display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 999px; background: var(--chrome); color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+.hub-mail-page .hub-mail-search { display: flex; align-items: center; gap: 8px; flex: 1 1 320px; min-width: 0; }
+.hub-mail-page .hub-mail-search > svg { flex-shrink: 0; color: var(--muted); }
+.hub-mail-page .hub-mail-search input { flex: 1 1 auto; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--input); color: var(--ink); font-size: 13px; }
+.hub-mail-page .hub-mail-search input:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.hub-mail-page .hub-mail-search button { flex-shrink: 0; }
+.hub-mail-page .hub-mail-toolbar-actions { display: flex; align-items: center; gap: 8px; margin-inline-start: auto; }
+
+.hub-mail-page .hub-mail-help { display: flex; flex-direction: column; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--chrome); }
+.hub-mail-page .hub-mail-help .hub-callout { margin: 0; }
+.hub-mail-page .hub-mail-help-actions { display: flex; align-items: center; gap: 8px; }
+.hub-mail-page .hub-mail-login { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content max-content; gap: 8px; align-items: center; }
+.hub-mail-page .hub-mail-login input { min-width: 0; }
+.hub-mail-page .hub-oauth-steps { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); font-size: 13px; }
+.hub-mail-page .hub-oauth-steps ol { margin: 0; padding-inline-start: 20px; display: flex; flex-direction: column; gap: 8px; }
+.hub-mail-page .hub-oauth-steps li { padding-inline-start: 4px; }
+.hub-mail-page .hub-oauth-steps li > span { margin-inline-end: 8px; }
+
+.hub-mail-page .hub-mail-layout { display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); gap: 14px; align-items: stretch; height: clamp(420px, calc(100vh - 250px), 1200px); }
+.hub-mail-page .hub-mail-list, .hub-mail-page .hub-mail-detail { min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
+.hub-mail-page .hub-mail-list { display: flex; flex-direction: column; }
+.hub-mail-page .hub-mail-list-status { display: flex; align-items: center; gap: 6px; margin: 0; padding: 16px; color: var(--muted); font-size: 12px; }
+
+.hub-mail-page .hub-mail-row { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; flex: 0 0 auto; gap: 3px; width: 100%; min-height: 0; padding: 10px 12px 10px 14px; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--ink); text-align: start; white-space: normal; cursor: pointer; }
+.hub-mail-page .hub-mail-row:last-child { border-bottom: 0; }
+.hub-mail-page .hub-mail-row:hover { background: var(--hover); }
+.hub-mail-page .hub-mail-row.selected { background: var(--selected); }
+.hub-mail-page .hub-mail-row.unread { box-shadow: inset 3px 0 0 var(--accent); }
+.hub-mail-page .hub-mail-row-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
+.hub-mail-page .hub-mail-row-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 520; }
+.hub-mail-page .hub-mail-row-head time { flex-shrink: 0; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.hub-mail-page .hub-mail-row.unread .hub-mail-row-head strong, .hub-mail-page .hub-mail-row.unread .hub-mail-subject { font-weight: 680; }
+.hub-mail-page .hub-mail-subject { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.hub-mail-page .hub-mail-snippet { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; color: var(--muted); font-size: 12px; line-height: 1.45; white-space: normal; }
+
+.hub-mail-page .hub-mail-detail { display: flex; flex-direction: column; padding: 18px 20px; }
+.hub-mail-page .hub-mail-detail-head { display: flex; flex-direction: column; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.hub-mail-page .hub-mail-detail-head h2 { margin: 0; font-size: 18px; line-height: 1.4; overflow-wrap: anywhere; }
+.hub-mail-page .hub-mail-headers { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 12px; }
+.hub-mail-page .hub-mail-headers dt { color: var(--muted); }
+.hub-mail-page .hub-mail-headers dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.hub-mail-page .hub-mail-attachments { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 12px; }
+.hub-mail-page .hub-mail-chip { display: inline-flex; align-items: center; max-width: 100%; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--chrome); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.hub-mail-page .hub-mail-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding-top: 14px; }
+.hub-mail-page .hub-mail-view-toggle { display: flex; gap: 6px; }
+.hub-mail-page .hub-mail-view-toggle .quiet-button[aria-pressed="true"] { border-color: var(--accent); background: var(--selected); color: var(--ink); }
+.hub-mail-page .hub-mail-text, .hub-mail-page .hub-mail-html { max-width: 72ch; min-width: 0; font-size: 14px; line-height: 1.7; overflow-wrap: anywhere; }
+.hub-mail-page .hub-mail-text p { margin: 0 0 12px; }
+.hub-mail-page .hub-mail-text a, .hub-mail-page .hub-mail-html a { color: var(--link); }
+.hub-mail-page .hub-mail-raw { margin: 0; max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--code-font-family); font-size: 12.5px; line-height: 1.6; }
+.hub-mail-page .hub-mail-html > :first-child { margin-top: 0; }
+.hub-mail-page .hub-mail-html > :last-child { margin-bottom: 0; }
+.hub-mail-page .hub-mail-html p, .hub-mail-page .hub-mail-html div, .hub-mail-page .hub-mail-html ul, .hub-mail-page .hub-mail-html ol, .hub-mail-page .hub-mail-html table, .hub-mail-page .hub-mail-html blockquote, .hub-mail-page .hub-mail-html pre { margin: 0 0 12px; }
+.hub-mail-page .hub-mail-html h1, .hub-mail-page .hub-mail-html h2, .hub-mail-page .hub-mail-html h3, .hub-mail-page .hub-mail-html h4, .hub-mail-page .hub-mail-html h5, .hub-mail-page .hub-mail-html h6 { margin: 18px 0 8px; font-size: 15px; line-height: 1.4; }
+.hub-mail-page .hub-mail-html ul, .hub-mail-page .hub-mail-html ol { padding-inline-start: 22px; }
+.hub-mail-page .hub-mail-html img { max-width: 100%; height: auto; }
+.hub-mail-page .hub-mail-html table { max-width: 100%; border-collapse: collapse; }
+.hub-mail-page .hub-mail-html td, .hub-mail-page .hub-mail-html th { padding: 2px 6px; vertical-align: top; }
+.hub-mail-page .hub-mail-html blockquote { padding-inline-start: 12px; border-inline-start: 3px solid var(--line); color: var(--muted); }
+.hub-mail-page .hub-mail-html pre { white-space: pre-wrap; font-family: var(--code-font-family); font-size: 12.5px; }
+.hub-mail-page .hub-mail-html hr { margin: 14px 0; border: 0; border-top: 1px solid var(--line); }
+
+.hub-mail-page .hub-mail-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 240px; color: var(--muted); text-align: center; }
+
+@media (max-width: 900px) {
+  .hub-mail-page .hub-mail-layout { grid-template-columns: 1fr; height: auto; }
+  .hub-mail-page .hub-mail-list { max-height: 42vh; }
+  .hub-mail-page .hub-mail-detail { min-height: 360px; }
+  .hub-mail-page .hub-mail-login { grid-template-columns: 1fr; }
+  .hub-mail-page .hub-mail-toolbar-actions { margin-inline-start: 0; }
+}

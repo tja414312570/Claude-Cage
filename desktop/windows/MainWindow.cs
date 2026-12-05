@@ -35,6 +35,7 @@ internal sealed class MainWindow : Form
     private readonly ToolStripMenuItem completeUpdateTrayItem;
     private readonly AppUpdater updater;
     private int expectedPort;
+    private CoreWebView2Environment? webEnvironment;
     private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen, stoppedShown;
     private readonly bool hubMode = Environment.GetEnvironmentVariable("CAGE_DESKTOP_HUB") == "1";
     private readonly string settingsInstance = Environment.GetEnvironmentVariable("CAGE_SETTINGS_INSTANCE") ?? "";
@@ -481,6 +482,7 @@ internal sealed class MainWindow : Form
                 Controls.Add(web); status.BringToFront();
             }
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Backend.Root, "webview2"));
+            webEnvironment = environment;
             await web.EnsureCoreWebView2Async(environment);
             web.DefaultBackgroundColor = (chrome ?? WindowChrome.SystemDefault()).Background;
             smokePhase = "webview_initialized";
@@ -992,6 +994,23 @@ internal sealed class MainWindow : Form
                     PublishVisibility();
                     result = new { topmost = TopMost };
                     break;
+                case "openAppWindow":
+                {
+                    // Only global management opens these, and only on its own origin.
+                    if (!hubMode || webEnvironment == null) throw new InvalidOperationException("只有全局管理可以打开应用窗口");
+                    var path = request.Text("path");
+                    if (path.Length is 0 or > 512 || path[0] != '/' || path.StartsWith("//") || path.Contains('\\') || path.Any(char.IsControl))
+                        throw new InvalidDataException("窗口地址无效");
+                    var key = request.Text("key");
+                    if (key.Length is 0 or > 120) key = path;
+                    var title = request.Text("title");
+                    if (title.Length is 0 or > 120) title = WindowTitle();
+                    var width = request.TryGetProperty("width", out var w) && w.TryGetInt32(out var wv) ? wv : 520;
+                    var height = request.TryGetProperty("height", out var h) && h.TryGetInt32(out var hv) ? hv : 720;
+                    var topmost = request.TryGetProperty("topmost", out var tm) && tm.ValueKind == JsonValueKind.True;
+                    result = AppWindow.Show(key, webEnvironment, expectedPort, path, title, width, height, topmost, Icon, (chrome ?? WindowChrome.SystemDefault()).Background);
+                    break;
+                }
                 case "openNotificationSettings":
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true });
                     result = true; break;

@@ -1097,7 +1097,9 @@ const server = http.createServer(async (req, res) => {
         case "/automate":
           return automate(cdp, await session(id), input);
         case "/activate":
-          await activate(id);
+          // focus also asks the Cage window to show this tab, as a newly
+          // opened tab does.
+          await activate(id, input.focus === true);
           break;
         case "/close": {
           const wasPrivate = targets.get(id).incognito;

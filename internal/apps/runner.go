@@ -1,7 +1,9 @@
 package apps
 
 import (
+	"crypto/rand"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -178,6 +180,24 @@ func (rt *runner) native() *goja.Object {
 			}
 		}()
 		return p
+	})
+	// randomBytes is the operating system's secure random generator, for
+	// passwords and tokens; Math.random is not suitable for them.
+	_ = o.Set("randomBytes", func(n int) string {
+		if n < 1 || n > 4096 {
+			panic(vm.NewTypeError("randomBytes 需要 1 到 4096 字节"))
+		}
+		b := make([]byte, n)
+		if _, err := rand.Read(b); err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return hex.EncodeToString(b)
+	})
+	_ = o.Set("status", func(text string) {
+		if len(text) > 2000 {
+			text = text[:2000]
+		}
+		_ = rt.w.send(message{T: "status", Text: text})
 	})
 	_ = o.Set("log", func(level, text string) {
 		if len(text) > 16<<10 {

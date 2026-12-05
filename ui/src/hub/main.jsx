@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity, Blocks, KeyRound, Layers, Mail, Network, Settings } from "lucide-react";
 import { applyInterfaceLanguage, prepareInterfaceLanguage, useTranslation } from "../interface-language.mjs";
@@ -11,12 +11,14 @@ import { VaultPage } from "./vault";
 import { MailPage } from "./mail";
 import { BaseSetup } from "./base-setup";
 import { OperationsPage } from "./operations";
-import { AppsPage } from "./apps";
+import { AppsPage, AppWindowPage } from "./apps";
+import { AppMenuPage, menuIcon, useAppMenus } from "./app-menus";
 import { HubStatusBar } from "./status-bar";
 import { baseSetupVisible } from "./setup-state";
 import logo from "../logo.png";
 import "../style.css";
 import "./hub.css";
+import "./mail.css";
 
 const pages = [
   { id: "instances", icon: Layers },
@@ -29,8 +31,11 @@ const pages = [
 ];
 const validPages = new Set(pages.map(page => page.id));
 
+// An app menu's route is #app-menu/<app>/<menu>, outside validPages since the
+// set of apps is dynamic.
 function routeFromLocation() {
   const parts = location.hash.slice(1).split("/");
+  if (parts[0] === "app-menu") return { page: "app-menu", subpage: "", app: decodeURIComponent(parts[1] || ""), menu: decodeURIComponent(parts[2] || "") };
   return {
     page: validPages.has(parts[0]) ? parts[0] : "instances",
     subpage: parts[1] || "",
@@ -42,17 +47,36 @@ function Hub() {
   const labels = { instances: tr("实例管理"), mail: tr("邮箱管理"), apps: tr("应用中心"), operations: tr("操作"), proxies: tr("代理管理"), vault: tr("密码保险箱"), system: tr("系统设置") };
   const initialHash = location.hash.slice(1).split("/");
   const settingsInstance = initialHash[0] === "instance-settings" ? decodeURIComponent(initialHash[1] || "") : "";
+  // An app's own window: #app-window/<app>/<action>.
+  const appWindow = initialHash[0] === "app-window" ? { name: decodeURIComponent(initialHash[1] || ""), action: decodeURIComponent(initialHash[2] || "") } : null;
   const [state, setState] = useState({ ready: false, error: "" });
-  const [page, setPage] = useState(() => (pages.some(p => p.id === initialHash[0]) ? initialHash[0] : "instances"));
-  const [subpage, setSubpage] = useState(() => initialHash[1] || "");
+  const initialRoute = routeFromLocation();
+  const [page, setPage] = useState(() => initialRoute.page);
+  const [subpage, setSubpage] = useState(() => initialRoute.subpage);
+  const [appMenu, setAppMenu] = useState(() => (initialRoute.page === "app-menu" ? { app: initialRoute.app, menu: initialRoute.menu } : null));
   const [hub, setHub] = useState(null);
   const [later, setLater] = useState(() => sessionStorage.getItem("cage-hub-setup-later") === "1");
   const [forceSetup, setForceSetup] = useState(false);
+  const { menus, ready: menusReady } = useAppMenus();
+  const menuLabel = useMemo(
+    () => appMenu ? menus.find(m => m.app === appMenu.app && m.id === appMenu.menu)?.title || appMenu.menu : "",
+    [appMenu, menus],
+  );
   const navigate = (nextPage, nextSubpage = "") => {
     setPage(nextPage);
     setSubpage(nextSubpage);
+    setAppMenu(null);
     history.pushState(null, "", `#${nextPage}${nextSubpage ? `/${nextSubpage}` : ""}`);
   };
+  const navigateToMenu = (app, menu) => {
+    setPage("app-menu");
+    setAppMenu({ app, menu });
+    history.pushState(null, "", `#app-menu/${encodeURIComponent(app)}/${encodeURIComponent(menu)}`);
+  };
+  useEffect(() => {
+    if (!menusReady || page !== "app-menu" || !appMenu) return;
+    if (!menus.some(m => m.app === appMenu.app && m.id === appMenu.menu)) navigate("apps");
+  }, [menusReady, menus, page, appMenu]);
 
   const applyLanguage = async info => {
     const catalog = await prepareInterfaceLanguage(info.active_language);
@@ -74,13 +98,14 @@ function Hub() {
   }, []);
 
   useEffect(() => {
-    document.title = tr("Cage 全局管理");
+    if (!appWindow) document.title = tr("Cage 全局管理");
   });
   useEffect(() => {
     const sync = () => {
       const route = routeFromLocation();
       setPage(route.page);
       setSubpage(route.subpage);
+      setAppMenu(route.page === "app-menu" ? { app: route.app, menu: route.menu } : null);
     };
     window.addEventListener("popstate", sync);
     window.addEventListener("hashchange", sync);
@@ -99,6 +124,7 @@ function Hub() {
     );
   }
   if (settingsInstance) return <InstanceSettingsPage id={settingsInstance} />;
+  if (appWindow) return <AppWindowPage name={appWindow.name} actionId={appWindow.action} />;
   // Then the base environment every instance is copied from.
   if (baseSetupVisible(hub, later, forceSetup)) {
     return <BaseSetup
@@ -118,11 +144,23 @@ function Hub() {
             <p.icon size={17} aria-hidden="true" />{labels[p.id]}
           </button>
         ))}
+        {menus.length > 0 && <div className="hub-nav-separator" role="separator" />}
+        {menus.map(m => {
+          const Icon = menuIcon(m.icon);
+          const selected = page === "app-menu" && appMenu?.app === m.app && appMenu?.menu === m.id;
+          return (
+            <button key={`${m.app}/${m.id}`} className={`hub-nav-link ${selected ? "selected" : ""}`} aria-current={selected ? "page" : undefined}
+              onClick={() => navigateToMenu(m.app, m.id)}>
+              <Icon size={17} aria-hidden="true" />{tr(m.title)}
+            </button>
+          );
+        })}
       </nav>
       <div className="hub-body">
       <main className="hub-main" aria-labelledby="hub-title">
-        <header className="hub-header"><h1 id="hub-title">{labels[page]}</h1></header>
+        <header className="hub-header"><h1 id="hub-title">{page === "app-menu" ? tr(menuLabel) : labels[page]}</h1></header>
         <div className="hub-content">
+          {page === "app-menu" && appMenu && <AppMenuPage app={appMenu.app} menu={appMenu.menu} />}
           {page === "instances" && !hub?.base_ready && (
             <div className="hub-panel"><div className="hub-callout">
               <span>{tr("基础环境尚未准备好。实例要从基础环境复制系统和软件，请先完成首次设置。")}</span>

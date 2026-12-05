@@ -58,6 +58,15 @@ args = ["mcp"]
 | `proxy_batch_create` / `proxy_batch_delete` | 与 Hub 的批量操作相同，一次改动、只重载一次代理核心。批量新建给每个还没有代理的节点建一个单节点代理（`prefix` 为空时用节点名）；批量删除时有实例在用的代理逐个拒绝，其余照删，`confirm_names` 要列出所有选中代理的准确名称。 |
 | `proxy_exit_policy` / `proxy_verify` / `proxy_connections` / `proxy_diagnostics` | 代理的 IP 变化规则、经代理验证出口 IP 和位置、当前连接、诊断。 |
 | `proxy_source_add` / `proxy_source_refresh` / `proxy_source_edit` / `proxy_source_remove` / `proxy_node_edit` / `proxy_local_configs` / `proxy_import_local` | 节点来源：订阅（可经 `via` 指定的代理下载）、配置内容、本地节点地址，以及导入本机其他代理软件的配置。 |
+### 应用中心与菜单
+| 工具 | 作用 |
+| --- | --- |
+| `hub_app_list` / `hub_app_install` / `hub_app_link` / `hub_app_grant` / `hub_app_enable` / `hub_app_remove` | 安装、从文件夹热加载、授权、启停和移除应用。只有已启用且已授权的应用会运行。 |
+| `hub_app_run` / `hub_app_run_status` / `hub_app_runs` / `hub_app_cancel` | 启动应用操作、等待或查看运行结果、列出记录、停止运行。 |
+| `hub_app_menus` | 列出当前启用应用注册的菜单；禁用或移除应用后，其菜单立即从列表消失。 |
+| `hub_app_menu_data` | 读取一个启用应用菜单的记录，只返回菜单声明的列，同时给出每条记录在存储里的下标 `indexes` 和这次读取的 `revision`。应用声明为 `secret` 的密码或会话密钥可能以明文返回，使用前应先确认。 |
+| `hub_app_menu_insert` / `hub_app_menu_update` / `hub_app_menu_delete` | 新增、修改或删除一个启用应用菜单里的一条记录。先用 `hub_app_menu_data` 取 `revision` 和下标；只能写菜单声明的列，未声明的字段保持不变；密文列以明文写入；删除需要 `confirm: true`；应用正在运行时会被拒绝。 |
+| `hub_ai_providers` | 列出应用可以调用的 AI 服务；API Key 不会返回。 |
 ### Debian 系统与终端
 | 工具 | 作用 |
 | --- | --- |

@@ -37,6 +37,8 @@ type browserCookieInput struct {
 }
 
 type browserInput struct {
+	// Focus with activate also shows the tab in the Cage window.
+	Focus          bool                `json:"focus,omitempty"`
 	Incognito      bool                `json:"incognito,omitempty"`
 	Enabled        *bool               `json:"enabled,omitempty"`
 	CookieKey      string              `json:"cookieKey,omitempty"`

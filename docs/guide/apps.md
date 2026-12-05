@@ -46,6 +46,66 @@ my-app/
 
 清单不接受未知字段。应用更新后如果要了更多权限或网站，原来的确认失效，需要重新确认。
 
+## 应用菜单
+
+应用可以在清单里用 `contributes.menus` 向全局管理的左侧导航注册菜单。这是声明式 API：应用启用时注册，禁用或移除时注销，不需要常驻进程。用“从文件夹加载（热加载）”的应用修改 `app.json` 后，全局管理会在数秒内重新读取；禁用应用时，已经打开的菜单页也会退回应用中心。
+
+```json
+{
+  "contributes": {
+    "menus": [{
+      "id": "accounts",
+      "title": "账号管理",
+      "icon": "users",
+      "view": {
+        "type": "records",
+        "store": "accounts",
+        "sort": { "key": "created", "order": "desc" },
+        "empty": "还没有保存任何账号。",
+        "columns": [
+          { "key": "username", "title": "用户名", "suffix": "@proton.me" },
+          { "key": "password", "title": "密码", "secret": true },
+          { "key": "created", "title": "保存时间", "kind": "datetime" }
+        ]
+      }
+    }]
+  }
+}
+```
+
+菜单的 `view.store` 对应 `cage.store` 里的一个键，值应为对象数组：
+
+```js
+await cage.store.set("accounts", [
+  { username: "alice", password: "本地保存的密码", created: new Date().toISOString() },
+]);
+```
+
+`view.columns` 是应用主动公开给菜单的字段白名单；对象里没有声明的字段不会出现在菜单数据里。`secret: true` 的列在界面中默认显示为圆点，点眼睛后才能查看；它只是显示保护，数据和保险箱一样保存在本机，并不是加密或访问控制。`kind` 可用 `text`、`datetime`、`bool`、`url`，`suffix` 会追加到显示值后面。
+
+每个启用应用最多声明 5 个菜单，每个菜单最多 30 列；`icon` 可用 `users`、`key`、`database`、`table`、`mail`、`shield`。菜单页读写应用自己的 `store`，不会执行应用代码。全局管理也提供同一份数据的已认证接口：
+
+```text
+GET  /api/apps/menus
+GET  /api/apps/menus/{app}/{menu}
+POST /api/apps/menus/{app}/{menu}
+```
+
+第一个接口返回当前启用应用的菜单列表和 revision；第二个接口返回菜单定义、按列裁剪后的记录、每条记录在存储数组里的下标 `indexes`，以及这次读取的 `revision`。
+
+第三个接口新增、修改或删除一条记录：
+
+```json
+{ "action": "update", "index": 0, "revision": "9f2c…", "values": { "nickname": "Leo" } }
+```
+
+- `action` 是 `insert`、`update` 或 `delete`；`index` 是 `indexes` 里给出的下标，新增时不需要。
+- `values` 只能包含菜单声明的列，`null` 或空字符串表示清空这一列；密文列以明文写入。
+- 未声明的字段和存储里的其它键保持不变；`revision` 与读取时不一致会返回 409，需要重新读取。
+- 应用有运行中的任务时写入会被拒绝：运行会整份重写存储，可能覆盖这次修改。
+
+未启用、已移除或 manifest 无效的应用不会注册菜单，也不能读写菜单数据。
+
 ## 脚本
 
 ```ts
@@ -95,4 +155,4 @@ export default app(async ({ inputs, cage, log }) => {
 
 ## 不提供
 
-保险箱、Cage 账户、手机配对、删除实例、在网页里执行任意 JavaScript 都不开放给应用。菜单、自定义页面、插槽、定时和事件触发将在后续版本加入。
+保险箱、Cage 账户、手机配对、删除实例、在网页里执行任意 JavaScript 都不开放给应用。菜单目前只有记录视图（可以在全局管理里新增、修改和删除记录）；自定义执行页面、插槽、定时和事件触发将在后续版本加入。

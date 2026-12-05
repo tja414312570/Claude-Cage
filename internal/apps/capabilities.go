@@ -30,6 +30,7 @@ type runCtx struct {
 	settings map[string]string
 	secrets  map[string]string
 	sem      chan struct{}
+	mcp      mcpSession
 }
 
 func (rc *runCtx) redact(s string) string { return rc.e.redactRun(rc.run, s) }
@@ -66,6 +67,12 @@ func (rc *runCtx) dispatch(ctx context.Context, method string, params json.RawMe
 	perm, known := methodPermission[method]
 	if strings.HasPrefix(method, "browser.") {
 		perm, known = PermBrowser, true
+	}
+	if method == "mcp.tools" || method == "mcp.call" {
+		if err := rc.need(PermMCP); err != nil {
+			return nil, err
+		}
+		return rc.callMCP(ctx, strings.TrimPrefix(method, "mcp."), params)
 	}
 	if !known {
 		return nil, fmt.Errorf("没有接口 %s", method)

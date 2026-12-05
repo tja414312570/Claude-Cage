@@ -111,6 +111,7 @@ type mailMessageView struct {
 type mailMessageDetail struct {
 	mailMessageView
 	Body        string   `json:"body"`
+	HTML        string   `json:"html,omitempty"`
 	Attachments []string `json:"attachments"`
 	Truncated   bool     `json:"truncated"`
 }
@@ -879,6 +880,9 @@ func (s *Server) readGmailMessage(ctx context.Context, accountID, id string) (de
 		body = "（这封邮件没有可显示的文本正文）"
 	}
 	detail = mailMessageDetail{mailMessageView: view, Body: body, Attachments: attachments, Truncated: truncated}
+	if rich.Len() > 0 {
+		detail.HTML = sanitizeMailHTML(rich.String())
+	}
 	if detail.Attachments == nil {
 		detail.Attachments = []string{}
 	}
@@ -985,6 +989,206 @@ func htmlText(value string) string {
 			}
 		}
 	}
+}
+
+var mailHTMLAllowedTags = map[string]bool{
+	"p": true, "div": true, "span": true, "br": true, "strong": true, "b": true,
+	"em": true, "i": true, "u": true, "s": true, "a": true, "ul": true, "ol": true,
+	"li": true, "blockquote": true, "h1": true, "h2": true, "h3": true, "h4": true,
+	"h5": true, "h6": true, "table": true, "thead": true, "tbody": true, "tfoot": true,
+	"tr": true, "td": true, "th": true, "hr": true, "pre": true, "code": true,
+	"small": true, "sub": true, "sup": true, "img": true, "dl": true, "dt": true, "dd": true,
+}
+
+var mailHTMLDroppedTags = map[string]bool{
+	"script": true, "style": true, "head": true, "iframe": true, "object": true,
+	"embed": true, "svg": true, "noscript": true, "template": true, "frame": true,
+	"frameset": true, "applet": true, "canvas": true, "form": true, "select": true,
+	"textarea": true, "button": true, "audio": true, "video": true, "math": true,
+	"portal": true, "marquee": true,
+}
+
+var mailHTMLVoidTags = map[string]bool{
+	"br": true, "hr": true, "img": true, "meta": true, "link": true, "base": true,
+	"input": true, "source": true, "track": true, "col": true, "area": true,
+	"param": true, "wbr": true,
+}
+
+const mailHTMLLimit = 4 << 20
+
+// sanitizeMailHTML keeps the formatting structure of a mail body and drops
+// everything that could execute code, load remote content or leak the page
+// layout: scripts, styles, embedded objects and every attribute except a few
+// whitelisted ones.
+func sanitizeMailHTML(value string) string {
+	tokenizer := html.NewTokenizer(strings.NewReader(value))
+	var out strings.Builder
+	var open []string
+	skip := 0
+	closeOpen := func(downTo int) {
+		for i := len(open) - 1; i >= downTo; i-- {
+			out.WriteString("</" + open[i] + ">")
+		}
+		open = open[:downTo]
+	}
+	for {
+		tokenType := tokenizer.Next()
+		switch tokenType {
+		case html.ErrorToken:
+			closeOpen(0)
+			return out.String()
+		case html.StartTagToken, html.SelfClosingTagToken:
+			token := tokenizer.Token()
+			name := strings.ToLower(token.Data)
+			if mailHTMLDroppedTags[name] {
+				if tokenType == html.StartTagToken {
+					skip++
+				}
+				continue
+			}
+			if skip > 0 || !mailHTMLAllowedTags[name] {
+				continue
+			}
+			markup, keep := mailHTMLTag(name, token.Attr)
+			if !keep {
+				continue
+			}
+			out.WriteString(markup)
+			if !mailHTMLVoidTags[name] && tokenType == html.StartTagToken {
+				open = append(open, name)
+			}
+		case html.EndTagToken:
+			name := strings.ToLower(tokenizer.Token().Data)
+			if mailHTMLDroppedTags[name] {
+				if skip > 0 {
+					skip--
+				}
+				continue
+			}
+			if skip > 0 {
+				continue
+			}
+			for i := len(open) - 1; i >= 0; i-- {
+				if open[i] == name {
+					closeOpen(i)
+					break
+				}
+			}
+		case html.TextToken:
+			if skip == 0 {
+				out.WriteString(stdhtml.EscapeString(tokenizer.Token().Data))
+			}
+		}
+		if out.Len() > mailHTMLLimit {
+			closeOpen(0)
+			return out.String()
+		}
+	}
+}
+
+func mailHTMLTag(name string, attrs []html.Attribute) (string, bool) {
+	var out strings.Builder
+	out.WriteString("<" + name)
+	attr := func(key, val string) {
+		out.WriteString(" " + key + `="` + stdhtml.EscapeString(val) + `"`)
+	}
+	switch name {
+	case "a":
+		href, title := "", ""
+		for _, item := range attrs {
+			switch strings.ToLower(item.Key) {
+			case "href":
+				href = strings.TrimSpace(item.Val)
+			case "title":
+				title = strings.TrimSpace(item.Val)
+			}
+		}
+		if link := safeMailLink(href); link != "" {
+			attr("href", link)
+			attr("target", "_blank")
+			attr("rel", "noreferrer noopener")
+		}
+		if title != "" {
+			attr("title", title)
+		}
+	case "img":
+		src, alt := "", ""
+		for _, item := range attrs {
+			switch strings.ToLower(item.Key) {
+			case "src":
+				src = strings.TrimSpace(item.Val)
+			case "alt":
+				alt = strings.TrimSpace(item.Val)
+			}
+		}
+		image := safeMailImage(src)
+		if image == "" {
+			return "", false
+		}
+		attr("src", image)
+		if alt != "" {
+			attr("alt", alt)
+		}
+	case "td", "th":
+		for _, item := range attrs {
+			key := strings.ToLower(item.Key)
+			if key != "colspan" && key != "rowspan" {
+				continue
+			}
+			if span, err := strconv.Atoi(strings.TrimSpace(item.Val)); err == nil && span > 1 && span <= 64 {
+				attr(key, strconv.Itoa(span))
+			}
+		}
+	}
+	out.WriteString(">")
+	return out.String(), true
+}
+
+func safeMailLink(value string) string {
+	if value == "" || len(value) > 2048 || strings.ContainsAny(value, "\r\n\t ") {
+		return ""
+	}
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "mailto":
+		return value
+	case "http", "https":
+		if parsed.Host == "" {
+			return ""
+		}
+		return value
+	}
+	return ""
+}
+
+func safeMailImage(value string) string {
+	const prefix = "data:image/"
+	if len(value) < len(prefix)+16 || len(value) > 512<<10 {
+		return ""
+	}
+	head, data, found := strings.Cut(value, ",")
+	if !found {
+		return ""
+	}
+	head = strings.ToLower(head)
+	if !strings.HasPrefix(head, prefix) || !strings.HasSuffix(head, ";base64") {
+		return ""
+	}
+	switch strings.TrimSuffix(strings.TrimPrefix(head, prefix), ";base64") {
+	case "png", "jpeg", "jpg", "gif", "webp", "bmp", "avif":
+	default:
+		return ""
+	}
+	data = strings.TrimSpace(data)
+	if _, err := base64.StdEncoding.DecodeString(data); err != nil {
+		if _, err := base64.RawStdEncoding.DecodeString(data); err != nil {
+			return ""
+		}
+	}
+	return head + "," + data
 }
 
 type MailAccountView = mailAccountView

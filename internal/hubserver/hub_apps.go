@@ -1,11 +1,15 @@
 package hubserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,7 +27,80 @@ func NewApps(ctx context.Context, root, exe string, m *instances.Manager) *apps.
 	if exe == "" {
 		exe, _ = os.Executable()
 	}
-	return apps.New(ctx, root, m, AgentCall, apps.ExecLauncher(exe))
+	e := apps.New(ctx, root, m, AgentCall, apps.ExecLauncher(exe))
+	e.MCP = apps.StdioMCP(exe, root)
+	return e
+}
+
+// HubClient talks to the running global management of a root with its own
+// session, as its window does. It never starts the service.
+type HubClient struct {
+	client *http.Client
+	origin string
+}
+
+// OpenHub opens a session with the running global management of root.
+func OpenHub(ctx context.Context, root string) (*HubClient, error) {
+	if !Running(root) {
+		return nil, errors.New("全局管理没有运行：请先运行 cage hub")
+	}
+	r, err := readRecord(root)
+	if err != nil {
+		return nil, err
+	}
+	jar, _ := cookiejar.New(nil)
+	c := &HubClient{client: &http.Client{Jar: jar, Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Minute}, origin: fmt.Sprintf("http://localhost:%d", r.Port)}
+	var launch struct {
+		URL string `json:"url"`
+	}
+	if err := c.Do(ctx, http.MethodPost, "/api/launch", map[string]string{"token": r.Token}, &launch); err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(launch.URL)
+	if err != nil || u.Query().Get("t") == "" {
+		return nil, errors.New("全局管理没有返回入口")
+	}
+	if err := c.Do(ctx, http.MethodPost, "/api/session", map[string]string{"token": u.Query().Get("t")}, nil); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Do sends one API request; body nil is a GET. Non-2xx replies are errors
+// carrying the service's message.
+func (c *HubClient) Do(ctx context.Context, method, path string, body, reply any) error {
+	var reader io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.origin+path, reader)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Origin", c.origin)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("全局管理没有响应：%w", err)
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 16<<20))
+	if err != nil {
+		return err
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return fmt.Errorf("%s", strings.TrimSpace(string(data)))
+	}
+	if reply != nil {
+		return json.Unmarshal(data, reply)
+	}
+	return nil
 }
 
 // AgentCall runs a named workbench operation on an instance. A controller
@@ -67,12 +144,16 @@ func (s *Server) appRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps", s.appList)
 	mux.HandleFunc("POST /api/apps", s.appAction)
 	mux.HandleFunc("POST /api/apps/upload", s.appUpload)
+	mux.HandleFunc("GET /api/apps/revision/{name}", s.appRevision)
 	mux.HandleFunc("POST /api/apps/run", s.appRun)
 	mux.HandleFunc("GET /api/apps/runs", s.appRuns)
 	mux.HandleFunc("GET /api/apps/runs/{id}", s.appRunDetail)
 	mux.HandleFunc("POST /api/apps/runs/{id}/cancel", s.appRunCancel)
 	mux.HandleFunc("GET /api/apps/runs/{id}/artifacts/{name}", s.appArtifact)
 	mux.HandleFunc("GET /api/apps/providers", s.appProviders)
+	mux.HandleFunc("GET /api/apps/menus", s.appMenus)
+	mux.HandleFunc("GET /api/apps/menus/{app}/{menu}", s.appMenuData)
+	mux.HandleFunc("POST /api/apps/menus/{app}/{menu}", s.appMenuWrite)
 	mux.HandleFunc("POST /api/apps/providers", s.appProviderAction)
 }
 
@@ -106,6 +187,8 @@ type appRequest struct {
 	Name     string            `json:"name"`
 	Settings map[string]string `json:"settings,omitempty"`
 	Clear    []string          `json:"clear,omitempty"`
+	// Path is the folder of a linked app.
+	Path string `json:"path,omitempty"`
 }
 
 func (s *Server) appAction(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +205,10 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request) {
 	switch in.Action {
 	case "install":
 		v, err = e.InstallCatalog(in.Name)
+	case "link":
+		// Development: run the app straight from a folder; edits take
+		// effect on the next run without reinstalling or restarting Cage.
+		v, err = e.InstallLink(in.Path)
 	case "grant":
 		v, err = e.Grant(in.Name)
 	case "enable", "disable":
@@ -180,6 +267,21 @@ func (s *Server) appRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, run)
+}
+
+// appRevision fingerprints an app's files, so its window can rerun it as
+// soon as its code changes.
+func (s *Server) appRevision(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	rev, err := e.Revision(r.PathValue("name"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	jsonReply(w, map[string]any{"revision": rev, "linked": e.LinkedPath(r.PathValue("name"))})
 }
 
 func (s *Server) appRuns(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +362,52 @@ func (s *Server) appProviders(w http.ResponseWriter, _ *http.Request) {
 	jsonReply(w, map[string]any{"providers": list})
 }
 
+func (s *Server) appMenus(w http.ResponseWriter, _ *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	list, err := e.Menus()
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, list)
+}
+func (s *Server) appMenuData(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	d, err := e.MenuData(r.PathValue("app"), r.PathValue("menu"))
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, d)
+}
+
+// appMenuWrite inserts, updates or deletes one record of a menu's store.
+func (s *Server) appMenuWrite(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	var in apps.MenuWrite
+	if !readJSON(w, r, &in, 64<<10) {
+		return
+	}
+	d, err := e.WriteMenuRecords(r.PathValue("app"), r.PathValue("menu"), in)
+	if err != nil {
+		if errors.Is(err, apps.ErrMenuStale) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, d)
+}
 func (s *Server) appProviderAction(w http.ResponseWriter, r *http.Request) {
 	e := s.apps(w)
 	if e == nil {

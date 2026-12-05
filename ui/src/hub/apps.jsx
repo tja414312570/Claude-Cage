@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Ban, CheckCircle2, CircleAlert, LoaderCircle, Play, RefreshCw, Trash2, Upload, XCircle } from "lucide-react";
+import { AppWindow as AppWindowIcon, Ban, CheckCircle2, CircleAlert, LoaderCircle, Play, RefreshCw, Trash2, Upload, XCircle } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { translate } from "../message-catalog.mjs";
@@ -14,6 +14,7 @@ const permissionText = {
   "browser.control": "控制实例里的浏览器：打开网页、点击、输入和截图",
   network: "访问应用列出的网站",
   ai: "使用你配置的 AI 服务",
+  mcp: "通过 MCP 使用 Cage 的全部功能，包括敏感和破坏性操作",
 };
 
 const runIcons = { running: LoaderCircle, succeeded: CheckCircle2, failed: XCircle, canceled: Ban, interrupted: CircleAlert };
@@ -199,7 +200,93 @@ function SettingsForm({ app, onSaved, onCancel }) {
   );
 }
 
-function RunDetail({ id, onBack }) {
+// openAppWindow shows an action that declares a window in its own small,
+// independent window: a native one in the Cage shell, a popup in a browser.
+export async function openAppWindow(app, action) {
+  const path = `/#app-window/${encodeURIComponent(app.name)}/${encodeURIComponent(action.id)}`;
+  const { width, height, topmost } = action.window;
+  const bridge = window.webkit?.messageHandlers?.cage;
+  if (bridge) {
+    return bridge.postMessage({ action: "openAppWindow", path, key: `app:${app.name}:${action.id}`, title: app.title, width, height, topmost: Boolean(topmost) });
+  }
+  const popup = window.open(path, `cage-app-${app.name}-${action.id}`, `popup,width=${width},height=${height}`);
+  if (!popup) throw new Error(translate("浏览器阻止了弹出窗口，请允许本页打开弹出窗口后重试。"));
+  popup.focus();
+  return { opened: true };
+}
+
+// AppWindowPage is the content of an app's own window.
+export function AppWindowPage({ name, actionId }) {
+  const tr = useTranslation();
+  const [app, setApp] = useState(null), [error, setError] = useState(""), [runId, setRunId] = useState("");
+  const [generation, setGeneration] = useState(0), [notice, setNotice] = useState("");
+  const runRef = useRef("");
+  useEffect(() => { runRef.current = runId; }, [runId]);
+  useEffect(() => {
+    hubApi("/apps").then(d => {
+      const found = d.apps.find(a => a.name === name);
+      if (!found) throw new Error(tr("没有安装这个应用。"));
+      setApp(found);
+    }).catch(e => setError(e.message));
+  }, [name, tr, generation]);
+  // Hot reload: when the app's files change, stop the current run, reload
+  // the app and run it again. Nothing needs reinstalling or restarting.
+  useEffect(() => {
+    let live = true, timer, revision = null;
+    const poll = async () => {
+      try {
+        const r = await hubApi(`/apps/revision/${encodeURIComponent(name)}`);
+        if (revision !== null && r.revision !== revision) {
+          const running = runRef.current;
+          if (running) await hubApi(`/apps/runs/${running}/cancel`, {}).catch(() => {});
+          setNotice(tr("代码已更新，已重新加载。"));
+          setGeneration(g => g + 1);
+        }
+        revision = r.revision;
+      } catch { /* the next poll retries */ }
+      if (live) timer = setTimeout(poll, 1000);
+    };
+    poll();
+    return () => { live = false; clearTimeout(timer); };
+  }, [name, tr]);
+  const action = app?.actions.find(a => a.id === actionId) || app?.actions[0];
+  const ready = app && action && app.granted && app.enabled;
+  const noForm = ready && !(action.inputs || []).length;
+  const start = useCallback(async () => {
+    setError("");
+    try { setRunId((await hubApi("/apps/run", { name: app.name, action: action.id, inputs: {} })).id); }
+    catch (e) { setError(e.message); }
+  }, [app, action]);
+  // An action without inputs runs as soon as its window opens, and again
+  // after each hot reload.
+  const started = useRef(-1);
+  useEffect(() => {
+    if (noForm && started.current !== generation) { started.current = generation; start(); }
+    else if (!noForm && generation > 0) setRunId("");
+  }, [noForm, start, generation]);
+  useEffect(() => { if (app) document.title = app.title; }, [app]);
+  if (error) return <main className="app-window"><p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p></main>;
+  if (!app) return <main className="app-window"><p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p></main>;
+  return (
+    <main className="app-window">
+      <header className="app-window-head">
+        <strong>{app.title}</strong>
+        <span className="hub-meta-inline">{app.version}</span>
+        {app.linked && <span className="hub-badge ok" title={app.linked}>{tr("热加载")}</span>}
+      </header>
+      {notice && <p className="hub-notice" role="status">{notice}</p>}
+      {!ready
+        ? <p className="hub-warning">{tr("请先在全局管理的应用中心里确认权限并启用这个应用。")}</p>
+        : runId
+          ? <RunDetail key={runId} id={runId} onBack={noForm ? start : () => setRunId("")} backLabel={tr("再次运行")} />
+          : noForm
+            ? <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>
+            : <RunForm app={{ ...app, actions: [action] }} onStarted={run => setRunId(run.id)} onCancel={() => window.close()} />}
+    </main>
+  );
+}
+
+function RunDetail({ id, onBack, backLabel }) {
   const tr = useTranslation();
   const [run, setRun] = useState(null), [logs, setLogs] = useState([]), [error, setError] = useState("");
   const after = useRef(0);
@@ -240,10 +327,11 @@ function RunDetail({ id, onBack }) {
         </div>
         <div className="hub-actions">
           {run.state === "running" && <button className="quiet-button" onClick={cancel}><Ban size={14} />{tr("停止运行")}</button>}
-          <button className="quiet-button" onClick={onBack}>{tr("返回")}</button>
+          <button className="quiet-button" onClick={onBack} disabled={backLabel && run.state === "running"}>{backLabel || tr("返回")}</button>
         </div>
       </div>
       {error && <p className="hub-error" role="alert">{error}</p>}
+      {run.state === "running" && run.status && <p className="app-status" role="status"><LoaderCircle size={16} className="spin" aria-hidden="true" />{run.status}</p>}
       {run.error && <p className="hub-error" role="alert">{localizeBackendMessage(run.error, tr)}</p>}
       {run.logs_truncated && <p className="hub-warning">{tr("日志已达到 64 MB，后续日志没有保存。运行本身不受影响。")}</p>}
       {run.stack && <details className="hub-op-output"><summary>{tr("错误位置")}</summary><pre>{run.stack}</pre></details>}
@@ -397,6 +485,7 @@ export function AppsPage({ initialTab }) {
   const [panel, setPanel] = useState(null); // { kind: "run" | "grant" | "settings", name }
   const [runId, setRunId] = useState("");
   const [busy, setBusy] = useState("");
+  const [linking, setLinking] = useState(null);
   const fileInput = useRef(null);
   useEffect(() => {
     if (!tabs.some(([id]) => id === initialTab)) return;
@@ -408,6 +497,7 @@ export function AppsPage({ initialTab }) {
     try {
       setData(await hubApi("/apps"));
       setError("");
+      window.dispatchEvent(new Event("cage-app-menus-change"));
     } catch (e) {
       setError(e.message);
     }
@@ -472,9 +562,37 @@ export function AppsPage({ initialTab }) {
             <div className="hub-intro-actions">
               <input ref={fileInput} type="file" accept=".zip,application/zip" hidden onChange={e => upload(e.target.files?.[0])} />
               <button className="quiet-button" disabled={busy === "upload"} onClick={() => fileInput.current?.click()}><Upload size={14} />{tr("从文件安装")}</button>
+              <button className="quiet-button" disabled={!!busy} onClick={() => setLinking(linking === null ? "" : null)}>{tr("从文件夹加载（热加载）")}</button>
               <button className="icon-button" aria-label={tr("刷新")} title={tr("刷新")} onClick={load}><RefreshCw size={16} /></button>
             </div>
           </section>
+          {linking !== null && (
+            <form className="app-panel" onSubmit={async e => {
+              e.preventDefault();
+              setBusy("link");
+              setError("");
+              try {
+                const app = await hubApi("/apps", { action: "link", path: linking.trim() });
+                await load();
+                setLinking(null);
+                setPanel(app.granted ? null : { kind: "grant", name: app.name });
+              } catch (err) {
+                setError(err.message);
+              } finally {
+                setBusy("");
+              }
+            }}>
+              <div className="hub-field">
+                <label htmlFor="app-link-path">{tr("应用目录")}</label>
+                <input id="app-link-path" value={linking} placeholder="D:\\apps\\my-app" onChange={e => setLinking(e.target.value)} />
+                <p className="field-help">{tr("应用直接从这个目录运行。修改代码后保存即可生效，不需要重新安装或重启 Cage。")}</p>
+              </div>
+              <div className="hub-actions">
+                <button className="primary" type="submit" disabled={busy === "link" || !linking.trim()}>{tr("加载")}</button>
+                <button className="quiet-button" type="button" onClick={() => setLinking(null)}>{tr("取消")}</button>
+              </div>
+            </form>
+          )}
           {!data && !error && <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>}
           {data && apps.length === 0 && <p className="field-help">{tr("还没有安装应用。可以在离线市场安装，或从 zip 文件安装。")}</p>}
           <ul className="hub-list">
@@ -485,12 +603,16 @@ export function AppsPage({ initialTab }) {
                     <strong>{app.title} <span className="hub-meta-inline">{app.version}</span>
                       {!app.granted && !app.error && <span className="hub-badge unknown">{tr("待确认权限")}</span>}
                       {app.granted && !app.enabled && <span className="hub-badge unknown">{tr("已停用")}</span>}
+                      {app.linked && <span className="hub-badge ok" title={app.linked}>{tr("热加载")}</span>}
                     </strong>
                     <span className="hub-meta">{app.description}</span>
                     {app.error && <span className="hub-warning">{app.error}</span>}
                   </div>
                   <div className="hub-actions">
-                    {app.granted && app.enabled && <button className="primary" onClick={() => setPanel({ kind: "run", name: app.name })}><Play size={14} />{tr("运行")}</button>}
+                    {app.granted && app.enabled && app.actions.filter(a => a.window).map(a => (
+                      <button key={a.id} className="primary" onClick={() => openAppWindow(app, a).catch(e => setError(e.message))}><AppWindowIcon size={14} />{tr("运行")}</button>
+                    ))}
+                    {app.granted && app.enabled && app.actions.some(a => !a.window) && <button className="primary" onClick={() => setPanel({ kind: "run", name: app.name })}><Play size={14} />{tr("运行")}</button>}
                     {!app.granted && !app.error && <button className="primary" onClick={() => setPanel({ kind: "grant", name: app.name })}>{tr("确认权限")}</button>}
                     {app.settings.length > 0 && <button className="quiet-button" onClick={() => setPanel({ kind: "settings", name: app.name })}>{tr("设置")}</button>}
                     {app.granted && <button className="quiet-button" disabled={!!busy} onClick={() => act(app.name, app.enabled ? "disable" : "enable")}>{tr(app.enabled ? "停用" : "启用")}</button>}
@@ -499,7 +621,7 @@ export function AppsPage({ initialTab }) {
                   </div>
                 </div>
                 {panelApp?.name === app.name && panel.kind === "grant" && <GrantPanel app={app} onCancel={() => setPanel(null)} onDone={async () => { await load(); setPanel(null); }} />}
-                {panelApp?.name === app.name && panel.kind === "run" && <RunForm app={app} onCancel={() => setPanel(null)} onStarted={run => openRun(run.id)} />}
+                {panelApp?.name === app.name && panel.kind === "run" && <RunForm app={{ ...app, actions: app.actions.filter(a => !a.window) }} onCancel={() => setPanel(null)} onStarted={run => openRun(run.id)} />}
                 {panelApp?.name === app.name && panel.kind === "settings" && <SettingsForm app={app} onCancel={() => setPanel(null)} onSaved={async () => { await load(); setPanel(null); setNotice(tr("已保存。")); }} />}
                 {panelApp?.name !== app.name && <Permissions app={app} />}
               </li>

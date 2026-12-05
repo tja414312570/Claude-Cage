@@ -29,10 +29,13 @@ const (
 	PermBrowser         = "browser.control"
 	PermNetwork         = "network"
 	PermAI              = "ai"
+	// PermMCP drives Cage through its MCP server, exactly as an external AI
+	// tool would: every MCP tool, including sensitive and destructive ones.
+	PermMCP = "mcp"
 )
 
 var knownPermissions = map[string]bool{
-	PermInstancesRead: true, PermInstancesManage: true, PermBrowser: true, PermNetwork: true, PermAI: true,
+	PermInstancesRead: true, PermInstancesManage: true, PermBrowser: true, PermNetwork: true, PermAI: true, PermMCP: true,
 }
 
 var (
@@ -60,6 +63,8 @@ type Manifest struct {
 type Contribute struct {
 	Actions  []Action  `json:"actions"`
 	Settings []Setting `json:"settings,omitempty"`
+	// Menus are entries the Hub lists while the app is enabled (menus.go).
+	Menus []Menu `json:"menus,omitempty"`
 }
 
 // Action is one runnable entry point.
@@ -71,6 +76,17 @@ type Action struct {
 	Inputs      []Input `json:"inputs,omitempty"`
 	// TimeoutSeconds ends the run; default 30 minutes, at most 24 hours.
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+	// Window opens the action in its own small window: the run form and
+	// the live run, independent of the main global management window.
+	Window *WindowSpec `json:"window,omitempty"`
+}
+
+// WindowSpec is the size of an action's own window, in logical pixels.
+type WindowSpec struct {
+	Width  int `json:"width"`
+	Height int `json:"height"`
+	// Topmost keeps the window above other windows.
+	Topmost bool `json:"topmost,omitempty"`
 }
 
 // Input is one field of the form the Hub shows before a run.
@@ -224,6 +240,9 @@ func (m Manifest) validate() error {
 		}
 		ids[a.ID] = true
 	}
+	if err := m.Contributes.validateMenus(); err != nil {
+		return err
+	}
 	if len(m.Contributes.Settings) > 20 {
 		return errors.New("contributes.settings 最多 20 项")
 	}
@@ -247,6 +266,9 @@ func (m Manifest) validate() error {
 }
 
 func (a Action) validate() error {
+	if a.Window != nil && (a.Window.Width < 320 || a.Window.Width > 1600 || a.Window.Height < 240 || a.Window.Height > 1200) {
+		return errors.New("window 的宽需在 320 到 1600 之间，高需在 240 到 1200 之间")
+	}
 	switch {
 	case !localID.MatchString(a.ID):
 		return errors.New("id 无效")

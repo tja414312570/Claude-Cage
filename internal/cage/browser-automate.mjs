@@ -48,14 +48,23 @@ function collect(limits) {
     if (el.disabled || el.type === "hidden" || !visible(el)) continue;
     const r = el.getBoundingClientRect();
     const type = el.type || el.getAttribute("role") || "";
+    // A password field's label never falls back to what was typed into it.
+    const secret = el.tagName === "INPUT" && type === "password";
     const item = {
       index: elements.length,
       tag: el.tagName.toLowerCase(),
       type,
-      label: clip(el.getAttribute("aria-label") || el.innerText || el.placeholder || el.title || el.name || el.value, 80),
+      label: clip(secret
+        ? el.getAttribute("aria-label") || el.placeholder || el.title || el.name
+        : el.getAttribute("aria-label") || el.innerText || el.placeholder || el.title || el.name || el.value, 80),
       x: Math.round(Math.min(Math.max(r.left + r.width / 2, 0), innerWidth - 1)),
       y: Math.round(Math.min(Math.max(r.top + r.height / 2, 0), innerHeight - 1)),
     };
+    // Custom checkboxes (role=checkbox on a span) report their state through ARIA.
+    if (el.tagName !== "INPUT" && (type === "checkbox" || type === "radio" || type === "switch")) {
+      const state = el.getAttribute("aria-checked");
+      if (state === "true" || state === "false") item.checked = state === "true";
+    }
     if (el.tagName === "A") item.href = clip(el.href, 200);
     if (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") {
       if (type === "password") item.secret = true;

@@ -24,3 +24,9 @@
 .app-log time { color: var(--muted); }
 .app-log-warn { color: #b26a00; }
 .app-log-error { color: var(--danger, #c62828); }
+.app-status { display: flex; align-items: center; gap: 8px; margin: 0; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--accent, #6d4aff) 45%, transparent); border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent, #6d4aff) 10%, var(--paper)); color: var(--strong, var(--ink)); font-size: 15px; font-weight: 600; }
+.app-window { box-sizing: border-box; height: 100vh; overflow: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; background: var(--paper); }
+.app-window-head { display: flex; align-items: baseline; gap: 8px; font-size: 15px; }
+.app-window .app-panel { margin: 0; }
+.app-window .app-run .hub-item-main { flex-wrap: wrap; }
+.app-window .app-log { max-height: none; flex: 1; min-height: 200px; }

@@ -1,0 +1,70 @@
+package cagemcp
+
+import (
+	"context"
+	"errors"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/instances"
+)
+
+// windowInstances is the instance manager's window placement, which the
+// production manager provides on this computer.
+type windowInstances interface {
+	InstanceWindowState(selector string) (instances.WindowState, error)
+	ArrangeInstanceWindow(selector string, center, topmost bool) (instances.WindowState, error)
+}
+
+type windowStateInput struct {
+	Instance string `json:"instance" jsonschema:"instance id, name or unique id prefix"`
+}
+
+type arrangeInput struct {
+	Instance string `json:"instance" jsonschema:"instance id, name or unique id prefix"`
+	Center   *bool  `json:"center,omitempty" jsonschema:"move the window to the middle of its screen (default true)"`
+	Topmost  *bool  `json:"topmost,omitempty" jsonschema:"true keeps it above other windows, false releases it (default true)"`
+}
+
+func (s *Server) registerWindowTools(server *mcp.Server) {
+	w, ok := s.Instances.(windowInstances)
+	if !ok {
+		return
+	}
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "instance_window_state",
+		Description: "Read whether the instance's native Cage window is open, and if so whether it is visible, minimized, kept on top and centred on its screen, " +
+			"with its bounds and the screen's work area.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in windowStateInput) (*mcp.CallToolResult, any, error) {
+		if in.Instance == "" {
+			return nil, nil, errors.New("instance is required")
+		}
+		st, err := w.InstanceWindowState(in.Instance)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(st)
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "instance_arrange",
+		Description: "Restore the instance's open Cage window and move it to the middle of its screen and/or keep it above other windows. " +
+			"Open it first with instance_open. Returns the window state afterwards.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in arrangeInput) (*mcp.CallToolResult, any, error) {
+		if in.Instance == "" {
+			return nil, nil, errors.New("instance is required")
+		}
+		center, topmost := true, true
+		if in.Center != nil {
+			center = *in.Center
+		}
+		if in.Topmost != nil {
+			topmost = *in.Topmost
+		}
+		st, err := w.ArrangeInstanceWindow(in.Instance, center, topmost)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(st)
+	})
+}

@@ -102,6 +102,57 @@
     providers: () => call("ai.providers", {}),
   });
   const settings = Object.freeze({ get: id => call("settings.get", { id }) });
+  // random draws from the operating system's secure generator.
+  //   bytes(n)        n random bytes as an array of 0-255
+  //   int(n)          a uniform integer in [0, n)
+  //   string(len, chars) len characters drawn uniformly from chars
+  //   shuffle(list)   a uniformly shuffled copy
+  const randomBytes = n => {
+    const hex = native.randomBytes(n);
+    const out = [];
+    for (let i = 0; i < hex.length; i += 2) out.push(parseInt(hex.substr(i, 2), 16));
+    return out;
+  };
+  const randomInt = n => {
+    n = Math.floor(n);
+    if (!(n >= 1 && n <= 0x7fffffff)) throw new Error("random.int 需要 1 到 2^31-1");
+    // Rejection sampling keeps every value equally likely.
+    const limit = Math.floor(0x100000000 / n) * n;
+    for (;;) {
+      const b = randomBytes(4);
+      const v = ((b[0] << 24) >>> 0) + (b[1] << 16) + (b[2] << 8) + b[3];
+      if (v < limit) return v % n;
+    }
+  };
+  const random = Object.freeze({
+    bytes: randomBytes,
+    int: randomInt,
+    string: (len, chars) => {
+      const set = Array.from(String(chars || ""));
+      if (!set.length) throw new Error("random.string 需要字符集");
+      let s = "";
+      for (let i = 0; i < len; i++) s += set[randomInt(set.length)];
+      return s;
+    },
+    shuffle: list => {
+      const a = Array.from(list || []);
+      for (let i = a.length - 1; i > 0; i--) {
+        const j = randomInt(i + 1);
+        [a[i], a[j]] = [a[j], a[i]];
+      }
+      return a;
+    },
+  });
+  // mcp drives Cage through its MCP server, as an external AI tool does.
+  // call() resolves with {is_error, text, images, structured, ms}; a tool's
+  // own failure is is_error, not a rejection. json() parses text.
+  const mcp = Object.freeze({
+    tools: () => call("mcp.tools", {}),
+    call: async (name, args, opts) => {
+      const r = await call("mcp.call", { name, arguments: args || {}, timeout_seconds: opts && opts.timeout_seconds });
+      return Object.assign(r, { json: () => JSON.parse(r.text) });
+    },
+  });
   const store = Object.freeze({
     get: key => call("store.get", { key }),
     set: (key, value) => call("store.set", { key, value }),
@@ -174,7 +225,7 @@
     return results;
   };
 
-  const cage = Object.freeze({ instances, browser, http, ai, settings, store, artifact, step, retry, parallel, sleep, abort, log, app: appInfo });
+  const cage = Object.freeze({ instances, browser, http, ai, mcp, random, status: text => native.status(String(text ?? "")), settings, store, artifact, step, retry, parallel, sleep, abort, log, app: appInfo });
   const app = fn => fn;
   return { module: Object.freeze({ app, cage }), context: Object.freeze({ inputs, cage, log, app: appInfo }) };
 })

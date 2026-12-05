@@ -18,6 +18,7 @@ import (
 
 const appHelp = `cage app   Hub applications: scripts that drive instances and their browsers.
   cage app list                         Installed apps and the offline catalog
+  cage app link <folder>                Run an app straight from a folder (hot reload)
   cage app run <name | folder> [options] Run an app and print its log
       --action ID         The action to run (needed when the app has several)
       --input KEY=VALUE   An input; VALUE is JSON when it parses, text otherwise.
@@ -44,6 +45,21 @@ func runApp(args []string, stdout, stderr io.Writer) int {
 	m, _ := hubserver.Managers(root, "")
 	e := hubserver.NewApps(ctx, root, "", m)
 	switch args[0] {
+	case "link":
+		if len(args) != 2 {
+			fmt.Fprintln(stderr, "Usage: cage app link <folder>")
+			return 2
+		}
+		v, err := e.InstallLink(args[1])
+		if err != nil {
+			return fail(err)
+		}
+		state := "可用"
+		if !v.Granted {
+			state = "待在全局管理里确认权限"
+		}
+		fmt.Fprintf(stdout, "%s %s 从 %s 热加载，%s\n", v.Name, v.Version, v.Linked, state)
+		return 0
 	case "list":
 		installed, err := e.List()
 		if err != nil {

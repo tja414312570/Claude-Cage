@@ -41,6 +41,7 @@ internal sealed class AppWindow : Form
                 core.NewWindowRequested += (_, e) => e.Handled = true;
                 core.DownloadStarting += (_, e) => e.Cancel = true;
                 core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
+                core.WindowCloseRequested += (_, _) => BeginInvoke(Close);
                 core.DocumentTitleChanged += (_, _) =>
                 {
                     var t = core.DocumentTitle;
@@ -50,27 +51,28 @@ internal sealed class AppWindow : Form
             }
             catch (Exception error)
             {
-                MessageBox.Show(this, InterfaceLanguage.Format("无法打开窗口：{0}", error.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, InterfaceLanguage.Format("无法初始化工作台：{0}", error.Message), Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 Close();
             }
         };
     }
 
     // Show opens the window for key, or brings forward the one already open.
-    public static object Show(string key, CoreWebView2Environment environment, int port, string path, string title, int width, int height, Icon? icon, Color background)
+    public static object Show(string key, CoreWebView2Environment environment, int port, string path, string title, int width, int height, bool topmost, Icon? icon, Color background)
     {
         if (open.TryGetValue(key, out var existing) && !existing.IsDisposed)
         {
             if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
+            existing.TopMost = topmost;
             existing.Activate();
-            return new { opened = false, focused = true };
+            return new { opened = false, focused = true, topmost };
         }
         var start = new Uri($"http://localhost:{port}{path}");
         if (!UpdatePolicy.IsWorkbench(start.AbsoluteUri, port)) throw new InvalidDataException("窗口地址无效");
         var size = new Size(Math.Clamp(width, 320, 1600), Math.Clamp(height, 240, 1200));
-        var window = new AppWindow(key, environment, start, port, title, size, icon, background);
+        var window = new AppWindow(key, environment, start, port, title, size, icon, background) { TopMost = topmost };
         open[key] = window;
         window.Show();
-        return new { opened = true, focused = true };
+        return new { opened = true, focused = true, topmost };
     }
 }

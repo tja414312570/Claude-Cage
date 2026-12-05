@@ -145,7 +145,9 @@ type AppView struct {
 	Enabled     bool          `json:"enabled"`
 	Granted     bool          `json:"granted"`
 	Source      string        `json:"source,omitempty"`
-	Error       string        `json:"error,omitempty"`
+	// Linked is the folder a linked app runs from (hot reload).
+	Linked string `json:"linked,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // SettingView never carries a secret's value.
@@ -156,8 +158,8 @@ type SettingView struct {
 }
 
 func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
-	v := AppView{Name: name, Title: name, Permissions: []string{}, Network: []string{}, Actions: []Action{}, Settings: []SettingView{}}
-	m, err := LoadManifest(e.dir("installed", name))
+	v := AppView{Name: name, Title: name, Permissions: []string{}, Network: []string{}, Actions: []Action{}, Settings: []SettingView{}, Linked: e.LinkedPath(name)}
+	m, err := LoadManifest(e.appDir(name))
 	if err != nil {
 		v.Error = err.Error()
 		return v
@@ -242,7 +244,7 @@ func (e *Engine) changeState(name string, change func(m Manifest, st *appState) 
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	m, err := LoadManifest(e.dir("installed", name))
+	m, err := LoadManifest(e.appDir(name))
 	if err != nil {
 		return AppView{}, err
 	}
