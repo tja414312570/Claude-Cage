@@ -30,6 +30,7 @@ leaves through it, and instances may share a proxy.
   cage instance start SELECTOR                  Start it and wait until its environment is ready
   cage instance stop SELECTOR                   Stop its environment and background service
   cage instance restart SELECTOR                Stop, then start
+  cage instance reinitialize SELECTOR           Rebuild a clean profile, keeping id, name and proxy
   cage instance open SELECTOR                   Open its workbench window
   cage instance set-proxy SELECTOR PROXY        Bind a stopped instance to another proxy
   cage instance clone SELECTOR NAME --proxy PROXY
@@ -121,6 +122,14 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 		}
 		if runErr = m.Stop(ctx, rest[0], stdout, stderr); runErr == nil {
 			runErr = m.Start(ctx, rest[0], stdout, stderr)
+		}
+	case "reinitialize":
+		if len(rest) != 1 {
+			return usage("reinitialize SELECTOR")
+		}
+		var inst instances.Instance
+		if inst, runErr = m.Reinitialize(ctx, rest[0], stdout, stderr); runErr == nil {
+			fmt.Fprintf(stdout, "实例“%s”（%s）已重新初始化，代理保持不变；启动后使用当前基础环境。\n", inst.Name, inst.ID)
 		}
 	case "open":
 		if len(rest) != 1 {

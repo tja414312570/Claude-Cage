@@ -57,6 +57,15 @@ func (f *fakeInstances) Restart(_ context.Context, sel string, out, _ io.Writer)
 	io.WriteString(out, "restarted")
 	return nil
 }
+func (f *fakeInstances) Reinitialize(_ context.Context, sel string, out, _ io.Writer) (instances.Instance, error) {
+	inst, err := f.Resolve(sel)
+	if err != nil {
+		return instances.Instance{}, err
+	}
+	f.started = append(f.started, "reinitialize:"+sel)
+	io.WriteString(out, "reinitialized")
+	return inst, nil
+}
 func (f *fakeInstances) Open(context.Context, string, io.Writer, io.Writer) error { return nil }
 func (f *fakeInstances) SetProxy(_ context.Context, sel, proxy string) (instances.Instance, error) {
 	return instances.Instance{ID: sel, Proxy: proxy}, nil
@@ -123,7 +132,7 @@ func TestToolsAreListed(t *testing.T) {
 		got[tool.Name] = true
 	}
 	for _, name := range []string{
-		"instance_list", "instance_create", "instance_start", "instance_stop", "instance_restart", "instance_open",
+		"instance_list", "instance_create", "instance_start", "instance_stop", "instance_restart", "instance_reinitialize", "instance_open",
 		"instance_focus", "instance_topmost", "instance_close_window", "instance_clone", "instance_rename", "instance_delete",
 		"cage_operations", "cage_call", "cage_request", "guest_exec",
 		"browser_tabs", "browser_open", "browser_navigate", "browser_snapshot", "browser_screenshot", "browser_click", "browser_type", "browser_key", "browser_scroll",
@@ -172,6 +181,17 @@ func TestDeleteNeedsTheExactName(t *testing.T) {
 	}
 	if err != nil || r.IsError || len(fake.deleted) != 1 || fake.deleted[0] != "ab12cd" {
 		t.Fatalf("delete: %v %+v %v", err, r, fake.deleted)
+	}
+}
+
+func TestReinitializeKeepsTheSelectedInstance(t *testing.T) {
+	s, fake, _ := connect(t, func(call) (json.RawMessage, error) { return nil, nil })
+	r, err := run(t, s, "instance_reinitialize", map[string]any{"instance": "ab12cd"})
+	if err != nil || r.IsError {
+		t.Fatalf("instance_reinitialize: %v %+v", err, r)
+	}
+	if len(fake.started) != 1 || fake.started[0] != "reinitialize:ab12cd" {
+		t.Fatalf("reinitialize calls: %v", fake.started)
 	}
 }
 

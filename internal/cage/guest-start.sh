@@ -59,7 +59,8 @@ if ! dpkg-query -W -f='${Status}' chromium-l10n 2>/dev/null | grep -qx 'install 
   sudo env DEBIAN_FRONTEND=noninteractive APT_CONFIG="${CAGE_APT_CONFIG:-/dev/null}" apt-get install -y --no-install-recommends --no-remove chromium-l10n </dev/null
 fi
 # Publish per-VM control credentials for the browser process and SSH owner only.
-sudo env CAGE_DISPLAY_SCALE="${CAGE_DISPLAY_SCALE:-2}" CAGE_WORKSPACE="$PWD" CAGE_USER_HOME="$HOME" python3 - <<'PYCONTROL'
+sudo env CAGE_DISPLAY_SCALE="${CAGE_DISPLAY_SCALE:-2}" CAGE_WORKSPACE="$PWD" CAGE_USER_HOME="$HOME" \
+  CAGE_RESTORE_TABS="${CAGE_RESTORE_TABS:-1}" CAGE_RENDERER_LIMIT="${CAGE_RENDERER_LIMIT:-0}" python3 - <<'PYCONTROL'
 import json, os, secrets, grp, tempfile
 from pathlib import Path
 def atomic_write(target, text, mode, gid=None):
@@ -102,6 +103,11 @@ atomic_write(scale_file, str(scale) + '\n', 0o644)
 d['workspace']=os.environ['CAGE_WORKSPACE']
 yaml=Path(os.environ['CAGE_USER_HOME']) / '.config/claude-cage/code-server.yaml'
 d['editorPassword']=next(line.split(':',1)[1].strip() for line in yaml.read_text().splitlines() if line.startswith('password:'))
+d['restore_tabs'] = os.environ.get('CAGE_RESTORE_TABS', '1') == '1'
+try:
+    d['renderer_limit'] = max(0, min(8, int(os.environ.get('CAGE_RENDERER_LIMIT', '0') or 0)))
+except ValueError:
+    d['renderer_limit'] = 0
 atomic_write(p, json.dumps(d), 0o640, grp.getgrnam('cage-browser').gr_gid)
 atomic_write(p.with_name('desktop-downloads.json'), json.dumps({'workspace': d['workspace']}), 0o644)
 PYCONTROL
@@ -180,6 +186,50 @@ except Exception:
         pass
     raise
 PYTHEME
+fi
+# Per-instance startup switches. Defaults keep the services an environment
+# had before this setting existed; only an explicit "0" disables one.
+feature_on() {
+  sudo systemctl unmask "$@" >/dev/null 2>&1 || true
+  sudo systemctl enable "$@" >/dev/null 2>&1 || true
+  sudo systemctl start "$@" >/dev/null 2>&1 || true
+}
+feature_off() {
+  sudo systemctl disable --now "$@" >/dev/null 2>&1 || true
+  sudo systemctl mask "$@" >/dev/null 2>&1 || true
+}
+# cage-audio units live in /etc/systemd/system, where `systemctl mask`
+# refuses to replace an existing file. A condition drop-in is reversible and
+# also stops the socket from starting the service on demand.
+if [ "${CAGE_FEATURE_AUDIO:-1}" = 1 ]; then
+  sudo rm -f /etc/systemd/system/cage-audio.service.d/99-cage-features.conf \
+             /etc/systemd/system/cage-audio.socket.d/99-cage-features.conf \
+             /run/cage/features/audio-off
+  sudo systemctl daemon-reload
+  feature_on cage-audio.socket cage-audio.service
+else
+  sudo install -d /etc/systemd/system/cage-audio.service.d /etc/systemd/system/cage-audio.socket.d /run/cage/features
+  printf '[Unit]\nConditionPathExists=!/run/cage/features/audio-off\n' | sudo tee /etc/systemd/system/cage-audio.service.d/99-cage-features.conf >/dev/null
+  printf '[Unit]\nConditionPathExists=!/run/cage/features/audio-off\n' | sudo tee /etc/systemd/system/cage-audio.socket.d/99-cage-features.conf >/dev/null
+  sudo touch /run/cage/features/audio-off
+  sudo systemctl daemon-reload
+  sudo systemctl stop cage-audio.service cage-audio.socket >/dev/null 2>&1 || true
+fi
+if [ "${CAGE_FEATURE_UNATTENDED:-1}" = 1 ]; then
+  sudo systemctl unmask unattended-upgrades.service >/dev/null 2>&1 || true
+  sudo systemctl enable unattended-upgrades.service >/dev/null 2>&1 || true
+else
+  sudo systemctl disable --now unattended-upgrades.service >/dev/null 2>&1 || true
+fi
+if [ "${CAGE_FEATURE_EXTRA_TTYS:-1}" = 1 ]; then
+  feature_on getty@tty1.service serial-getty@ttyS0.service
+else
+  feature_off getty@tty1.service serial-getty@ttyS0.service
+fi
+if [ "${CAGE_FEATURE_DISPLAY_GOVERNOR:-1}" = 1 ]; then
+  feature_on cage-display-governor.service
+else
+  feature_off cage-display-governor.service
 fi
 sudo systemctl reset-failed cage-display cage-window-manager cage-browser cage-webvnc 2>/dev/null || true
 sudo systemctl reset-failed cage-display-governor 2>/dev/null || true

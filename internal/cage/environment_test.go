@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 	"github.com/lima-vm/lima/v2/pkg/limatype/dirnames"
 	"github.com/lima-vm/lima/v2/pkg/limatype/filenames"
@@ -59,6 +60,69 @@ func TestDefaultEnvironmentDirAvoidsTheExecutableTree(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, filepath.Join(root, "CageData", "environments")+string(filepath.Separator)) {
 		t.Fatalf("unexpected environment fallback: %q", got)
+	}
+}
+
+func TestInstanceNameFitsTheSharedBaseCloneHome(t *testing.T) {
+	// Keep the fixture near the volume root so both the final and temporary
+	// clone homes leave room for an instance name. The production bug is on
+	// Windows, where the default temp tree is already too deep to model it.
+	volumeRoot := filepath.VolumeName(t.TempDir()) + string(filepath.Separator)
+	root, err := os.MkdirTemp(volumeRoot, "cage-name-")
+	if err != nil {
+		t.Skipf("cannot create a short-volume test root: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	base := filepath.Join(root, "base123456789")
+	profile := filepath.Join(root, "inst", "abcdef")
+	workspace := filepath.Join(root, strings.Repeat("workspace", 12))
+	for _, dir := range []string{
+		filepath.Join(base, "state", "lima"),
+		filepath.Join(profile, "state", "lima"),
+	} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WriteSharedBase(profile, base); err != nil {
+		t.Fatal(err)
+	}
+	baseHome, err := SharedBaseHome(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destHome := filepath.Join(profile, "state", "lima")
+	baseLimit := vmname.HomeLimit(baseHome, true)
+	destLimit := vmname.HomeLimit(destHome, false)
+	if baseLimit >= destLimit {
+		t.Fatalf("fixture does not exercise the longer clone home: base=%d destination=%d", baseLimit, destLimit)
+	}
+	dir := paths.Host(filepath.Clean(workspace))
+	if got, want := InstanceName(profile, workspace), destLimit.Name(dir); got != want {
+		t.Fatalf("instance name %q does not keep its destination budget %d (%q)", got, destLimit, want)
+	}
+	if err := ValidateProfileLimaSocketPaths(profile); err != nil {
+		t.Fatalf("shared-base clone path validation: %v", err)
+	}
+	cloneName, err := baseLimit.TemporaryCheck()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateLimaSocketPath(filepath.Join(baseHome, cloneName)); err != nil {
+		t.Fatalf("temporary clone name %q does not fit the shared base: %v", cloneName, err)
+	}
+
+	// An instance created before this budget existed keeps the VM it has.
+	old := vmname.Name(dir)
+	oldDir := filepath.Join(destHome, old)
+	if err := os.MkdirAll(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldDir, "lima.yaml"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := InstanceName(profile, workspace); got != old {
+		t.Fatalf("existing VM name was replaced: %q, want %q", got, old)
 	}
 }
 

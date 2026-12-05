@@ -3,10 +3,10 @@ import { translate } from "../message-catalog.mjs";
 
 // Requests to the global management service. Its errors are short texts
 // written by Cage; they are shown translated.
-export async function hubApi(path, body) {
+export async function hubApi(path, body, method) {
   const options = body === undefined
     ? { method: "GET", credentials: "same-origin" }
-    : { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    : { method: method || "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   let response;
   try {
     response = await fetch("/api" + path, options);
@@ -15,10 +15,15 @@ export async function hubApi(path, body) {
   }
   if (!response.ok) {
     const text = (await response.text()).trim();
+    let payload = null;
+    try { payload = JSON.parse(text); } catch {}
     const error = new Error(response.status === 401
       ? translate("全局管理的会话已失效。请运行 cage hub 重新打开。")
+      : payload?.code === "settings_locked" ? translate("另一个实例的设置尚未保存。请先完成或关闭那个设置窗口。")
+      : payload?.error ? localizeBackendMessage(payload.error, translate)
       : text ? localizeBackendMessage(text, translate) : translate("请求失败（HTTP {0}）", response.status));
     error.status = response.status;
+    error.payload = payload;
     throw error;
   }
   return response.json();

@@ -259,6 +259,10 @@ func (s *Server) snapshotBase(label, source string) (baseRevision, error) {
 		cleanup()
 		return baseRevision{}, err
 	}
+	if err := host.ProtectFile(filepath.Join(tmp, "revision.json")); err != nil {
+		cleanup()
+		return baseRevision{}, err
+	}
 	if err := os.Rename(tmp, final); err != nil {
 		cleanup()
 		return baseRevision{}, err
@@ -292,6 +296,13 @@ func copyRegularFile(src, dst string) error {
 	closeErr := out.Close()
 	if copyErr == nil {
 		copyErr = closeErr
+	}
+	if copyErr == nil {
+		// A template snapshot is copied by an elevated process, whose new
+		// files are owned by BUILTIN\Administrators. The guest profile reader
+		// correctly rejects that owner, so every copied private record must be
+		// handed back to the current user.
+		copyErr = host.ProtectFile(dst)
 	}
 	if copyErr != nil {
 		_ = os.Remove(dst)

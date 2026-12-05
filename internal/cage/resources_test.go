@@ -55,6 +55,25 @@ func TestWindowsVMCPUsStayBelowQEMUEventLimit(t *testing.T) {
 	}
 }
 
+func TestManualAllocationAllowsOneGiBTestFloor(t *testing.T) {
+	oldMem, oldCPU := host.MemGiB, host.CPUs
+	t.Cleanup(func() { host.MemGiB, host.CPUs = oldMem, oldCPU })
+	t.Setenv("AGENT_VM_HOST_SHARE", "2")
+	host.MemGiB = func() int { return 16 }
+	host.CPUs = func() int { return 8 }
+
+	if memory, cpus, err := (ResourceAllocation{MemoryGiB: 1, CPUs: 2}).Limits(0); err != nil || memory != 1 || cpus != 2 {
+		t.Fatalf("1 GiB test allocation = %d GiB, %d CPUs, %v; want 1, 2, nil", memory, cpus, err)
+	}
+	if _, _, err := (ResourceAllocation{MemoryGiB: MinMemoryGiB - 1, CPUs: 2}).Limits(0); err == nil {
+		t.Fatalf("a %d GiB allocation was accepted", MinMemoryGiB-1)
+	}
+	// Automatic sizing keeps its 2 GiB floor; 1 GiB is opt-in only.
+	if memory, _, err := (ResourceAllocation{Automatic: true}).Limits(0); err != nil || memory < 2 {
+		t.Fatalf("automatic allocation = %d GiB, %v; want at least 2 GiB", memory, err)
+	}
+}
+
 func TestResourceFailuresKeepDiagnosticCausePrivate(t *testing.T) {
 	profile := t.TempDir()
 	previous := diagnostics.Default()

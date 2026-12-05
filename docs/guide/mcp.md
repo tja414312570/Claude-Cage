@@ -44,7 +44,7 @@ args = ["mcp"]
 ### 实例
 | 工具 | 作用 |
 | --- | --- |
-| `instance_list` / `instance_create` / `instance_start` / `instance_stop` / `instance_restart` / `instance_clone` / `instance_set_proxy` / `instance_rename` / `instance_delete` | 管理实例。新建和复制要指定代理；删除要给出实例的准确名称（`confirm_name`）。 |
+| `instance_list` / `instance_create` / `instance_start` / `instance_stop` / `instance_restart` / `instance_reinitialize` / `instance_clone` / `instance_set_proxy` / `instance_rename` / `instance_delete` | 管理实例。新建和复制要指定代理；重新初始化保留编号、名称和代理并重建干净环境；删除要给出实例的准确名称（`confirm_name`）。 |
 | `instance_batch_create` | 与 Hub 的批量新建相同：给每个选中的代理建 `count` 个实例（每个代理 1 到 20 个，一次最多 200 个），名称按 `prefix-01`、`prefix-02`… 顺延，不与已有实例重名。返回成功的实例和逐个失败原因。 |
 | `instance_batch_delete` | 与 Hub 的批量删除相同：运行中的实例先停止再删除，一个失败不影响其他。`confirm_names` 要列出所有选中实例的准确名称。 |
 | `instance_open` | 打开或调出实例的本机 Cage 窗口（与 Hub 的“打开”相同，可用 `CAGE_DESKTOP_SHELL` 指定窗口程序）。没有本机窗口的平台上用 Hub 的同一个启动方式。 |

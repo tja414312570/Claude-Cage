@@ -92,10 +92,15 @@ cage proxy restart
 ```powershell
 cage instance create 工作 --proxy 东京
 cage instance start 工作
+cage instance reinitialize 工作
 cage instance clone 工作 工作2 --proxy 东京
 cage instance set-proxy 工作 大阪
 cage instance delete 工作
 ```
+
+`cage instance reinitialize` 用于实例锁损坏、状态文件损坏或环境无法继续使用时。
+它会保留实例编号、名称、创建位置和代理，删除当前虚拟机、登录状态、配置及应用数据，
+再按当前基础环境生成干净配置。实例完成后保持停止；默认环境不能这样重置。
 
 ## 密码保险箱
 

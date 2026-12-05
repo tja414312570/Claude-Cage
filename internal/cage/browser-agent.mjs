@@ -87,7 +87,6 @@ const flags = [
   // fullscreen keeps the guest browser chrome hidden while allowing inspection.
   "--start-fullscreen",
   "--no-first-run",
-  "--restore-last-session",
   "--no-default-browser-check",
   "--disable-quic",
   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
@@ -97,6 +96,9 @@ const flags = [
   `--lang=${process.env.CAGE_LANGUAGE || "en-US"}`,
   `--accept-lang=${process.env.CAGE_LANGUAGE || "en-US"}`,
 ];
+if (config.restore_tabs !== false) flags.push("--restore-last-session");
+if (Number.isInteger(config.renderer_limit) && config.renderer_limit > 0)
+  flags.push(`--renderer-process-limit=${Math.min(8, config.renderer_limit)}`);
 const freshProfile = !existsSync("/home/cage-browser/profile/Default/Sessions");
 if (freshProfile) flags.push("about:blank");
 const chrome = spawn(browserBinary, flags, {

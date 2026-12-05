@@ -136,6 +136,7 @@ function fixture(native = false, browserComposition = false, options = {}) {
       onStatus: (t) => statuses.push(t),
       onFallback: options.onFallback || (() => {}),
       isActive: options.isActive || (() => true),
+      updateCursor: options.updateCursor,
       setCopyContext: async (context, valid) => { if (valid()) copyContexts.push(context); },
       insertText: options.insertText || (async (text) => {
         texts.push(text);
@@ -1424,6 +1425,19 @@ test('remote hover shape updates even without an editable focus and rejects arbi
     cursor = 'default';
     await new Promise(resolve => setTimeout(resolve, 280));
     assert.deepEqual(changes.at(-1), ['cursor', 'default', 'important']);
+  } finally { f.controller.dispose(); }
+});
+
+test("a framebuffer-owned pointer is not duplicated by the host CSS cursor", async () => {
+  const changes = [];
+  const f = fixture(false, false, {
+    updateCursor: false,
+    surface: { style: { setProperty: (...args) => changes.push(args) } },
+    caretRect: async () => ({ available: false, cursor: "text" }),
+  });
+  try {
+    await new Promise(resolve => setTimeout(resolve, 320));
+    assert.deepEqual(changes, []);
   } finally { f.controller.dispose(); }
 });
 

@@ -60,23 +60,33 @@ func (s *start) cloneSharedBase(base string) (baseMarkers, error) {
 			return m, err
 		}
 	}
+	if err := cage.ValidateLimaSocketPath(filepath.Join(here, s.name)); err != nil {
+		return m, err
+	}
+	cloneName, err := vmname.HomeLimit(baseHome, true).Temporary()
+	if err != nil {
+		return m, err
+	}
+	if _, err := os.Lstat(filepath.Join(baseHome, cloneName)); err == nil {
+		return m, errors.New("基础环境里的临时克隆名已被占用，请稍后重试")
+	}
 	lima, err := vm.NewLima(baseHome, string(baseState))
 	if err != nil {
 		return m, err
 	}
-	cloneErr := lima.Clone(s.ctx, vmname.Template, s.name)
+	cloneErr := lima.Clone(s.ctx, vmname.Template, cloneName)
 	// Lima's packages follow the process's LIMA_HOME: back to this profile's.
 	if _, err := vm.NewLima(here, string(s.state)); err != nil && cloneErr == nil {
 		cloneErr = err
 	}
 	if cloneErr != nil {
-		_ = host.RemoveAllWritable(filepath.Join(baseHome, s.name))
+		_ = host.RemoveAllWritable(filepath.Join(baseHome, cloneName))
 		return m, cloneErr
 	}
 	// The base never runs: a copied running record would hold every change.
-	_ = os.Remove(filepath.Join(baseHome, s.name, "cage-running.json"))
-	if err := vm.MoveOld(s.ctx, baseHome, here, s.name, s.name); err != nil {
-		_ = host.RemoveAllWritable(filepath.Join(baseHome, s.name))
+	_ = os.Remove(filepath.Join(baseHome, cloneName, "cage-running.json"))
+	if err := vm.MoveOld(s.ctx, baseHome, here, cloneName, s.name); err != nil {
+		_ = host.RemoveAllWritable(filepath.Join(baseHome, cloneName))
 		return m, err
 	}
 	m.builtBy, _ = os.ReadFile(baseState.Path(state.BaseBuiltBy))

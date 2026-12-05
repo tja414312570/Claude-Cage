@@ -16,6 +16,7 @@ import (
 	"time"
 
 	agentvm "github.com/Lee-xeo/Claude-Cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/apps"
 	"github.com/Lee-xeo/Claude-Cage/internal/appupdate"
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/cli"
@@ -179,6 +180,12 @@ func run() int {
 	}
 	if args[0] == "mcp" {
 		return runMCP(args[1:], os.Stdout, os.Stderr)
+	}
+	if args[0] == apps.RunnerCommand {
+		return apps.RunnerMain()
+	}
+	if args[0] == "app" {
+		return runApp(args[1:], os.Stdout, os.Stderr)
 	}
 	if args[0] == "proxy" {
 		return runProxy(args[1:], os.Stdout, os.Stderr)

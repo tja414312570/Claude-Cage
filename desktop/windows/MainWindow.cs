@@ -37,6 +37,9 @@ internal sealed class MainWindow : Form
     private int expectedPort;
     private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen, stoppedShown;
     private readonly bool hubMode = Environment.GetEnvironmentVariable("CAGE_DESKTOP_HUB") == "1";
+    private readonly string settingsInstance = Environment.GetEnvironmentVariable("CAGE_SETTINGS_INSTANCE") ?? "";
+    private readonly string settingsName = Environment.GetEnvironmentVariable("CAGE_SETTINGS_NAME") ?? "";
+    private readonly bool settingsMode = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CAGE_SETTINGS_INSTANCE"));
     private bool? lastPublishedVisible, lastPublishedFocused;
     private bool completingSmoke;
     // Bridge requests still running on the UI thread, such as refreshSession's "desktop".
@@ -60,7 +63,9 @@ internal sealed class MainWindow : Form
         Deactivate += (_, _) => { PublishFocus(false); Script("window.dispatchEvent(new Event('cage-window-deactivated'));"); };
         AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
         Text = WindowTitle();
-        if (hubMode) message.Text = InterfaceLanguage.Text("正在打开 Cage 全局管理…");
+        WriteWindowRecord();
+        if (settingsMode) message.Text = InterfaceLanguage.Text("正在打开实例设置…");
+        else if (hubMode) message.Text = InterfaceLanguage.Text("正在打开 Cage 全局管理…");
         chrome = LoadSavedAppearance() ?? WindowChrome.SystemDefault();
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = chrome.Background;
@@ -99,7 +104,7 @@ internal sealed class MainWindow : Form
                 if (item.Tag is TrayItemMetadata meta) item.Text = InterfaceLanguage.Text(meta.SourceKey);
             (chrome ?? WindowChrome.SystemDefault()).ApplyMenu(trayMenu);
         };
-        tray = new NotifyIcon { Icon = Icon, Text = WindowTitle(), Visible = true, ContextMenuStrip = trayMenu };
+        tray = new NotifyIcon { Icon = Icon, Text = WindowTitle(), Visible = !settingsMode, ContextMenuStrip = trayMenu };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
         tray.DoubleClick += (_, _) => RestoreWindow();
         tray.BalloonTipClicked += (_, _) => {
@@ -119,10 +124,10 @@ internal sealed class MainWindow : Form
         };
         Resize += (_, _) => PublishVisibility(); VisibleChanged += (_, _) => PublishVisibility();
         FormClosing += (_, e) => {
-            SaveWindowPlacement();
-            if (!allowQuit && web.Visible && !webFailed && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
+            if (!settingsMode) SaveWindowPlacement();
+            if (!settingsMode && !allowQuit && web.Visible && !webFailed && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (_, _) => { lifetime.Cancel(); stoppedWatch.Dispose(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
+        FormClosed += (_, _) => { RemoveWindowRecord(); lifetime.Cancel(); stoppedWatch.Dispose(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
         ToolStripItem AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false)
         {
             var item = trayMenu.Items.Add(InterfaceLanguage.Text(source), null, action);
@@ -190,11 +195,50 @@ internal sealed class MainWindow : Form
 
     private string WindowTitle()
     {
+        if (settingsMode)
+        {
+            var settingsTitle = string.IsNullOrWhiteSpace(settingsName) ? settingsInstance : settingsName;
+            return $"{settingsTitle} - {InterfaceLanguage.Text("Cage 设置")}";
+        }
         if (hubMode) return InterfaceLanguage.Text("Cage 全局管理");
         var name = RegistryInstanceName() ?? Environment.GetEnvironmentVariable("CAGE_INSTANCE_NAME");
         if (string.IsNullOrWhiteSpace(name)) return controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
         var appTitle = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
         return $"{name} - {appTitle}";
+    }
+
+    // The instance manager reads this before deleting a profile. WebView2
+    // keeps cache files open, so removing the directory while this window is
+    // alive fails with an access-denied error.
+    private void WriteWindowRecord()
+    {
+        if (hubMode || settingsMode) return;
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            var record = JsonSerializer.Serialize(new
+            {
+                pid = Environment.ProcessId,
+                started_utc_ticks = process.StartTime.ToUniversalTime().Ticks,
+            });
+            var path = Path.Combine(Backend.Root, "window.pid");
+            var temporary = path + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllText(temporary, record);
+            File.Move(temporary, path, true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
+    private void RemoveWindowRecord()
+    {
+        if (hubMode || settingsMode) return;
+        try
+        {
+            var path = Path.Combine(Backend.Root, "window.pid");
+            using var record = JsonDocument.Parse(File.ReadAllText(path));
+            if (record.RootElement.GetProperty("pid").GetInt32() == Environment.ProcessId) File.Delete(path);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or KeyNotFoundException) { }
     }
 
     private void RefreshWindowTitle()
@@ -207,6 +251,13 @@ internal sealed class MainWindow : Form
     protected override void OnLoad(EventArgs e)
     {
         base.OnLoad(e);
+        if (settingsMode)
+        {
+            ApplySettingsWindowSize();
+            StartPosition = FormStartPosition.CenterScreen;
+            CenterToScreen();
+            return;
+        }
         WindowPlacement? saved = null;
         try { saved = JsonSerializer.Deserialize<WindowPlacement>(File.ReadAllText(Path.Combine(Backend.Root, "window-placement.json"))); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
@@ -223,7 +274,19 @@ internal sealed class MainWindow : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
+        if (settingsMode)
+        {
+            ApplySettingsWindowSize();
+            return;
+        }
         MinimumSize = WindowLayout.Minimum(Screen.FromHandle(Handle).WorkingArea, e.DeviceDpiNew);
+    }
+
+    private void ApplySettingsWindowSize()
+    {
+        var scale = DeviceDpi / 96.0;
+        MinimumSize = new Size((int)Math.Round(820 * scale), (int)Math.Round(600 * scale));
+        ClientSize = new Size((int)Math.Round(940 * scale), (int)Math.Round(700 * scale));
     }
 
     private void SaveWindowPlacement()
@@ -609,6 +672,7 @@ internal sealed class MainWindow : Form
                 message.Text = data.Text("message"); existing.Show(); complete.Show(); return;
             }
             var entry = hubMode ? UpdatePolicy.HubEntry(data.Text("url")) : UpdatePolicy.Entry(data.Text("url")); expectedPort = entry.Port;
+            if (settingsMode) entry = new Uri(entry, "#instance-settings/" + Uri.EscapeDataString(settingsInstance));
             smokePhase = "loading_workbench";
             RefreshWindowTitle();
             web.CoreWebView2.Navigate(entry.AbsoluteUri);

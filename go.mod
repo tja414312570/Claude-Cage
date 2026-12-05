@@ -23,6 +23,8 @@ require (
 	github.com/containerd/continuity v0.5.0
 	github.com/coreos/go-semver v0.3.1
 	github.com/docker/go-units v0.5.0
+	github.com/dop251/goja v0.0.0-20261203221755-2444fb574d84
+	github.com/evanw/esbuild v0.28.2
 	github.com/google/uuid v1.6.0
 	github.com/ip2location/ip2proxy-go/v4 v4.2.0
 	github.com/klauspost/compress v1.18.5
@@ -40,7 +42,12 @@ require (
 	golang.org/x/text v0.43.0
 )
 
-require cloud.google.com/go/compute/metadata v0.10.0 // indirect
+require (
+	cloud.google.com/go/compute/metadata v0.10.0 // indirect
+	github.com/dlclark/regexp2/v2 v2.11.0 // indirect
+	github.com/go-sourcemap/sourcemap v2.1.3+incompatible // indirect
+	github.com/google/pprof v0.0.0-20230207041349-798e818bf904 // indirect
+)
 
 require (
 	github.com/AlecAivazis/survey/v2 v2.3.7 // indirect

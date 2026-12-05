@@ -23,7 +23,7 @@ import { openTerminalStream } from "./terminal-stream.mjs";
 import { sendFiles, shellFilePaths } from "./file-transfer";
 import { installRemoteInput } from "./remote-input";
 import { desktopTextInput } from "./desktop-text-input.mjs";
-import { useWindowFocus, useWindowVisibility } from "./window-visibility";
+import { useWindowVisibility } from "./window-visibility";
 import { followDisplaySize } from "./remote-display.mjs";
 import { guestKeys } from "./guest-keys.mjs";
 import { RefreshCw, Clipboard, ArrowUpRight } from "lucide-react";
@@ -38,12 +38,7 @@ export const RemoteView = forwardRef(function RemoteView(
   ref,
 ) {
   const windowVisible = useWindowVisibility();
-  const windowFocused = useWindowFocus();
   const screenVisible = visible && windowVisible;
-  const screenVisibleRef = useRef(screenVisible);
-  const windowFocusedRef = useRef(windowFocused);
-  screenVisibleRef.current = screenVisible;
-  windowFocusedRef.current = windowFocused;
   const box = useRef(),
     rfb = useRef(),
     input = useRef(),
@@ -65,14 +60,8 @@ export const RemoteView = forwardRef(function RemoteView(
   }, [retain, screenVisible]);
   useEffect(() => {
     if (!screenVisible) input.current?.deactivate();
-    // AlwaysShared lets several windows see one display. Only the focused
-    // window may send the pointer, or two cursors would fight over it.
-    if (rfb.current) rfb.current.viewOnly = !(screenVisible && windowFocused);
-  }, [screenVisible, windowFocused]);
-  useEffect(() => {
-    // Re-apply the pane's size and density after this window regains focus.
-    if (windowFocused) displayResize.current?.retry();
-  }, [windowFocused]);
+    if (rfb.current) rfb.current.viewOnly = !screenVisible;
+  }, [screenVisible]);
   useEffect(() => { displayResize.current?.update(); }, [zoom]);
   useEffect(() => { input.current?.cancelCopy(); }, [copyScope]);
   useImperativeHandle(ref, () => ({
@@ -125,7 +114,6 @@ export const RemoteView = forwardRef(function RemoteView(
           },
         );
         rfb.current = client;
-        client.viewOnly = !(screenVisibleRef.current && windowFocusedRef.current);
         // A Linux guest takes key events as sent; see guest-keys.mjs.
         keys = guestKeys(client.sendKey.bind(client));
         client.sendKey = keys.sendKey;
@@ -140,7 +128,6 @@ export const RemoteView = forwardRef(function RemoteView(
           setConnection("connected");
           sizing = followDisplaySize({
             client, container, desktop, density: display_scale, follow: dynamic_scale === true,
-            enabled: () => windowFocusedRef.current,
             zoom: () => current.current.zoom,
             resize: (size) => api(desktop ? "/claude-desktop/resize" : "/browser/resize", size),
             onError: () => setSizeError(true),
@@ -229,6 +216,7 @@ export const RemoteView = forwardRef(function RemoteView(
             },
             mode: () => current.current.keyboard,
             isActive: () => current.current.visible,
+            updateCursor: desktop,
             onStatus: (t) => current.current.onStatus(t),
             onFallback: (...args) => current.current.onFallback(...args),
           });
@@ -269,11 +257,7 @@ export const RemoteView = forwardRef(function RemoteView(
     }
   }, [focused, screenVisible, connection]);
   return (
-    <div className={`remote-view ${visible ? "" : "concealed"}`}
-      onPointerDownCapture={() => {
-        // The pointer event that focuses this window must also reach the guest.
-        if (rfb.current && screenVisibleRef.current) rfb.current.viewOnly = false;
-      }}>
+    <div className={`remote-view ${visible ? "" : "concealed"}`}>
       <div className="remote-canvas" ref={box} />
       {sizeError && connection === "connected" && (
         <div className="remote-size-warning connection-banner" role="alert">

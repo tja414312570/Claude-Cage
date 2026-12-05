@@ -34,10 +34,14 @@ type Config struct {
 	// TLSClientHelloSplit is loaded from workbench.json beside this file so
 	// older versions with DisallowUnknownFields on config.json stay compatible.
 	TLSClientHelloSplit bool `json:"-"`
+	// Features is loaded from features.json beside this file. Its zero value
+	// is not meaningful here: DefaultConfig and Load fill in the preset so
+	// existing environments keep every service they had before the setting.
+	Features InstanceFeatures `json:"-"`
 }
 
 func DefaultConfig() Config {
-	return Config{ProxyURL: "socks5://127.0.0.1:17896", DNSURL: "https://1.1.1.1/dns-query", Timezone: "Etc/UTC", Locale: "en_US.UTF-8", BrowserLanguage: "en-US"}
+	return Config{ProxyURL: "socks5://127.0.0.1:17896", DNSURL: "https://1.1.1.1/dns-query", Timezone: "Etc/UTC", Locale: "en_US.UTF-8", BrowserLanguage: "en-US", Features: DefaultInstanceFeatures()}
 }
 
 func Load(path string) (Config, error) {
@@ -57,6 +61,9 @@ func Load(path string) (Config, error) {
 		return c, errors.New("cage configuration must contain one JSON object")
 	}
 	c.ExitPolicy = c.ExitPolicy.Normalized()
+	if c.Features, err = LoadInstanceFeatures(path); err != nil {
+		return c, fmt.Errorf("cannot read instance features: %w", err)
+	}
 	if err = c.Validate(); err != nil {
 		return c, err
 	}

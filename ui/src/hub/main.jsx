@@ -1,15 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Activity, KeyRound, Layers, Mail, Network, Settings } from "lucide-react";
+import { Activity, Blocks, KeyRound, Layers, Mail, Network, Settings } from "lucide-react";
 import { applyInterfaceLanguage, prepareInterfaceLanguage, useTranslation } from "../interface-language.mjs";
 import { hubApi, openSession } from "./api.mjs";
 import { InstancesPage } from "./instances";
+import { InstanceSettingsPage } from "./instance-settings";
 import { ProxiesPage } from "./proxies";
 import { SystemPage } from "./system";
 import { VaultPage } from "./vault";
 import { MailPage } from "./mail";
 import { BaseSetup } from "./base-setup";
 import { OperationsPage } from "./operations";
+import { AppsPage } from "./apps";
 import { HubStatusBar } from "./status-bar";
 import { baseSetupVisible } from "./setup-state";
 import logo from "../logo.png";
@@ -19,6 +21,7 @@ import "./hub.css";
 const pages = [
   { id: "instances", icon: Layers },
   { id: "mail", icon: Mail },
+  { id: "apps", icon: Blocks },
   { id: "operations", icon: Activity },
   { id: "proxies", icon: Network },
   { id: "vault", icon: KeyRound },
@@ -36,8 +39,9 @@ function routeFromLocation() {
 
 function Hub() {
   const tr = useTranslation();
-  const labels = { instances: tr("实例管理"), mail: tr("邮箱管理"), operations: tr("操作"), proxies: tr("代理管理"), vault: tr("密码保险箱"), system: tr("系统设置") };
+  const labels = { instances: tr("实例管理"), mail: tr("邮箱管理"), apps: tr("应用中心"), operations: tr("操作"), proxies: tr("代理管理"), vault: tr("密码保险箱"), system: tr("系统设置") };
   const initialHash = location.hash.slice(1).split("/");
+  const settingsInstance = initialHash[0] === "instance-settings" ? decodeURIComponent(initialHash[1] || "") : "";
   const [state, setState] = useState({ ready: false, error: "" });
   const [page, setPage] = useState(() => (pages.some(p => p.id === initialHash[0]) ? initialHash[0] : "instances"));
   const [subpage, setSubpage] = useState(() => initialHash[1] || "");
@@ -94,6 +98,7 @@ function Hub() {
       </main>
     );
   }
+  if (settingsInstance) return <InstanceSettingsPage id={settingsInstance} />;
   // Then the base environment every instance is copied from.
   if (baseSetupVisible(hub, later, forceSetup)) {
     return <BaseSetup
@@ -104,6 +109,7 @@ function Hub() {
   }
   return (
     <div className="hub">
+      <div className="hub-frame">
       <nav className="hub-nav" aria-label={tr("全局管理")}>
         <div className="hub-brand"><img src={logo} alt="" width="28" height="28" /><strong>Cage</strong></div>
         {pages.map(p => (
@@ -125,14 +131,16 @@ function Hub() {
           )}
           {page === "instances" && <InstancesPage onProxies={() => navigate("proxies")} />}
           {page === "mail" && <MailPage />}
+          {page === "apps" && <AppsPage initialTab={subpage} />}
           {page === "operations" && <OperationsPage />}
           {page === "proxies" && <ProxiesPage initialTab={subpage} storageRoot={hub?.root || ""} />}
           {page === "vault" && <VaultPage />}
           {page === "system" && <SystemPage hub={hub} onLanguage={async info => { await applyLanguage(info); setHub(info); }} />}
         </div>
       </main>
-      <HubStatusBar />
       </div>
+      </div>
+      <HubStatusBar />
     </div>
   );
 }

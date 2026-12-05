@@ -141,3 +141,10 @@ func InstanceName(profile, workspace string) string {
 	}
 	return expected
 }
+
+func sharedBaseFor(profile string) string {
+	if base, shared, err := SharedBase(profile); err == nil && shared {
+		return base
+	}
+	return os.Getenv(SharedBaseEnv)
+}

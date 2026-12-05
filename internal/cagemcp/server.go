@@ -46,6 +46,7 @@ type Instances interface {
 	Start(ctx context.Context, selector string, out, errOut io.Writer) error
 	Stop(ctx context.Context, selector string, out, errOut io.Writer) error
 	Restart(ctx context.Context, selector string, out, errOut io.Writer) error
+	Reinitialize(ctx context.Context, selector string, out, errOut io.Writer) (instances.Instance, error)
 	Open(ctx context.Context, selector string, out, errOut io.Writer) error
 	Clone(ctx context.Context, selector, name, proxy string) (instances.Instance, error)
 	SetProxy(ctx context.Context, selector, proxy string) (instances.Instance, error)
@@ -315,6 +316,19 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 				return text("ok\n%s", tail(out.String(), 1500)), nil, nil
 			})
 	}
+	reinitializeDestructive := true
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "instance_reinitialize",
+		Description: "Rebuild a broken instance as a clean environment while keeping its instance id, name and proxy. Its virtual disk, logins and profile settings are replaced. The instance stays stopped afterward.",
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: &reinitializeDestructive},
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in selectorInput) (*mcp.CallToolResult, any, error) {
+		var out strings.Builder
+		inst, err := s.Instances.Reinitialize(ctx, in.Instance, &out, &out)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w\n%s", err, tail(out.String(), 1500))
+		}
+		return jsonResult(inst)
+	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "instance_open",
 		Description: "Open or raise the specified instance's native Cage window. On a platform without that window it uses the same instance launcher as the Hub. It never returns only a browser URL.",

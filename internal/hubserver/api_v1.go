@@ -86,9 +86,9 @@ func (s *Server) apiV1Instance(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiV1InstanceAction(w http.ResponseWriter, r *http.Request) {
 	action := r.PathValue("action")
 	switch action {
-	case "start", "stop", "restart", "clone", "delete":
+	case "start", "stop", "restart", "clone", "delete", "reinitialize":
 	default:
-		http.Error(w, "不支持的操作；长生命周期操作有 start、stop、restart、clone、delete", http.StatusBadRequest)
+		http.Error(w, "不支持的操作；长生命周期操作有 start、stop、restart、clone、delete、reinitialize", http.StatusBadRequest)
 		return
 	}
 	var in instanceRequest

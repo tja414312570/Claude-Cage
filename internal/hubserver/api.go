@@ -25,6 +25,7 @@ import (
 )
 
 func (s *Server) routes(mux *http.ServeMux) {
+	s.appRoutes(mux)
 	mux.HandleFunc("GET /api/hub", s.hubStatus)
 	mux.HandleFunc("GET /api/hub/summary", s.hubSummary)
 	mux.HandleFunc("POST /api/hub/language", s.setLanguage)
@@ -35,6 +36,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/mcp", s.mcpStatus)
 	mux.HandleFunc("POST /api/mcp", s.mcpAction)
 	mux.HandleFunc("GET /api/instances", s.instanceList)
+	mux.HandleFunc("GET /api/instance-defaults", s.instanceCreateDefaults)
 	mux.HandleFunc("POST /api/instances", s.instanceAction)
 	mux.HandleFunc("POST /api/instances/import", s.instanceImport)
 	mux.HandleFunc("GET /api/instances/{id}/export", s.instanceExport)
@@ -44,6 +46,12 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/instances/{id}/network", s.instanceNetwork)
 	mux.HandleFunc("POST /api/instances/{id}/network", s.instanceNetworkUpdate)
 	mux.HandleFunc("POST /api/instances/{id}/network-check", s.instanceNetworkCheck)
+	mux.HandleFunc("GET /api/instances/{id}/settings", s.instanceSettingsGet)
+	mux.HandleFunc("PUT /api/instances/{id}/settings", s.instanceSettingsUpdate)
+	mux.HandleFunc("POST /api/instances/{id}/settings/window", s.settingsWindowOpen)
+	mux.HandleFunc("GET /api/instance-settings/lease", s.settingsLeaseGet)
+	mux.HandleFunc("POST /api/instance-settings/lease", s.settingsLeaseUpdate)
+	mux.HandleFunc("DELETE /api/instance-settings/lease", s.settingsLeaseUpdate)
 	mux.HandleFunc("GET /api/instances/{id}/desktop", s.instanceDesktop)
 	mux.HandleFunc("POST /api/instances/{id}/desktop/input", s.instanceDesktopInput)
 	mux.HandleFunc("GET /api/instances/{id}/apps", s.instanceApps)
@@ -291,7 +299,7 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonReply(w, map[string]string{"url": address})
 		return
-	case "start", "stop", "restart", "clone", "delete":
+	case "start", "stop", "restart", "clone", "delete", "reinitialize":
 	default:
 		requestError(w, errors.New("不支持的实例操作"))
 		return
@@ -339,6 +347,8 @@ func (s *Server) startInstanceAction(in instanceRequest) (instances.Instance, *i
 			_, runErr = m.Clone(ctx, inst.ID, in.Name, in.Proxy)
 		case "delete":
 			runErr = m.Delete(ctx, inst.ID)
+		case "reinitialize":
+			_, runErr = m.Reinitialize(ctx, inst.ID, out, out)
 		}
 		finish(withOutput(runErr, out.String()), out.String())
 	}()

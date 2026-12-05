@@ -24,6 +24,10 @@ const (
 	MinDiskGiB              = 16
 	MaxDiskCapGiB           = 512
 	DiskShrinkHeadroomBytes = 4 << 30
+	// MinMemoryGiB is the lowest manual allocation QEMU is allowed to start
+	// with. Automatic sizing never goes below 2 GiB: 1 GiB is a deliberate
+	// opt-in for light guests and will OOM a full desktop workload.
+	MinMemoryGiB = 1
 )
 
 func ResourceAllocationPath(configPath string) string {
@@ -70,8 +74,8 @@ func (a ResourceAllocation) Limits(availableBytes uint64) (memory, cpus int, err
 	if a.Automatic {
 		return AutomaticMemoryGiB(memory, availableBytes), cpus, nil
 	}
-	if a.MemoryGiB < 2 || a.MemoryGiB > memory || a.CPUs < 1 {
-		return 0, 0, fmt.Errorf("内存上限须为 2–%d GiB，CPU 须为 1–%d 个逻辑核心", memory, cpus)
+	if a.MemoryGiB < MinMemoryGiB || a.MemoryGiB > memory || a.CPUs < 1 {
+		return 0, 0, fmt.Errorf("内存上限须为 %d–%d GiB，CPU 须为 1–%d 个逻辑核心", MinMemoryGiB, memory, cpus)
 	}
 	// A value saved before this host's ceiling was lowered still starts the
 	// environment, at the ceiling.

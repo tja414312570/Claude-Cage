@@ -122,6 +122,7 @@ func (s *Server) resourceStatus(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, map[string]any{
 		"running": running, "automatic": a.Automatic,
 		"memory_gib": memory, "cpus": cpus, "disk_gib": diskGiB,
+		"min_memory_gib": cage.MinMemoryGiB,
 		"max_memory_gib": maxMemory, "max_cpus": maxCPUs,
 		"min_disk_gib": minDiskGiB, "max_disk_gib": maxDiskGiB,
 		"resource_error":           allocationError,

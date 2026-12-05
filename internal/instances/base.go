@@ -64,7 +64,7 @@ func (m *Manager) PointToBaseSource(source string) (int, error) {
 	changed := 0
 	for _, inst := range reg.Instances {
 		profile := m.Profile(inst)
-		if inst.Deleting {
+		if inst.Deleting || inst.Reinitializing {
 			continue
 		}
 		state := filepath.Join(profile, "state")

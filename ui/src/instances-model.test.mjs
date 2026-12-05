@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canPreview, copyName, deleteStopsFirst, filterInstances, formatBytes, instanceActions, instanceState, instanceStatus, nextInstanceName, pollDelay, suggestedProxy, waitOperation } from "./instances-model.mjs";
+import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceState, instanceStatus, nextInstanceName, pollDelay, suggestedProxy, waitOperation } from "./instances-model.mjs";
 
 test("byte sizes use compact binary units", () => {
   assert.equal(formatBytes(0), "0 B");
@@ -19,26 +19,32 @@ test("state follows the service and the VM", () => {
   assert.equal(instanceState({ ...stopped, state: { service: true, vm: false } }), "service");
   assert.equal(instanceState({ ...stopped, state_error: "x" }), "unknown");
   assert.equal(instanceState({ ...stopped, cloning: true }), "cloning");
+  assert.equal(instanceState({ ...stopped, reinitializing: true }), "reinitializing");
   assert.equal(instanceState({ ...running, deleting: true }), "deleting");
 });
 
 test("a stopped instance can start, be copied, change proxy, be renamed and deleted", () => {
-  assert.deepEqual(instanceActions(stopped), ["start", "clone", "set-proxy", "rename", "delete"]);
-  assert.deepEqual(instanceActions({ ...stopped, needs_setup: true }), ["start", "clone", "set-proxy", "rename", "delete"]);
+  assert.deepEqual(instanceActions(stopped), ["start", "clone", "set-proxy", "rename", "reinitialize", "delete"]);
+  assert.deepEqual(instanceActions({ ...stopped, needs_setup: true }), ["start", "clone", "set-proxy", "rename", "reinitialize", "delete"]);
 });
 
-test("a running instance opens, stops and restarts, and can be deleted after stopping", () => {
+test("a running instance must be stopped before deletion", () => {
   const actions = instanceActions(running);
-  assert.deepEqual(actions, ["open", "stop", "restart", "rename", "delete"]);
+  assert.deepEqual(actions, ["open", "stop", "restart", "rename", "reinitialize"]);
   for (const forbidden of ["clone", "set-proxy", "start"]) assert.ok(!actions.includes(forbidden), forbidden);
-  assert.equal(deleteStopsFirst(running), true);
-  assert.equal(deleteStopsFirst(stopped), false);
+  assert.ok(!actions.includes("delete"));
+  assert.equal(canDeleteInstance(running), false);
+  assert.equal(canDeleteInstance({ ...running, state: { service: true, vm: false } }), false);
+  assert.equal(canDeleteInstance(stopped), true);
+  assert.equal(canBatchSelect(running), true);
+  assert.equal(canBatchSelect(stopped), true);
 });
 
 test("the default environment keeps its disk", () => {
   const actions = instanceActions({ ...stopped, default: true });
   assert.deepEqual(actions, ["start", "clone", "set-proxy", "rename"]);
   assert.ok(!actions.includes("delete"));
+  assert.ok(!actions.includes("reinitialize"));
 });
 
 test("a running operation keeps only the instance window reopenable", () => {
@@ -50,8 +56,11 @@ test("a running operation keeps only the instance window reopenable", () => {
   assert.deepEqual(instanceActions({ ...stopped, operation: { kind: "start", running: false, error: "boom" } }), instanceActions(stopped));
 });
 
-test("unfinished copies, deletions and unreadable states can only be deleted", () => {
-  for (const item of [{ ...stopped, cloning: true }, { ...stopped, deleting: true }, { ...stopped, state_error: "x" }]) {
+test("broken, interrupted copies and unreadable states can be reinitialized or deleted", () => {
+  for (const item of [{ ...stopped, cloning: true }, { ...stopped, reinitializing: true }, { ...stopped, state_error: "x" }]) {
+    assert.deepEqual(instanceActions(item), ["reinitialize", "delete"]);
+  }
+  for (const item of [{ ...stopped, deleting: true }]) {
     assert.deepEqual(instanceActions(item), ["delete"]);
   }
 });
@@ -92,6 +101,7 @@ test("polling is quick while something changes and off while hidden", () => {
   assert.equal(pollDelay([stopped, running], true), 5000);
   assert.equal(pollDelay([{ ...stopped, operation: { running: true } }], true), 1500);
   assert.equal(pollDelay([{ ...stopped, cloning: true }], true), 1500);
+  assert.equal(pollDelay([{ ...stopped, reinitializing: true }], true), 1500);
 });
 
 test("a copy's name does not repeat an existing one", () => {
@@ -117,15 +127,37 @@ test("the suggested proxy is a usable one with the fewest instances", () => {
   assert.equal(suggestedProxy([]), "");
 });
 
+test("batch proxy filters search name, port, country and verified exit IP", () => {
+  const proxies = [
+    { id: "jp", name: "日本 01", port: 18100, exit_policy: { country_code: "JP" } },
+    { id: "sg", name: "新加坡 01", port: 18101, exit_policy: { country_code: "SG" } },
+    { id: "us", name: "美国 01", port: 18102 },
+  ];
+  const exits = {
+    jp: { ip: "57.182.202.247", country: "Japan", country_code: "JP", city: "Tokyo" },
+    sg: { error: "timeout" },
+  };
+  const ids = options => filterBatchProxies(proxies, exits, options).map(proxy => proxy.id);
+  assert.deepEqual(ids({ query: "日本" }), ["jp"]);
+  assert.deepEqual(ids({ query: "18101" }), ["sg"]);
+  assert.deepEqual(ids({ query: "57.182" }), ["jp"]);
+  assert.deepEqual(ids({ query: "Tokyo" }), ["jp"]);
+  assert.deepEqual(ids({ country: "SG" }), ["sg"]);
+  assert.deepEqual(ids({ verifiedOnly: true }), ["jp"]);
+  assert.deepEqual(ids({ query: "不存在" }), []);
+});
+
 test("instance filters search existing names and proxies", () => {
   const items = [
-    { id: "1", name: "项目 Alpha", proxy: "jp" },
-    { id: "2", name: "项目 Beta", proxy: "us" },
-    { id: "3", name: "Staging", proxy: "jp" },
+    { id: "1", name: "项目 Alpha", proxy: "jp", proxy_name: "日本东京" },
+    { id: "2", name: "项目 Beta", proxy: "us", proxy_name: "美国洛杉矶" },
+    { id: "3", name: "Staging", proxy: "jp", proxy_name: "日本大阪" },
   ];
   assert.deepEqual(filterInstances(items, "", ""), items);
   assert.deepEqual(filterInstances(items, "alpha", ""), [items[0]]);
   assert.deepEqual(filterInstances(items, "项目", ""), [items[0], items[1]]);
+  assert.deepEqual(filterInstances(items, "日本", ""), [items[0], items[2]]);
+  assert.deepEqual(filterInstances(items, "大阪", ""), [items[2]]);
   assert.deepEqual(filterInstances(items, "", "jp"), [items[0], items[2]]);
   assert.deepEqual(filterInstances(items, "staging", "jp"), [items[2]]);
   assert.deepEqual(filterInstances(items, "removed", ""), []);

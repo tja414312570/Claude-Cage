@@ -137,6 +137,29 @@ func TestIsScratch(t *testing.T) {
 	}
 }
 
+func TestTemporaryCloneNameFitsItsHomeLimit(t *testing.T) {
+	for _, limit := range []Limit{2, 9, 10, 17, 76} {
+		got, err := limit.Temporary()
+		if err != nil {
+			t.Fatalf("limit %d: %v", limit, err)
+		}
+		want := int(limit)
+		if limit == 0 || want > 17 {
+			want = 17
+		}
+		if len(got) != want || got[0] != 'c' {
+			t.Errorf("limit %d: %q has length %d, want %d", limit, got, len(got), want)
+		}
+		check, err := limit.TemporaryCheck()
+		if err != nil || len(check) != len(got) {
+			t.Errorf("limit %d: check name %q, %v", limit, check, err)
+		}
+	}
+	if _, err := Limit(1).Temporary(); err == nil {
+		t.Fatal("a one-byte budget produced no room for a prefixed clone name")
+	}
+}
+
 func TestAbsDir(t *testing.T) {
 	tmp := t.TempDir()
 	// Host-spelled, as AbsDir spells its answers.

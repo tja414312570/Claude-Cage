@@ -54,8 +54,12 @@ type Instance struct {
 	// Deleting marks an instance whose removal began and may need finishing.
 	Deleting bool `json:"deleting,omitempty"`
 	// Cloning marks a copy whose virtual machine is still being copied. It
-	// cannot be started; if the copy was interrupted it can only be deleted.
+	// cannot be started; if the copy was interrupted it can be reinitialized
+	// or deleted.
 	Cloning bool `json:"cloning,omitempty"`
+	// Reinitializing marks a repair that is replacing the profile with a
+	// clean one. If interrupted, reinitialize again to finish it.
+	Reinitializing bool `json:"reinitializing,omitempty"`
 	// Proxy is the id of the shared proxy the instance is bound to. All of
 	// its traffic leaves through it.
 	Proxy string `json:"proxy,omitempty"`
@@ -316,6 +320,8 @@ func (m *Manager) lockedInstance(ctx context.Context, selector string, wait time
 			err = errors.New("这个实例正在删除，请重新执行删除")
 		case current.Cloning:
 			err = errors.New("这个实例的虚拟机仍在复制，或上次复制没有完成；等它完成，或将它删除")
+		case current.Reinitializing:
+			err = errors.New("这个实例正在重新初始化，或上次初始化没有完成；请重新执行重新初始化")
 		}
 	}
 	if err != nil {
@@ -683,6 +689,9 @@ func (m *Manager) Delete(ctx context.Context, selector string) error {
 			return fmt.Errorf("无法关闭实例“%s”的工作台连接服务：%w", inst.Name, err)
 		}
 	}
+	// WebView2 keeps profile cache files open until its native window exits.
+	// Close that window before marking and removing the profile.
+	windowErr := closeInstanceWindow(ctx, profile)
 	// Marked first: a crash halfway leaves an instance that can only be
 	// deleted, never started on half its files.
 	if err = m.mutate(func(reg *registry) error {
@@ -696,6 +705,9 @@ func (m *Manager) Delete(ctx context.Context, selector string) error {
 		return err
 	}
 	if err = removeProfile(profile, inst.ID); err != nil {
+		if windowErr != nil {
+			return fmt.Errorf("删除实例文件失败，可重新执行删除：%w（关闭窗口失败：%v）", err, windowErr)
+		}
 		return fmt.Errorf("删除实例文件失败，可重新执行删除：%w", err)
 	}
 	return m.mutate(func(reg *registry) error {
@@ -718,9 +730,25 @@ func removeProfile(profile, id string) error {
 		return errors.New("实例目录与编号不符，已拒绝删除")
 	}
 	transfer := cage.DefaultEnvironmentDir(profile)
-	if err := os.RemoveAll(profile); err != nil {
+	var err error
+	for attempt := 0; attempt < 20; attempt++ {
+		if err = os.RemoveAll(profile); err == nil {
+			break
+		}
+		// WebView2 releases its cache handles asynchronously after its host
+		// exits. A short retry also covers antivirus scanners on Windows.
+		if !errors.Is(err, os.ErrPermission) && !strings.Contains(strings.ToLower(err.Error()), "access is denied") {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if err != nil {
 		return err
 	}
+	return removeProfileTransfer(transfer, id)
+}
+
+func removeProfileTransfer(transfer, id string) error {
 	if base := filepath.Base(transfer); base == id || base == id+"-downloads" {
 		return os.RemoveAll(transfer)
 	}

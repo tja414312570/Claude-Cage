@@ -420,6 +420,125 @@ func TestDeleteRefusesWhenStateUnknown(t *testing.T) {
 	}
 }
 
+func TestReinitializeKeepsIdentityAndProxyButRebuildsTheProfile(t *testing.T) {
+	m, _ := newManager(t)
+	inst := create(t, m, "alpha")
+	if err := os.WriteFile(filepath.Join(m.Profile(inst), "old-marker"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	repaired, err := m.Reinitialize(context.Background(), inst.ID, &out, &out)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if repaired.ID != inst.ID || repaired.Name != inst.Name || repaired.Proxy != inst.Proxy || repaired.Created != inst.Created {
+		t.Fatalf("identity changed: before=%+v after=%+v", inst, repaired)
+	}
+	if repaired.Reinitializing || repaired.Cloning || repaired.Deleting {
+		t.Fatalf("temporary flags survived: %+v", repaired)
+	}
+	if _, err := os.Stat(filepath.Join(m.Profile(repaired), "old-marker")); !os.IsNotExist(err) {
+		t.Fatalf("old profile data survived: %v", err)
+	}
+	if _, err := os.ReadFile(m.ConfigPath(repaired)); err != nil {
+		t.Fatalf("new profile has no config: %v", err)
+	}
+	cfg, err := cage.Load(m.ConfigPath(repaired))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy, err := m.Proxies.Find(repaired.Proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ProxyURL != proxy.Endpoint() {
+		t.Fatalf("proxy changed: %s, want %s", cfg.ProxyURL, proxy.Endpoint())
+	}
+	if _, err := m.Proxies.Find("Tokyo"); err != nil {
+		t.Fatalf("shared proxy was removed: %v", err)
+	}
+	if !strings.Contains(out.String(), "保留代理") {
+		t.Fatalf("progress does not explain proxy preservation:\n%s", out.String())
+	}
+}
+
+func TestReinitializeRepairsMalformedLocks(t *testing.T) {
+	m, _ := newManager(t)
+	inst := create(t, m, "alpha")
+	instanceLock := filepath.Join(m.Root, "locks", inst.ID+".lock")
+	registryLock := filepath.Join(m.Root, lockFile)
+	for _, path := range []string{instanceLock, registryLock} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.Reinitialize(context.Background(), inst.ID, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	archived := 0
+	for _, dir := range []string{filepath.Join(m.Root, "locks"), m.Root} {
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if strings.HasPrefix(entry.Name(), ".invalid-") {
+				archived++
+			}
+		}
+	}
+	if archived != 2 {
+		t.Fatalf("malformed locks archived = %d, want 2", archived)
+	}
+}
+
+func TestReinitializeRefusesDefaultDeletingAndUnavailableProxy(t *testing.T) {
+	m, _ := newManager(t)
+	if _, err := m.Reinitialize(context.Background(), DefaultID, io.Discard, io.Discard); err == nil {
+		t.Fatal("reinitialized the default environment")
+	}
+	inst := create(t, m, "alpha")
+	if err := m.mutate(func(reg *registry) error {
+		reg.Instances[0].Deleting = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Reinitialize(context.Background(), inst.ID, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "删除") {
+		t.Fatalf("reinitialized a deleting instance: %v", err)
+	}
+	if err := m.mutate(func(reg *registry) error {
+		reg.Instances[0].Deleting = false
+		reg.Instances[0].Proxy = "missing"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Reinitialize(context.Background(), inst.ID, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "代理") {
+		t.Fatalf("reinitialized with a missing proxy: %v", err)
+	}
+}
+
+func TestInterruptedReinitializeCanRetry(t *testing.T) {
+	m, _ := newManager(t)
+	inst := create(t, m, "alpha")
+	if err := m.mutate(func(reg *registry) error {
+		reg.Instances[0].Reinitializing = true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(context.Background(), inst.ID, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "重新初始化") {
+		t.Fatalf("started an interrupted reinitialize: %v", err)
+	}
+	if _, err := m.Reinitialize(context.Background(), inst.ID, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestInterruptedDeleteCanFinish(t *testing.T) {
 	m, _ := newManager(t)
 	a := create(t, m, "alpha")

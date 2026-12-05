@@ -73,6 +73,8 @@ func operationMessage(kind string) string {
 		return "正在复制实例…"
 	case "delete":
 		return "正在删除实例…"
+	case "reinitialize":
+		return "正在重新初始化实例…"
 	}
 	return "正在处理…"
 }

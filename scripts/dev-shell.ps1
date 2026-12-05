@@ -108,14 +108,50 @@ function Ensure-Resources {
 }
 
 function Stop-DevHub {
-  if (-not (Test-Path -LiteralPath $HubExe)) { return }
-  & $HubExe mcp stop 2>$null | Out-Null
-  & $HubExe hub stop 2>$null | Out-Null
+  $stopper = $HubExe
+  if (-not (Test-Path -LiteralPath $stopper)) {
+    # A new -HubExe has not been built yet. Stop the Hub that is actually
+    # serving this root through its own executable; otherwise the new Hub
+    # later starts, loses the per-root lock and exits while the old shell and
+    # old API remain active.
+    $control = Join-Path (Join-Path $Root "hub") "hub-control.json"
+    if (Test-Path -LiteralPath $control) {
+      try {
+        $record = Get-Content -Raw -LiteralPath $control | ConvertFrom-Json
+        $running = Get-Process -Id $record.pid -ErrorAction Stop
+        if ($running.Path -and (Test-Path -LiteralPath $running.Path)) {
+          $stopper = $running.Path
+        }
+      } catch {
+        $stopper = ""
+      }
+    }
+  }
+  if (-not $stopper -or -not (Test-Path -LiteralPath $stopper)) { return }
+  & $stopper mcp stop 2>$null | Out-Null
+  & $stopper hub stop 2>$null | Out-Null
 }
 
 function Start-DevHub {
   # The Hub passes CAGE_DESKTOP_SHELL to every instance window it launches.
-  Start-Process -FilePath $HubExe -ArgumentList "hub", "serve" -WorkingDirectory $repo -WindowStyle Hidden
+  $process = Start-Process -FilePath $HubExe -ArgumentList "hub", "serve" -WorkingDirectory $repo -WindowStyle Hidden -PassThru
+  $control = Join-Path (Join-Path $Root "hub") "hub-control.json"
+  $deadline = (Get-Date).AddSeconds(20)
+  do {
+    Start-Sleep -Milliseconds 250
+    if ($process.HasExited) {
+      throw "新 Hub 启动失败，请查看诊断日志。"
+    }
+    try {
+      $record = Get-Content -Raw -LiteralPath $control | ConvertFrom-Json
+    } catch {
+      $record = $null
+    }
+  } while ((-not $record -or $record.pid -ne $process.Id) -and (Get-Date) -lt $deadline)
+  if (-not $record -or $record.pid -ne $process.Id) {
+    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+    throw "新 Hub 没有在 20 秒内接管全局管理。"
+  }
 }
 
 function Stop-DevWindows {

@@ -1,9 +1,10 @@
 // What global management shows for one entry of GET /api/instances, and
 // which actions it offers. Kept apart from the component so it can be tested.
 
-// One of: running, service, stopped, cloning, deleting, unknown.
+// One of: running, service, stopped, reinitializing, cloning, deleting, unknown.
 export function instanceState(item) {
   if (item.deleting) return "deleting";
+  if (item.reinitializing) return "reinitializing";
   if (item.cloning) return "cloning";
   if (item.state_error) return "unknown";
   const { service, vm } = item.state || {};
@@ -13,8 +14,8 @@ export function instanceState(item) {
 }
 
 // The actions to offer, in display order. Copying, changing the proxy and
-// deleting need a stopped instance; an unfinished copy or deletion can only
-// be deleted.
+// deleting need a stopped instance. A broken, unfinished copy or unknown
+// instance can be reinitialized or deleted.
 export function instanceActions(item) {
   if (item.operation?.running) {
     // The user may close the instance window while it boots. Opening it
@@ -24,17 +25,24 @@ export function instanceActions(item) {
   }
   const state = instanceState(item);
   let actions;
-  if (state === "deleting" || state === "cloning" || state === "unknown") actions = ["delete"];
-  else if (state === "stopped") actions = ["start", "clone", "set-proxy", "rename", "delete"];
-  else actions = ["open", "stop", "restart", "rename", "delete"];
+  if (state === "deleting") actions = ["delete"];
+  else if (state === "reinitializing" || state === "cloning" || state === "unknown") actions = ["reinitialize", "delete"];
+  else if (state === "stopped") actions = ["start", "clone", "set-proxy", "rename", "reinitialize", "delete"];
+  // Deletion never stops a running environment as a side effect. The user
+  // must stop it first; this keeps a mistaken click from terminating work.
+  else actions = ["open", "stop", "restart", "rename", "reinitialize"];
   // The legacy root environment keeps its disk and projects.
-  return item.default ? actions.filter(action => action !== "delete") : actions;
+  return item.default ? actions.filter(action => action !== "delete" && action !== "reinitialize") : actions;
 }
 
-// Deleting a running instance is allowed, but the stop must finish before the
-// files can be removed. The confirmation page explains and performs both.
-export function deleteStopsFirst(item) {
-  return ["running", "service"].includes(instanceState(item));
+// Batch selection is for lifecycle actions. Deletion has its own stricter
+// predicate below because a running instance must never be removed.
+export function canBatchSelect(item) {
+  return !item.operation?.running && ["running", "service", "stopped"].includes(instanceState(item));
+}
+
+export function canDeleteInstance(item) {
+  return !item.default && instanceState(item) === "stopped";
 }
 
 // waitOperation follows a durable operation until it ends. It returns the
@@ -67,7 +75,7 @@ export function canPreview(item) {
 // never while the window is hidden.
 export function pollDelay(items, visible) {
   if (!visible) return 0;
-  const changing = items.some(item => item.operation?.running || item.cloning || item.deleting);
+  const changing = items.some(item => item.operation?.running || item.reinitializing || item.cloning || item.deleting);
   return changing ? 1500 : 5000;
 }
 
@@ -114,10 +122,29 @@ export function suggestedProxy(proxies) {
   return [...pool].sort((a, b) => (a.used_by?.length || 0) - (b.used_by?.length || 0) || a.name.localeCompare(b.name))[0]?.id || "";
 }
 
+// Batch creation filters proxies by the visible name, port, policy country
+// and the exit IP/country returned by network verification.
+export function filterBatchProxies(proxies, exitInfo, { query = "", country = "", verifiedOnly = false } = {}) {
+  const needle = String(query).trim().toLowerCase();
+  const wantedCountry = String(country).trim().toUpperCase();
+  return (proxies || []).filter(proxy => {
+    const info = exitInfo?.[proxy.id] || {};
+    const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
+    const text = [
+      proxy.name, proxy.node_name, proxy.port, code, info.country,
+      info.ip, info.region, info.city,
+    ].filter(Boolean).join(" ").toLowerCase();
+    if (needle && !text.includes(needle)) return false;
+    if (wantedCountry && code !== wantedCountry) return false;
+    if (verifiedOnly && !info.ip) return false;
+    return true;
+  });
+}
+
 // "busy" groups durable lifecycle work so starting, stopping, copying and
 // deleting cannot be mistaken for a stable running/stopped state.
 export function instanceStatus(item) {
-  if (item.operation?.running || item.cloning || item.deleting) return "busy";
+  if (item.operation?.running || item.reinitializing || item.cloning || item.deleting) return "busy";
   return instanceState(item);
 }
 
@@ -126,7 +153,8 @@ export function instanceStatus(item) {
 export function filterInstances(items, nameQuery, proxy, status = "") {
   const query = String(nameQuery || "").trim().toLocaleLowerCase();
   return items.filter(item => {
-    const matchesName = !query || String(item.name || "").toLocaleLowerCase().includes(query);
+    const haystack = `${item.name || ""} ${item.proxy_name || ""} ${item.proxy || ""}`.toLocaleLowerCase();
+    const matchesName = !query || haystack.includes(query);
     const matchesProxy = !proxy || item.proxy === proxy;
     const matchesStatus = !status || instanceStatus(item) === status;
     return matchesName && matchesProxy && matchesStatus;

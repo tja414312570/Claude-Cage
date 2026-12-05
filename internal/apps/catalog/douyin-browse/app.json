@@ -1,0 +1,27 @@
+{
+  "name": "douyin-browse",
+  "displayName": "抖音浏览",
+  "version": "0.1.0",
+  "description": "在运行中的实例里打开抖音网页版，点击“推荐”，停留几秒后截图；可选用 AI 判断页面是否在播放视频。",
+  "author": "Cage",
+  "permissions": ["instances.read", "browser.control", "ai"],
+  "contributes": {
+    "actions": [
+      {
+        "id": "browse",
+        "title": "浏览抖音",
+        "description": "每个选中的实例打开一个新标签页浏览抖音。",
+        "script": "src/browse.ts",
+        "timeout_seconds": 900,
+        "inputs": [
+          { "id": "targets", "title": "目标实例", "type": "instances", "default": "running" },
+          { "id": "seconds", "title": "停留秒数", "type": "number", "default": 5, "minimum": 1, "maximum": 600 },
+          { "id": "click", "title": "要点击的文字", "type": "string", "default": "推荐" },
+          { "id": "concurrency", "title": "同时操作的实例数", "type": "integer", "default": 3, "minimum": 1, "maximum": 10 },
+          { "id": "close", "title": "结束后关闭标签页", "type": "boolean", "default": true },
+          { "id": "useAI", "title": "用 AI 判断页面", "type": "boolean", "default": false, "description": "需要先在“AI 服务”里填写 DeepSeek 等服务的 API Key。" }
+        ]
+      }
+    ]
+  }
+}

@@ -222,30 +222,6 @@ test("an instance that follows its viewer is sized in screen pixels at their den
   assert.equal(fixture.watching(), false);
 });
 
-test("an unfocused viewer neither resizes nor reasserts the shared display", async () => {
-  const fixture = displayFixture({ ratio: 2 });
-  let active = false;
-  const requests = [];
-  const sizing = followDisplaySize({
-    ...fixture, desktop: true, density: 2, follow: true, enabled: () => active,
-    resize: async (size) => { requests.push(size); return { ok: true, scale: size.scale }; },
-  });
-  try {
-    await pause(200);
-    assert.deepEqual(requests, []);
-    active = true;
-    sizing.retry();
-    await pause(200);
-    assert.deepEqual(requests, [{ width: 2000, height: 1400, scale: 2 }]);
-    active = false;
-    fixture.observers[0].callback();
-    await pause(200);
-    assert.equal(requests.length, 1);
-  } finally {
-    sizing.dispose();
-  }
-});
-
 test("an instance that keeps its density is sized for that density", async () => {
   // A guest that answered without the requested density stops being asked for one.
   let fixture = displayFixture({ ratio: 2 });

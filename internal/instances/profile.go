@@ -202,7 +202,7 @@ func (m *Manager) ShareVault() (int, error) {
 	shared := 0
 	for _, inst := range reg.Instances {
 		profile := m.Profile(inst)
-		if inst.Deleting {
+		if inst.Deleting || inst.Reinitializing {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(profile, VaultPointerFile)); err == nil || !errors.Is(err, os.ErrNotExist) {
@@ -350,6 +350,10 @@ func inheritBaseGuestProfile(profile, base string) error {
 	if filepath.Clean(profile) == filepath.Clean(base) {
 		return nil
 	}
+	// Older snapshots were created by an elevated process and inherited the
+	// Administrators group as owner. The record is still ours; take it back
+	// before the private-owner check.
+	_ = host.ProtectFile(filepath.Join(base, guestprofile.Filename))
 	p, err := guestprofile.Load(base)
 	if err != nil {
 		return fmt.Errorf("无法读取基础环境的客机账户配置：%w", err)

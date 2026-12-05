@@ -58,8 +58,22 @@ func ValidateProfileLimaSocketPaths(profile string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range []string{vmname.Building, vmname.Template, InstanceName(profile, EnvironmentDir(profile))} {
+	instanceName := InstanceName(profile, EnvironmentDir(profile))
+	for _, name := range []string{vmname.Building, vmname.Template, instanceName} {
 		if err := ValidateLimaSocketPath(filepath.Join(home, name)); err != nil {
+			return err
+		}
+	}
+	if shared := sharedBaseFor(profile); shared != "" {
+		baseHome, err := SharedBaseHome(shared)
+		if err != nil {
+			return err
+		}
+		cloneName, err := vmname.HomeLimit(baseHome, true).TemporaryCheck()
+		if err != nil {
+			return err
+		}
+		if err := ValidateLimaSocketPath(filepath.Join(baseHome, cloneName)); err != nil {
 			return err
 		}
 	}

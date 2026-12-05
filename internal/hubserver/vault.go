@@ -59,7 +59,7 @@ func (s *Server) vaultPlaces() ([]*vaultPlace, error) {
 	}
 	add(s.Root, "")
 	for _, inst := range all {
-		if !inst.Deleting {
+		if !inst.Deleting && !inst.Reinitializing {
 			add(s.Instances.Profile(inst), inst.Name)
 		}
 	}

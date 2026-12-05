@@ -391,7 +391,21 @@ func (c Config) EnvironmentScript() string {
 	if theme := os.Getenv(GuestThemeEnv); theme == "light" || theme == "dark" {
 		env += fmt.Sprintf("export %s=%s\n", GuestThemeEnv, shellescape.Quote(theme))
 	}
+	env += fmt.Sprintf("export CAGE_FEATURE_AUDIO=%d\nexport CAGE_FEATURE_UNATTENDED=%d\nexport CAGE_FEATURE_EXTRA_TTYS=%d\nexport CAGE_FEATURE_DISPLAY_GOVERNOR=%d\nexport CAGE_RESTORE_TABS=%d\nexport CAGE_RENDERER_LIMIT=%d\n",
+		boolInt(c.Features.Services.Audio),
+		boolInt(c.Features.Services.UnattendedUpgrades),
+		boolInt(c.Features.Services.ExtraTTYs),
+		boolInt(c.Features.Services.DisplayGovernor),
+		boolInt(c.Features.Browser.RestoreTabs),
+		c.Features.Browser.RendererLimit)
 	return env + guestEnv
+}
+
+func boolInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
 }
 
 func (c Config) StartScript() string {

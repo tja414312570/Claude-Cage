@@ -17,7 +17,8 @@ export function installRemoteInput(
   container,
   { mode, claudeDesktop = false, systemClipboard = () => true, clipboardActive = () => window.cageSharedClipboardActive,
     syncClipboard = () => window.cageSyncClipboard(), onStatus, onFallback, isActive,
-    insertText, insertComposition, caretRect, surface, inputLabel = "Cage 网页输入", tabId: getTargetId = () => "", pasteContent, preparePaste, setCopyContext, copyText },
+    insertText, insertComposition, caretRect, surface, updateCursor = true,
+    inputLabel = "Cage 网页输入", tabId: getTargetId = () => "", pasteContent, preparePaste, setCopyContext, copyText },
 ) {
   const listeners = [],
     handled = new Set(),
@@ -177,7 +178,7 @@ export function installRemoteInput(
     try {
       const value = await caretRect(compositionSession);
       if (disposed || !isActive() || id !== getTargetId()) return;
-      if (["text", "pointer", "default"].includes(value?.cursor)) {
+      if (updateCursor && ["text", "pointer", "default"].includes(value?.cursor)) {
         const canvas = surface?.() || container.querySelector("canvas");
         canvas?.style?.setProperty("cursor", value.cursor, "important");
       }

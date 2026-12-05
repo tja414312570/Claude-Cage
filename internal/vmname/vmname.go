@@ -99,6 +99,38 @@ func (limit Limit) Scratch(dir string) (string, error) {
 	return limit.fit(name, "-scratch-"+hex.EncodeToString(b[:])), nil
 }
 
+// Temporary is a unique short name for a VM cloned inside another Lima home
+// before it is moved to its final destination. The final name is sized for
+// that destination, which can be shorter than the home where Lima creates the
+// copy; this name is sized for the clone home instead.
+func (limit Limit) Temporary() (string, error) {
+	n := 17
+	if limit > 0 && int(limit) < n {
+		n = int(limit)
+	}
+	if n < 2 {
+		return "", errors.New("Lima 套接字路径没有给临时克隆名留下空间")
+	}
+	b := make([]byte, (n-1+1)/2)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("cannot read random bytes to name a temporary clone: %w", err)
+	}
+	return "c" + hex.EncodeToString(b)[:n-1], nil
+}
+
+// TemporaryCheck is a Temporary-shaped name of the maximum length. Path
+// validation uses it before a clone starts.
+func (limit Limit) TemporaryCheck() (string, error) {
+	n := 17
+	if limit > 0 && int(limit) < n {
+		n = int(limit)
+	}
+	if n < 2 {
+		return "", errors.New("Lima 套接字路径没有给临时克隆名留下空间")
+	}
+	return "c" + strings.Repeat("0", n-1), nil
+}
+
 // IsScratch reports whether name looks like one Scratch makes. It only
 // looks like it: a project folder named "x-scratch" gets a VM named
 // "x-scratch-<hash>", which matches. Deleting a VM unasked takes more than

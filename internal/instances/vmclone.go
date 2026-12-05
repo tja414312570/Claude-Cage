@@ -10,6 +10,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
+	"github.com/Lee-xeo/Claude-Cage/internal/vmname"
 )
 
 // ErrNoVM is returned when the source instance has no virtual machine yet.
@@ -43,8 +44,15 @@ func CloneVM(ctx context.Context, src, dst string) error {
 	if _, err = os.Lstat(filepath.Join(dstHome, dstName)); err == nil {
 		return fmt.Errorf("目标实例已有虚拟机：%s", dstName)
 	}
-	if _, err = os.Lstat(filepath.Join(srcHome, dstName)); err == nil {
-		return fmt.Errorf("源实例的存储里已有同名虚拟机 %s，已拒绝覆盖", dstName)
+	if err := cage.ValidateLimaSocketPath(filepath.Join(dstHome, dstName)); err != nil {
+		return err
+	}
+	cloneName, err := vmname.HomeLimit(srcHome, true).Temporary()
+	if err != nil {
+		return err
+	}
+	if _, err = os.Lstat(filepath.Join(srcHome, cloneName)); err == nil {
+		return fmt.Errorf("源实例的存储里已有临时虚拟机 %s，已拒绝覆盖", cloneName)
 	}
 	previous, had := os.LookupEnv(cage.ConfigEnv)
 	if err = os.Setenv(cage.ConfigEnv, filepath.Join(dst, "config.json")); err != nil {
@@ -61,12 +69,12 @@ func CloneVM(ctx context.Context, src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if err = lima.Clone(ctx, srcName, dstName); err != nil {
+	if err = lima.Clone(ctx, srcName, cloneName); err != nil {
 		return fmt.Errorf("复制虚拟机失败：%w", err)
 	}
-	if err = vm.MoveOld(ctx, srcHome, dstHome, dstName, dstName); err != nil {
-		// The half-made copy sits in the source's home under the new name.
-		_ = os.RemoveAll(filepath.Join(srcHome, dstName))
+	if err = vm.MoveOld(ctx, srcHome, dstHome, cloneName, dstName); err != nil {
+		// The half-made copy sits in the source's home under its temporary name.
+		_ = os.RemoveAll(filepath.Join(srcHome, cloneName))
 		return fmt.Errorf("移动复制出的虚拟机失败：%w", err)
 	}
 	if err := inheritVMMarkers(filepath.Join(src, "state"), filepath.Join(dst, "state"), srcName, dstName); err != nil {

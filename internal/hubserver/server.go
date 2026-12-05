@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/apps"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
@@ -84,6 +85,8 @@ type Server struct {
 	MCPCurrent func(context.Context, string) (mcpservice.Record, bool)
 	// Web is the built interface.
 	Web fs.FS
+	// Apps runs Hub applications; nil turns the apps API off.
+	Apps *apps.Engine
 	// NoSession lets every local browser in without an entry address, for
 	// testing (CAGE_HUB_NO_SESSION=1). Host and Origin checks still apply,
 	// so other websites cannot drive it.
@@ -111,6 +114,9 @@ type Server struct {
 
 	desktopMu    sync.Mutex
 	desktopLocks map[string]*sync.Mutex
+
+	settingsMu    sync.Mutex
+	settingsLease *settingsLeaseRecord
 }
 
 // ticketLife is how long an entry address works. It is spent on first use,
@@ -350,6 +356,7 @@ func Serve(root, exe string) error {
 		lifetime: ctx, NoSession: os.Getenv("CAGE_HUB_NO_SESSION") == "1",
 	}
 	m.BaseSource = s.activeBasePath
+	s.Apps = NewApps(ctx, root, exe, m)
 	s.ensureInitialBaseRevision()
 	// Recover jobs a previous Hub process left running before serving.
 	s.operations()

@@ -244,7 +244,9 @@ export default class RFB extends EventTargetMixin {
         this._screen.appendChild(this._canvas);
 
         // Cursor
-        this._cursor = new Cursor(options.cageBrowserDisplay || options.cageCursorFallback ? 'default' : 'none');
+        // Cage uses the remote cursor shape. The host arrow is only an
+        // explicit fallback for desktops that may not send a cursor at all.
+        this._cursor = new Cursor(options.cageCursorFallback ? 'default' : 'none');
 
         // XXX: TightVNC 2.8.11 sends no cursor at all until Windows changes
         // it. Result: no cursor at all until a window border or an edit field

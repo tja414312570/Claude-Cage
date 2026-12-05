@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow, Cpu, CopyPlus, ExternalLink, HardDrive, Keyboard, LayoutGrid, List, LoaderCircle, MemoryStick, Monitor, MousePointer2, Network, Pencil, Play, Plus, RefreshCw, RotateCw, Send, Square, Trash2, X } from "lucide-react";
+import { AppWindow, Cpu, CopyPlus, ExternalLink, HardDrive, Keyboard, LayoutGrid, List, LoaderCircle, MemoryStick, Minus, Monitor, MousePointer2, Network, Pencil, Play, Plus, RefreshCw, Rocket, RotateCw, Search, Send, Server, Settings, Square, Trash2, Upload, X, Zap } from "lucide-react";
 import RFB from "../../.generated/novnc/core/rfb.js";
 import { runtimeSocketURL } from "../client-context.mjs";
 import { useTranslation } from "../interface-language.mjs";
 import { useWindowVisibility } from "../window-visibility";
-import { canPreview, copyName, deleteStopsFirst, filterInstances, formatBytes, instanceActions, instanceState, nextInstanceName, pollDelay, suggestedProxy, waitOperation } from "../instances-model.mjs";
+import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceState, nextInstanceName, pollDelay, suggestedProxy, waitOperation } from "../instances-model.mjs";
+import { cloneInstanceConfig as clone, estimateFeatures, presetFeatures } from "../instance-config.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi, hubUpload } from "./api.mjs";
 
@@ -23,6 +24,27 @@ function ProxySelect({ proxies, value, onChange, label, allLabel }) {
 function storedViewMode() {
   try { return localStorage.getItem("cage-hub-instance-view") === "grid" ? "grid" : "list"; }
   catch { return "list"; }
+}
+
+function SelectBox({ checked, indeterminate = false, disabled, onChange, label }) {
+  const input = useRef(null);
+  useEffect(() => {
+    if (input.current) input.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return <input ref={input} type="checkbox" className="hub-node-check select-box" aria-label={label} title={label}
+    checked={checked} disabled={disabled} onChange={onChange} />;
+}
+
+function ConfigStepper({ value, min, max, onChange, suffix, disabled }) {
+  const clamp = next => Math.min(max, Math.max(min, Number(next) || min));
+  return (
+    <div className={`settings-stepper ${disabled ? "disabled" : ""}`}>
+      <button type="button" aria-label="−" disabled={disabled} onClick={() => onChange(clamp(Number(value) - 1))}><Minus size={14} /></button>
+      <input type="number" min={min} max={max} value={value} disabled={disabled} onChange={event => onChange(clamp(event.target.value))} />
+      <span>{suffix}</span>
+      <button type="button" aria-label="+" disabled={disabled} onClick={() => onChange(clamp(Number(value) + 1))}><Plus size={14} /></button>
+    </div>
+  );
 }
 
 // The same RFB stream as the instance window, with noVNC in view-only mode.
@@ -304,7 +326,17 @@ export function InstancesPage({ onProxies }) {
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
   const [batchDeleteProgress, setBatchDeleteProgress] = useState("");
   const [batchProxy, setBatchProxy] = useState("");
+  const [proxyQuery, setProxyQuery] = useState("");
+  const [proxyCountry, setProxyCountry] = useState("");
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [exitInfo, setExitInfo] = useState({});
+  const [verifying, setVerifying] = useState(false);
+  const [verifyProgress, setVerifyProgress] = useState({ done: 0, total: 0 });
   const [batchActionProgress, setBatchActionProgress] = useState("");
+  const [createConfig, setCreateConfig] = useState(null);
+  const [configDefaults, setConfigDefaults] = useState(null);
+  const [configDraft, setConfigDraft] = useState(null);
+  const [configApplying, setConfigApplying] = useState(false);
   const [networkId, setNetworkId] = useState("");
   const [network, setNetwork] = useState(null);
   const [networkError, setNetworkError] = useState("");
@@ -317,7 +349,7 @@ export function InstancesPage({ onProxies }) {
   const [appsLoading, setAppsLoading] = useState(false);
   const [appsError, setAppsError] = useState("");
   const [desktopView, setDesktopView] = useState(null);
-  // The one row with an open form: { id, kind: rename | clone | set-proxy | delete, value, proxy }.
+  // The one row with an open form: { id, kind: rename | clone | set-proxy | reinitialize | delete, value, proxy }.
   const [form, setForm] = useState(null);
   const latest = useRef([]), inflight = useRef(false), mounted = useRef(true);
   const traffic = useRef(null);
@@ -381,11 +413,7 @@ export function InstancesPage({ onProxies }) {
     event.preventDefault();
     const name = newName.trim();
     if (!name || !newProxy) return;
-    if (await send({ action: "create", name, proxy: newProxy, base: newBase })) {
-      setNewName("");
-      setCreating(false);
-      setNotice(tr("已创建实例“{0}”。启动它来构建环境。", name));
-    }
+    await openCreateConfig({ mode: "single", name, proxy: newProxy, base: newBase, total: 1 });
   };
 
   const openCreate = () => {
@@ -397,6 +425,117 @@ export function InstancesPage({ onProxies }) {
     if (!newProxy && proxies.length) setNewProxy(suggestedProxy(proxies));
   };
 
+  const openCreateConfig = async spec => {
+    setError("");
+    setNotice("");
+    try {
+      const defaults = await hubApi("/instance-defaults");
+      setConfigDefaults(defaults);
+      setConfigDraft({
+        resources: {
+          automatic: true,
+          memory_gib: defaults.memory_gib,
+          cpus: defaults.cpus,
+          disk_gib: defaults.disk_gib,
+        },
+        features: clone(defaults.features),
+      });
+      setCreateConfig(spec);
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const cancelCreateConfig = () => {
+    if (configApplying) return;
+    setCreateConfig(null);
+    setConfigDraft(null);
+    setError("");
+  };
+
+  const setConfigResource = (key, value) => {
+    setConfigDraft(current => ({
+      ...current,
+      resources: { ...current.resources, automatic: false, [key]: value },
+    }));
+  };
+
+  const updateConfigFeature = (path, value) => {
+    setConfigDraft(current => {
+      const next = clone(current);
+      let target = next.features;
+      for (const key of path.slice(0, -1)) target = target[key];
+      target[path[path.length - 1]] = value;
+      next.features.preset = "custom";
+      return next;
+    });
+  };
+
+  const applyConfigToIDs = async ids => {
+    const failures = [];
+    let cursor = 0;
+    const worker = async () => {
+      for (;;) {
+        const index = cursor++;
+        if (index >= ids.length) return;
+        const id = ids[index];
+        try {
+          await hubApi(`/instances/${id}/settings`, {
+            resources: configDraft.resources,
+            features: configDraft.features,
+          }, "PUT");
+        } catch (e) {
+          failures.push({ id, error: e.message });
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(8, ids.length) }, worker));
+    return failures;
+  };
+
+  const confirmCreateConfig = async () => {
+    if (!createConfig || !configDraft) return;
+    setConfigApplying(true);
+    setError("");
+    setNotice("");
+    try {
+      let ids = [];
+      let createFailures = 0;
+      if (createConfig.mode === "single") {
+        const reply = await hubApi("/instances", {
+          action: "create", name: createConfig.name, proxy: createConfig.proxy, base: createConfig.base,
+        });
+        if (reply?.id) ids = [reply.id];
+      } else {
+        const reply = await hubApi("/instances", {
+          action: "batch-create", proxies: createConfig.proxies, count: createConfig.count,
+          prefix: createConfig.prefix, base: createConfig.base,
+        });
+        ids = (reply?.created || []).map(item => item.id).filter(Boolean);
+        createFailures = reply?.failed?.length || 0;
+      }
+      const settingFailures = await applyConfigToIDs(ids);
+      const presetLabel = configDraft.features.preset === "browser" ? tr("轻量浏览器") : configDraft.features.preset === "workbench" ? tr("完整工作台") : tr("自定义");
+      if (createConfig.mode === "single") {
+        setNotice(tr("已创建实例并应用“{0} · {1} GiB · {2} vCPU”。", presetLabel, configDraft.resources.memory_gib, configDraft.resources.cpus));
+        setCreating(false);
+        setNewName("");
+      } else {
+        setNotice(tr("已创建 {0} 个实例，并统一应用“{1} · {2} GiB · {3} vCPU”。", ids.length, presetLabel, configDraft.resources.memory_gib, configDraft.resources.cpus));
+        setBatchCreating(false);
+      }
+      if (createFailures || settingFailures.length) {
+        setError(tr("有 {0} 个实例创建失败，{1} 个实例配置应用失败。", createFailures, settingFailures.length));
+      }
+      setCreateConfig(null);
+      await load();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      if (mounted.current) setConfigApplying(false);
+    }
+  };
+
   const openBatchCreate = () => {
     setError("");
     setNotice("");
@@ -404,6 +543,9 @@ export function InstancesPage({ onProxies }) {
     setBatchCount("1");
     setBatchPrefix("cage");
     setBatchBase(baseVersions.find(version => version.active)?.id || "");
+    setProxyQuery("");
+    setProxyCountry("");
+    setVerifiedOnly(false);
     setBatchCreating(true);
   };
 
@@ -438,15 +580,15 @@ export function InstancesPage({ onProxies }) {
 
   const createBatch = async event => {
     event.preventDefault();
-    const reply = await send({
-      action: "batch-create",
+    const count = Number(batchCount) || 1;
+    await openCreateConfig({
+      mode: "batch",
       proxies: batchProxies,
-      count: Number(batchCount) || 1,
+      count,
       prefix: batchPrefix.trim() || "cage",
       base: batchBase,
+      total: batchProxies.length * count,
     });
-    if (!reply) return;
-    setBatchCreating(false);
   };
 
   const deleteSelectedInstances = async () => {
@@ -463,11 +605,7 @@ export function InstancesPage({ onProxies }) {
         const item = (items || []).find(other => other.id === id);
         if (!item) { completed++; continue; }
         try {
-          if (deleteStopsFirst(item)) {
-            const stopped = await hubApi("/instances", { action: "stop", instance: id });
-            if (!stopped?.operation_id) throw new Error("停止未开始");
-            await waitOperation(stopped.operation_id, op => hubApi(`/v1/operations/${op}`));
-          }
+          if (!canDeleteInstance(item)) throw new Error("请先停止该实例");
           const deleted = await hubApi("/instances", { action: "delete", instance: id });
           if (!deleted?.operation_id) throw new Error("删除未开始");
           await waitOperation(deleted.operation_id, op => hubApi(`/v1/operations/${op}`));
@@ -685,6 +823,23 @@ export function InstancesPage({ onProxies }) {
     }
   };
 
+  const openSettings = async item => {
+    try {
+      const lease = await hubApi("/instance-settings/lease");
+      const holder = lease.holder;
+      if (holder?.dirty && holder.instance !== item.id) {
+        const holderName = items.find(other => other.id === holder.instance)?.name || holder.instance;
+        if (!window.confirm(tr("实例“{0}”的设置尚未保存。放弃修改并打开“{1}”的设置？", holderName, item.name))) return;
+        await hubApi("/instance-settings/lease", { instance: "", session: holder.session, force: true });
+      } else if (holder && holder.instance !== item.id) {
+        await hubApi("/instance-settings/lease", { instance: "", session: holder.session, force: true });
+      }
+      await hubApi(`/instances/${item.id}/settings/window`, {});
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
   const submitForm = async event => {
     event.preventDefault();
     const body = { action: form.kind, instance: form.id };
@@ -692,21 +847,26 @@ export function InstancesPage({ onProxies }) {
     if (form.kind === "clone" || form.kind === "set-proxy") body.proxy = form.proxy;
     if (form.kind === "delete") {
       const current = items.find(item => item.id === form.id);
-      if (current && deleteStopsFirst(current)) {
-        // Stop through the same durable operation the row uses, then delete
-        // only after the VM and its file handles are gone.
-        const stopped = await send({ action: "stop", instance: form.id });
-        if (!stopped?.operation_id) return;
-        setSending(true);
-        try {
-          await waitOperation(stopped.operation_id, id => hubApi(`/v1/operations/${id}`));
-        } catch (e) {
-          if (mounted.current) setError(tr("停止实例失败，未删除：{0}", e.message));
-          return;
-        } finally {
-          if (mounted.current) setSending(false);
-        }
+      if (current && !canDeleteInstance(current)) {
+        setError(tr("删除只支持已停止实例，请先停止运行中的实例。"));
+        return;
       }
+    }
+    if (form.kind === "reinitialize") {
+      const reply = await send(body);
+      if (!reply?.operation_id) return;
+      setSending(true);
+      try {
+        await waitOperation(reply.operation_id, id => hubApi(`/v1/operations/${id}`));
+        if (mounted.current) setNotice(tr("实例已重新初始化，代理保持不变。启动后将使用当前基础环境。"));
+        if (mounted.current) setForm(null);
+      } catch (e) {
+        if (mounted.current) setError(tr("重新初始化失败：{0}", e.message));
+      } finally {
+        if (mounted.current) setSending(false);
+        await load();
+      }
+      return;
     }
     if (await send(body)) setForm(null);
   };
@@ -726,6 +886,7 @@ export function InstancesPage({ onProxies }) {
       proxy: proxies.some(proxy => proxy.id === item.proxy && !proxy.problem) ? item.proxy : suggestedProxy(proxies),
     });
     if (action === "delete") return setForm({ id: item.id, kind: action, value: "" });
+    if (action === "reinitialize") return setForm({ id: item.id, kind: action, value: "" });
     if (action === "start") {
       // The start request returns as soon as the durable operation is
       // recorded. Open the native window immediately after it so the user
@@ -768,27 +929,87 @@ export function InstancesPage({ onProxies }) {
 
   const stateLabels = {
     running: tr("运行中"), service: tr("仅后台服务运行"), stopped: tr("已停止"),
+    reinitializing: tr("重新初始化中，或上次初始化没有完成"),
     cloning: tr("复制中，或上次复制没有完成"), deleting: tr("正在删除，或上次删除没有完成"), unknown: tr("状态未知"),
   };
   const busyLabels = {
-    start: tr("正在启动…"), stop: tr("正在停止…"), restart: tr("正在重启…"), clone: tr("正在复制…"), delete: tr("正在删除…"),
+    start: tr("正在启动…"), stop: tr("正在停止…"), restart: tr("正在重启…"), clone: tr("正在复制…"), delete: tr("正在删除…"), reinitialize: tr("正在重新初始化…"),
   };
   const noProxy = proxies.length === 0;
   const usableProxies = proxies.filter(p => !p.problem);
   const usableProxyIDs = new Set(proxies.filter(p => !p.problem).map(p => p.id));
   const noUsableProxy = usableProxyIDs.size === 0;
+  const countryNames = {};
+  for (const proxy of usableProxies) {
+    const info = exitInfo[proxy.id] || {};
+    const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
+    if (code) countryNames[code] = info.country || code;
+  }
+  const countryOptions = Object.entries(countryNames).sort(([a], [b]) => a.localeCompare(b));
+  const filteredBatchProxies = filterBatchProxies(usableProxies, exitInfo, {
+    query: proxyQuery, country: proxyCountry, verifiedOnly,
+  });
+  const allFilteredSelected = filteredBatchProxies.length > 0 && filteredBatchProxies.every(proxy => batchProxies.includes(proxy.id));
+  const someFilteredSelected = filteredBatchProxies.some(proxy => batchProxies.includes(proxy.id));
+  const configEstimate = configDraft ? estimateFeatures(configDraft.features) : 0;
+  const configPresetLabel = configDraft?.features.preset === "browser" ? tr("轻量浏览器")
+    : configDraft?.features.preset === "workbench" ? tr("完整工作台") : tr("自定义");
   const filtered = filterInstances(items || [], filterName, filterProxy, filterStatus);
-  const selectableInstances = filtered.filter(item => instanceActions(item).includes("delete"));
+  const selectableInstances = filtered.filter(canBatchSelect);
+  const allSelected = selectableInstances.length > 0 && selectableInstances.every(item => selectedInstances.has(item.id));
+  const someSelected = selectedInstances.size > 0;
+  const selectedCanDelete = selectedInstances.size > 0 && [...selectedInstances].every(id => {
+    const item = (items || []).find(other => other.id === id);
+    return item && canDeleteInstance(item);
+  });
   const filtering = Boolean(filterName.trim() || filterProxy || filterStatus);
+  const toggleAll = () => setSelectedInstances(allSelected ? new Set() : new Set(selectableInstances.map(item => item.id)));
+  const toggleProxy = id => setBatchProxies(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]);
+  const toggleFilteredProxies = () => {
+    const ids = filteredBatchProxies.map(proxy => proxy.id);
+    setBatchProxies(current => {
+      const next = new Set(current);
+      if (allFilteredSelected) for (const id of ids) next.delete(id);
+      else for (const id of ids) next.add(id);
+      return [...next];
+    });
+  };
+  const verifyBatchExits = async () => {
+    const targets = [...filteredBatchProxies];
+    if (!targets.length || verifying) return;
+    setVerifying(true);
+    setVerifyProgress({ done: 0, total: targets.length });
+    let cursor = 0, done = 0;
+    try {
+      const worker = async () => {
+        for (;;) {
+          const index = cursor++;
+          if (index >= targets.length) return;
+          const proxy = targets[index];
+          try {
+            const info = await hubApi("/proxies", { action: "verify", proxy: proxy.id });
+            if (mounted.current) setExitInfo(current => ({ ...current, [proxy.id]: info }));
+          } catch (e) {
+            if (mounted.current) setExitInfo(current => ({ ...current, [proxy.id]: { error: e.message } }));
+          }
+          done++;
+          if (mounted.current) setVerifyProgress({ done, total: targets.length });
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(6, targets.length) }, worker));
+    } finally {
+      if (mounted.current) setVerifying(false);
+    }
+  };
 
   return (
     <div className={`hub-panel ${viewMode === "grid" ? "hub-instance-grid-panel" : ""}`}>
-      <section className="hub-intro">
-        <p className="field-help">{tr("每个实例有自己的虚拟机、指纹和登录状态，并绑定一个代理；多个实例可以共用一个代理。")}</p>
-        <div className="hub-intro-actions">
+      <section className="instances-overview">
+        <p className="instances-subtitle">{tr("独立虚拟机、指纹和登录状态；每个实例绑定一个代理。")}</p>
+        <div className="instances-primary-actions">
           <button className="primary" onClick={openCreate} disabled={sending}><Plus size={15} />{tr("新建实例")}</button>
-          <button className="quiet-button" onClick={openBatchCreate} disabled={sending || usableProxies.length === 0}><CopyPlus size={15} />{tr("新建实例")} ×</button>
-          <button className="quiet-button" onClick={openImport} disabled={sending || usableProxies.length === 0}>{tr("导入实例")}</button>
+          <button className="quiet-button" onClick={openBatchCreate} disabled={sending || usableProxies.length === 0}><CopyPlus size={15} />{tr("批量新建")}</button>
+          <button className="quiet-button" onClick={openImport} disabled={sending || usableProxies.length === 0}><Upload size={15} />{tr("导入")}</button>
           <button className="icon-button" aria-label={tr("刷新")} title={tr("刷新")} onClick={load}><RefreshCw size={16} /></button>
         </div>
       </section>
@@ -800,8 +1021,13 @@ export function InstancesPage({ onProxies }) {
         </div>
       )}
 
-      <div className="hub-row-form hub-filter-form" role="search">
-        <input aria-label={tr("筛选实例名称")} placeholder={tr("按名称筛选已有实例")} value={filterName} onChange={e => setFilterName(e.target.value)} />
+      <div className="instances-filterbar" role="search">
+        <SelectBox checked={allSelected} indeterminate={someSelected && !allSelected}
+          disabled={!selectableInstances.length} onChange={toggleAll} label={tr("全选")} />
+        <label className="instances-search">
+          <Search size={15} aria-hidden="true" />
+          <input aria-label={tr("筛选实例名称")} placeholder={tr("搜索实例")} value={filterName} onChange={e => setFilterName(e.target.value)} />
+        </label>
         <ProxySelect proxies={proxies} value={filterProxy} onChange={setFilterProxy} label={tr("按代理筛选")} allLabel="全部代理" />
         <select aria-label={tr("状态")} value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
           <option value="">{tr("全部")}</option>
@@ -811,7 +1037,7 @@ export function InstancesPage({ onProxies }) {
           <option value="busy">{tr("处理中")}</option>
           <option value="unknown">{stateLabels.unknown}</option>
         </select>
-        {filtering && <button className="quiet-button" type="button" onClick={() => { setFilterName(""); setFilterProxy(""); setFilterStatus(""); }}>{tr("清除筛选")}</button>}
+        {filtering && <button className="icon-button" type="button" aria-label={tr("清除筛选")} title={tr("清除筛选")} onClick={() => { setFilterName(""); setFilterProxy(""); setFilterStatus(""); }}><X size={15} /></button>}
         <div className="hub-view-toggle" role="group" aria-label="View">
           <button className="icon-button" type="button" title="List" aria-label="List" aria-pressed={viewMode === "list"} onClick={() => setViewMode("list")}><List size={16} /></button>
           <button className="icon-button" type="button" title="Grid" aria-label="Grid" aria-pressed={viewMode === "grid"} onClick={() => setViewMode("grid")}><LayoutGrid size={16} /></button>
@@ -850,24 +1076,49 @@ export function InstancesPage({ onProxies }) {
             </div>
             <button className="quiet-button" type="button" onClick={() => setBatchCreating(false)}>{tr("取消")}</button>
           </div>
-          <div className="hub-batch-grid">
-            {usableProxies.map(proxy => (
-              <label key={proxy.id} className="hub-batch-option">
-                <input
-                  type="checkbox"
-                  checked={batchProxies.includes(proxy.id)}
-                  onChange={e => setBatchProxies(current => e.target.checked
-                    ? [...current, proxy.id]
-                    : current.filter(id => id !== proxy.id))}
-                />
-                <span>{proxy.name}</span>
-                <span className="hub-meta">{tr("端口 {0}", proxy.port)}</span>
-              </label>
-            ))}
+          <div className="batch-proxy-toolbar">
+            <label className="batch-proxy-search">
+              <Search size={15} aria-hidden="true" />
+              <input aria-label={tr("筛选代理")} placeholder={tr("名称 / IP / 国家 / 端口")} value={proxyQuery} onChange={e => setProxyQuery(e.target.value)} />
+            </label>
+            <select aria-label={tr("国家")} value={proxyCountry} onChange={e => setProxyCountry(e.target.value)}>
+              <option value="">{tr("全部国家")}</option>
+              {countryOptions.map(([code, name]) => <option key={code} value={code}>{name === code ? code : `${name} (${code})`}</option>)}
+            </select>
+            <label className="batch-verified-only"><input type="checkbox" checked={verifiedOnly} onChange={e => setVerifiedOnly(e.target.checked)} />{tr("仅看已验证")}</label>
+            <button className="quiet-button" type="button" disabled={verifying || !filteredBatchProxies.length} onClick={verifyBatchExits}>
+              {verifying ? <LoaderCircle size={14} className="spin" /> : <Network size={14} />}
+              {verifying ? tr("验证中 {0}/{1}", verifyProgress.done, verifyProgress.total) : tr("验证出口")}
+            </button>
           </div>
-          <div className="hub-row-form">
-            <button className="quiet-button" type="button" onClick={() => setBatchProxies(usableProxies.map(proxy => proxy.id))}>{tr("全选")}</button>
-            <button className="quiet-button" type="button" onClick={() => setBatchProxies([])}>{tr("清空选择")}</button>
+          <div className="batch-proxy-list">
+            <div className="batch-proxy-head">
+              <SelectBox checked={allFilteredSelected} indeterminate={someFilteredSelected && !allFilteredSelected} disabled={!filteredBatchProxies.length} onChange={toggleFilteredProxies} label={tr("全选筛选结果")} />
+              <span>{tr("代理")}</span><span>{tr("端口")}</span><span>{tr("国家")}</span><span>{tr("出口")}</span>
+            </div>
+            {filteredBatchProxies.map(proxy => {
+              const info = exitInfo[proxy.id] || {};
+              const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
+              const selected = batchProxies.includes(proxy.id);
+              return (
+                <label key={proxy.id} className={`batch-proxy-row ${selected ? "selected" : ""}`}>
+                  <SelectBox checked={selected} onChange={() => toggleProxy(proxy.id)} label={proxy.name} />
+                  <span className="batch-proxy-name"><strong>{proxy.name}</strong>{proxy.used_by?.length > 0 && <small>{tr("被 {0} 个实例使用", proxy.used_by.length)}</small>}</span>
+                  <span className="batch-proxy-port">{proxy.port}</span>
+                  <span className="batch-proxy-country">{code ? <><b>{code}</b><small>{info.country || ""}</small></> : <small>—</small>}</span>
+                  <span className="batch-proxy-exit">
+                    {info.ip ? <><code>{info.ip}</code><small>{[info.city, info.region].filter(Boolean).join(" · ") || tr("已验证")}</small></>
+                      : info.error ? <small className="error">{tr("验证失败")}</small>
+                      : <small>{tr("未验证")}</small>}
+                  </span>
+                </label>
+              );
+            })}
+            {!filteredBatchProxies.length && <div className="batch-proxy-empty">{tr("没有匹配的代理")}</div>}
+          </div>
+          <div className="batch-proxy-selection">
+            <span>{tr("已选择 {0} 个代理", batchProxies.length)}</span>
+            <button className="quiet-button" type="button" disabled={!batchProxies.length} onClick={() => setBatchProxies([])}>{tr("清空选择")}</button>
           </div>
           <div className="hub-row-form">
             <label className="hub-field">Instances per proxy
@@ -924,27 +1175,35 @@ export function InstancesPage({ onProxies }) {
       {error && <p className="hub-error" role="alert">{error}</p>}
       {items === null && !error && <p className="field-help">{tr("正在读取实例…")}</p>}
 
-      {items && items.length === 0 && <p className="field-help">{tr("还没有实例。")}</p>}
-      {items && items.length > 0 && filtering && <p className="field-help" role="status">{tr("显示 {0} 个符合筛选条件的实例。", filtered.length)}</p>}
-      {items && items.length > 0 && filtered.length === 0 && <p className="field-help">{tr("没有符合筛选条件的实例。")}</p>}
-      {filtered.length > 0 && (
-        <div className="hub-batch-bar">
-          <div>
-            <strong>{tr("批量操作")}</strong>
-            <p className="field-help">{tr("对选中的实例启动、停止、重启、改代理或删除；删除运行中的实例时会先停止它。")}</p>
+      {items && items.length === 0 && (
+        <div className="instances-empty">
+          <div className="instances-empty-icon"><Server size={24} /></div>
+          <h3>{tr("还没有实例")}</h3>
+          <p>{tr("创建一个独立环境，然后从所选代理联网。")}</p>
+          <button className="primary" onClick={openCreate}><Plus size={15} />{tr("新建实例")}</button>
+        </div>
+      )}
+      {items && items.length > 0 && filtered.length === 0 && (
+        <div className="instances-empty compact">
+          <div className="instances-empty-icon"><Search size={22} /></div>
+          <h3>{tr("没有匹配的实例")}</h3>
+          <button className="quiet-button" onClick={() => { setFilterName(""); setFilterProxy(""); setFilterStatus(""); }}>{tr("清除筛选")}</button>
+        </div>
+      )}
+      {someSelected && (
+        <div className="instances-batchbar">
+          <div className="instances-batch-count">
+            <strong>{selectedInstances.size}</strong>
+            <span>{tr("已选择")}</span>
+            {(batchActionProgress || batchDeleteProgress) && <small>{batchActionProgress || batchDeleteProgress}</small>}
           </div>
-          <div className="hub-row-form hub-select-actions">
-            <button className="quiet-button" type="button" disabled={!selectableInstances.length || sending} onClick={() => setSelectedInstances(new Set(selectableInstances.map(item => item.id)))}>{tr("全选")} ({selectableInstances.length})</button>
-            <button className="quiet-button" type="button" disabled={!selectedInstances.size || sending} onClick={() => setSelectedInstances(new Set())}>{tr("清空选择")}</button>
-            <button className="quiet-button" type="button" disabled={!selectedInstances.size || sending} onClick={() => setBatchDeleteConfirm(true)}>批量删除 ({selectedInstances.size})</button>
-            <button className="quiet-button" type="button" disabled={!selectedInstances.size || sending} onClick={() => runBatch("start")}>{tr("启动")}</button>
-            <button className="quiet-button" type="button" disabled={!selectedInstances.size || sending} onClick={() => runBatch("stop")}>{tr("停止")}</button>
-            <button className="quiet-button" type="button" disabled={!selectedInstances.size || sending} onClick={() => runBatch("restart")}>{tr("重启")}</button>
-            <select aria-label={tr("代理")} value={batchProxy || usableProxies[0]?.id || ""} disabled={sending || !usableProxies.length} onChange={e => setBatchProxy(e.target.value)}>
-              {usableProxies.map(proxy => <option key={proxy.id} value={proxy.id}>{proxy.name}</option>)}
-            </select>
-            <button className="quiet-button" type="button" disabled={!selectedInstances.size || sending || !usableProxies.length} onClick={() => runBatch("set-proxy")}>改代理</button>
+          <div className="instances-batch-actions">
+            <button type="button" disabled={!selectedCanDelete || sending} title={!selectedCanDelete ? tr("批量删除只支持已停止实例，请先停止选中的运行实例。") : ""} onClick={() => setBatchDeleteConfirm(true)}><Trash2 size={14} />{tr("删除")}</button>
+            <button type="button" disabled={sending} onClick={() => runBatch("start")}><Play size={14} />{tr("启动")}</button>
+            <button type="button" disabled={sending} onClick={() => runBatch("stop")}><Square size={14} />{tr("停止")}</button>
+            <button type="button" disabled={sending} onClick={() => runBatch("restart")}><RotateCw size={14} />{tr("重启")}</button>
           </div>
+          <button className="instances-batch-clear" type="button" aria-label={tr("清空选择")} title={tr("清空选择")} onClick={() => setSelectedInstances(new Set())}><X size={15} /></button>
         </div>
       )}
       {batchDeleteConfirm && (
@@ -957,7 +1216,83 @@ export function InstancesPage({ onProxies }) {
         </div>
       )}
       {batchDeleteProgress && <p className="hub-notice" role="status">{batchDeleteProgress}</p>}
-      {batchActionProgress && <p className="hub-notice" role="status">{batchActionProgress}</p>}
+      {createConfig && configDraft && configDefaults && (
+        <div className="instance-config-backdrop" onMouseDown={event => {
+          if (event.target === event.currentTarget) cancelCreateConfig();
+        }}>
+          <section className="instance-config-dialog" role="dialog" aria-modal="true" aria-labelledby="create-config-title">
+            <header className="instance-config-header">
+              <div>
+                <h2 id="create-config-title">{createConfig.mode === "single" ? tr("配置新实例") : tr("配置 {0} 个新实例", createConfig.total)}</h2>
+                <p>{tr("所有实例将统一使用下面的计算资源和启动项。")}</p>
+              </div>
+              <button className="icon-button" type="button" aria-label={tr("取消")} title={tr("取消")} disabled={configApplying} onClick={cancelCreateConfig}><X size={18} /></button>
+            </header>
+
+            <div className="instance-config-body">
+              {error && <p className="hub-error" role="alert">{error}</p>}
+              <section className="instance-config-section">
+                <div className="instance-config-section-head">
+                  <MemoryStick size={18} />
+                  <div><h3>{tr("计算资源")}</h3><p>{tr("创建时写入资源上限，首次启动立即生效。")}</p></div>
+                </div>
+                <label className="instance-config-auto">
+                  <span><strong>{tr("自动分配")}</strong><small>{tr("启动时按主机可用内存决定。")}</small></span>
+                  <input type="checkbox" checked={configDraft.resources.automatic} onChange={event => setConfigDraft({
+                    ...configDraft,
+                    resources: { ...configDraft.resources, automatic: event.target.checked },
+                  })} />
+                </label>
+                <div className="instance-config-resources">
+                  <div><span>{tr("内存")}</span><ConfigStepper value={configDraft.resources.memory_gib} min={configDefaults.min_memory_gib} max={configDefaults.max_memory_gib} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("memory_gib", value)} suffix="GiB" /></div>
+                  <div><span>{tr("CPU 核心")}</span><ConfigStepper value={configDraft.resources.cpus} min={1} max={configDefaults.max_cpus} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("cpus", value)} suffix="vCPU" /></div>
+                  <div><span>{tr("硬盘")}</span><ConfigStepper value={configDraft.resources.disk_gib} min={configDefaults.min_disk_gib} max={configDefaults.max_disk_gib} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("disk_gib", value)} suffix="GiB" /></div>
+                </div>
+              </section>
+
+              <section className="instance-config-section">
+                <div className="instance-config-section-head">
+                  <Settings size={18} />
+                  <div><h3>{tr("启动项")}</h3><p>{tr("选择完整工作台、轻量浏览器，或自行调整。")}</p></div>
+                </div>
+                <div className="instance-config-presets">
+                  <button type="button" className={configDraft.features.preset === "workbench" ? "selected" : ""} onClick={() => setConfigDraft({ ...configDraft, features: presetFeatures("workbench", configDraft.features) })}>
+                    <Rocket size={18} /><span><strong>{tr("完整工作台")}</strong><small>{tr("保留全部现有能力")}</small></span>
+                  </button>
+                  <button type="button" className={configDraft.features.preset === "browser" ? "selected" : ""} onClick={() => setConfigDraft({ ...configDraft, features: presetFeatures("browser", configDraft.features) })}>
+                    <Zap size={18} /><span><strong>{tr("轻量浏览器")}</strong><small>{tr("关闭音频、升级与多余终端")}</small></span>
+                  </button>
+                </div>
+                <div className="instance-config-toggles">
+                  <label><span>{tr("恢复上次标签页")}</span><input type="checkbox" checked={configDraft.features.browser.restore_tabs} onChange={event => updateConfigFeature(["browser", "restore_tabs"], event.target.checked)} /></label>
+                  <div className="instance-config-inline"><span>{tr("浏览器渲染进程上限")}</span><ConfigStepper value={configDraft.features.browser.renderer_limit} min={0} max={8} onChange={value => updateConfigFeature(["browser", "renderer_limit"], value)} suffix={tr("个")} /></div>
+                  <label><span>{tr("虚拟音频")}</span><input type="checkbox" checked={configDraft.features.services.audio} onChange={event => updateConfigFeature(["services", "audio"], event.target.checked)} /></label>
+                  <label><span>{tr("无人值守系统升级")}</span><input type="checkbox" checked={configDraft.features.services.unattended_upgrades} onChange={event => updateConfigFeature(["services", "unattended_upgrades"], event.target.checked)} /></label>
+                  <label><span>{tr("额外 TTY 与串口登录")}</span><input type="checkbox" checked={configDraft.features.services.extra_ttys} onChange={event => updateConfigFeature(["services", "extra_ttys"], event.target.checked)} /></label>
+                  <label><span>{tr("显示节流")}</span><input type="checkbox" checked={configDraft.features.services.display_governor} onChange={event => updateConfigFeature(["services", "display_governor"], event.target.checked)} /></label>
+                </div>
+              </section>
+            </div>
+
+            <footer className="instance-config-footer">
+              <div className="instance-config-estimate">
+                <MemoryStick size={17} />
+                <div>
+                  <strong>{configPresetLabel} · {configDraft.resources.memory_gib} GiB · {configDraft.resources.cpus} vCPU</strong>
+                  <small>{tr("预计最低约 {0} GiB；将应用于 {1} 个实例。", configEstimate.toFixed(2), createConfig.total)}</small>
+                </div>
+              </div>
+              <div className="instance-config-actions">
+                <button className="quiet-button" type="button" disabled={configApplying} onClick={cancelCreateConfig}>{tr("取消")}</button>
+                <button className="primary" type="button" disabled={configApplying} onClick={confirmCreateConfig}>
+                  {configApplying ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}
+                  {configApplying ? tr("正在创建并应用配置…") : createConfig.mode === "single" ? tr("创建实例") : tr("创建 {0} 个实例", createConfig.total)}
+                </button>
+              </div>
+            </footer>
+          </section>
+        </div>
+      )}
       {filtered.length > 0 && (
         <ul className={`hub-list ${viewMode === "grid" ? "hub-grid" : ""}`}>
           {filtered.map(item => {
@@ -970,9 +1305,10 @@ export function InstancesPage({ onProxies }) {
               <li className={`hub-item ${viewMode === "grid" ? "hub-card" : ""} ${expandedCard ? "hub-card-expanded" : ""}`} key={item.id}>
                 {viewMode === "grid" && <Preview item={item} visible={visible} onOpen={open} unavailableLabel={stateLabel} />}
                 <div className={`hub-item-main ${viewMode === "grid" ? "hub-card-body" : ""}`}>
-                  <input className="hub-node-check" type="checkbox" aria-label={`Select ${item.name}`}
+                  <SelectBox
                     checked={selectedInstances.has(item.id)}
-                    disabled={sending || !instanceActions(item).includes("delete")}
+                    label={tr("选择 {0}", item.name)}
+                    disabled={sending || !canBatchSelect(item)}
                     onChange={() => setSelectedInstances(current => {
                       const next = new Set(current);
                       if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
@@ -1002,14 +1338,8 @@ export function InstancesPage({ onProxies }) {
                     {actions.includes("open") && <button className="quiet-button" disabled={sending} onClick={() => act("open")}>{openingId === item.id ? <LoaderCircle size={14} className="spin" /> : <ExternalLink size={14} />}{tr("打开工作台")}</button>}
                     {actions.includes("start") && <button className="primary" disabled={sending} onClick={() => act("start")}><Play size={14} />{tr("启动")}</button>}
                     {actions.includes("stop") && <button className="quiet-button" disabled={sending} onClick={() => act("stop")}><Square size={14} />{tr("停止")}</button>}
-                    {actions.includes("restart") && <button className="quiet-button" disabled={sending} onClick={() => act("restart")}><RotateCw size={14} />{tr("重启")}</button>}
                     {(state === "running" || state === "stopped") && <button className="quiet-button" disabled={sending} onClick={() => showNetwork(item)}><Network size={14} />网络</button>}
-                    {state === "running" && <button className="quiet-button" disabled={sending} onClick={() => showApps(item)}><AppWindow size={14} />应用</button>}
-                    {state === "running" && <button className="quiet-button" disabled={sending} onClick={() => showDesktop(item)}><Monitor size={14} />桌面</button>}
-                    {actions.includes("clone") && <button className="quiet-button" disabled={sending || noUsableProxy} onClick={() => act("clone")}><CopyPlus size={14} />{tr("复制")}</button>}
-                    {state === "stopped" && item.disk_bytes > 1024 * 1024 && <a className="quiet-button button-link" href={`/api/instances/${item.id}/export`} download={`${item.name}.cageenv`}>{tr("导出")}</a>}
-                    {actions.includes("set-proxy") && <button className="quiet-button" disabled={sending || noUsableProxy} onClick={() => act("set-proxy")}><Network size={14} />{tr("更换代理")}</button>}
-                    {actions.includes("rename") && <button className="icon-button" aria-label={tr("重命名")} title={tr("重命名")} disabled={sending} onClick={() => act("rename")}><Pencil size={15} /></button>}
+                    <button className="quiet-button" aria-label={tr("实例设置")} title={tr("实例设置")} disabled={sending || !["running", "stopped", "service"].includes(state)} onClick={() => openSettings(item)}><Settings size={14} />{tr("设置")}</button>
                     {actions.includes("delete") && <button className="icon-button hub-delete" aria-label={tr("删除")} title={tr("删除")} disabled={sending} onClick={() => act("delete")}><Trash2 size={15} /></button>}
                     {op && !op.running && op.error && ["start", "stop", "restart"].includes(op.kind) && <button className="quiet-button" disabled={sending} onClick={() => act(op.kind)}>{tr("重试")}</button>}
                   </div>
@@ -1087,7 +1417,13 @@ export function InstancesPage({ onProxies }) {
                     {editing.kind === "delete" && (
                       <>
                         <p className="field-help">{tr("将永久删除实例“{0}”的虚拟机磁盘、登录状态和配置，无法恢复。", item.name)}</p>
-                        {deleteStopsFirst(item) && <p className="field-help">{tr("实例正在运行：确认后会先停止它，再删除磁盘和登录状态。")}</p>}
+                        {!canDeleteInstance(item) && <p className="field-help">{tr("删除只支持已停止实例。请先回到实例列表停止它。")}</p>}
+                      </>
+                    )}
+                    {editing.kind === "reinitialize" && (
+                      <>
+                        <p className="field-help">{tr("将保留实例编号、名称、创建位置和代理“{0}”，删除当前虚拟机、登录状态、配置和应用数据，然后按当前基础环境重新生成。实例会保持停止。", item.proxy_name || item.proxy || "—")}</p>
+                        <p className="field-help">{tr("旧数据只在初始化期间作为恢复点；成功后会删除。外部存储目录不会被删除，但会从这个实例解除。")}</p>
                       </>
                     )}
                     {(editing.kind === "rename" || editing.kind === "clone") && (
@@ -1100,8 +1436,8 @@ export function InstancesPage({ onProxies }) {
                     )}
                     <div className="hub-form-actions">
                       <button className="quiet-button" type="button" onClick={() => setForm(null)}>{tr("取消")}</button>
-                      {editing.kind === "delete"
-                        ? <button className="primary danger" type="submit" disabled={sending} autoFocus>{tr("确认删除")}</button>
+                      {editing.kind === "delete" || editing.kind === "reinitialize"
+                        ? <button className="primary danger" type="submit" disabled={sending || (editing.kind === "delete" && !canDeleteInstance(item))} autoFocus>{tr(editing.kind === "delete" ? "确认删除" : "确认重新初始化")}</button>
                         : <button className="primary" type="submit" disabled={sending || (editing.kind !== "set-proxy" && !editing.value.trim()) || ((editing.kind === "clone" || editing.kind === "set-proxy") && !usableProxyIDs.has(editing.proxy))}>
                           {editing.kind === "clone" ? tr("开始复制") : tr("保存")}
                         </button>}

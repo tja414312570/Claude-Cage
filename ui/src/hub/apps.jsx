@@ -1,0 +1,539 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Ban, CheckCircle2, CircleAlert, LoaderCircle, Play, RefreshCw, Trash2, Upload, XCircle } from "lucide-react";
+import { useTranslation } from "../interface-language.mjs";
+import { localizeBackendMessage } from "../backend-message.mjs";
+import { translate } from "../message-catalog.mjs";
+import { hubApi } from "./api.mjs";
+import "./apps.css";
+
+const tabs = [["installed", "已安装"], ["catalog", "离线市场"], ["runs", "运行记录"], ["ai", "AI 服务"]];
+
+const permissionText = {
+  "instances.read": "读取实例列表和状态",
+  "instances.manage": "启动和停止实例",
+  "browser.control": "控制实例里的浏览器：打开网页、点击、输入和截图",
+  network: "访问应用列出的网站",
+  ai: "使用你配置的 AI 服务",
+};
+
+const runIcons = { running: LoaderCircle, succeeded: CheckCircle2, failed: XCircle, canceled: Ban, interrupted: CircleAlert };
+
+function seconds(run) {
+  const end = run.ended ? new Date(run.ended) : new Date();
+  return Math.max(0, Math.round((end - new Date(run.started)) / 1000));
+}
+
+async function uploadZip(file) {
+  let response;
+  try {
+    response = await fetch("/api/apps/upload", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/zip" }, body: file });
+  } catch {
+    throw new Error(translate("全局管理服务没有响应。请运行 cage hub 重新打开。"));
+  }
+  if (!response.ok) throw new Error(localizeBackendMessage((await response.text()).trim(), translate));
+  return response.json();
+}
+
+function Permissions({ app }) {
+  const tr = useTranslation();
+  return (
+    <ul className="app-permissions">
+      {app.permissions.length === 0 && <li>{tr("不需要任何权限")}</li>}
+      {app.permissions.map(p => <li key={p}><code>{p}</code> {tr(permissionText[p] || p)}</li>)}
+      {app.network?.length > 0 && <li>{tr("可访问的网站：{0}", app.network.join("、"))}</li>}
+    </ul>
+  );
+}
+
+function GrantPanel({ app, onDone, onCancel }) {
+  const tr = useTranslation();
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const grant = async () => {
+    setBusy(true);
+    try {
+      onDone(await hubApi("/apps", { action: "grant", name: app.name }));
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="app-panel" role="dialog" aria-label={tr("确认权限")}>
+      <strong>{tr("“{0}”需要以下权限", app.title)}</strong>
+      <Permissions app={app} />
+      <p className="field-help">{tr("应用以脚本运行，只能通过这些权限操作 Cage。保险箱、账户和删除实例不会开放给应用。")}</p>
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      <div className="hub-actions">
+        <button className="primary" disabled={busy} onClick={grant}>{tr("确认并启用")}</button>
+        <button className="quiet-button" disabled={busy} onClick={onCancel}>{tr("取消")}</button>
+      </div>
+    </div>
+  );
+}
+
+function InputField({ input, value, onChange, instances }) {
+  const tr = useTranslation();
+  const id = `app-input-${input.id}`;
+  if (input.type === "boolean") {
+    return <label className="app-check"><input type="checkbox" checked={Boolean(value)} onChange={e => onChange(e.target.checked)} />{input.title}</label>;
+  }
+  let control;
+  if (input.type === "instances") {
+    const mode = Array.isArray(value) ? "pick" : value || "running";
+    const picked = Array.isArray(value) ? value : [];
+    control = (
+      <div className="app-instances">
+        <select id={id} value={mode} onChange={e => onChange(e.target.value === "pick" ? [] : e.target.value)}>
+          <option value="running">{tr("所有运行中的实例")}</option>
+          <option value="all">{tr("所有实例")}</option>
+          <option value="pick">{tr("指定实例")}</option>
+        </select>
+        {mode === "pick" && (
+          <div className="app-instance-list">
+            {(instances || []).map(i => (
+              <label key={i.id} className="app-check">
+                <input type="checkbox" checked={picked.includes(i.id)}
+                  onChange={e => onChange(e.target.checked ? [...picked, i.id] : picked.filter(x => x !== i.id))} />
+                {i.name}
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  } else if (input.type === "choice") {
+    control = <select id={id} value={value ?? ""} onChange={e => onChange(e.target.value)}>{input.choices.map(c => <option key={c} value={c}>{c}</option>)}</select>;
+  } else if (input.type === "number" || input.type === "integer") {
+    control = <input id={id} type="number" value={value ?? ""} min={input.minimum} max={input.maximum} step={input.type === "integer" ? 1 : "any"}
+      onChange={e => onChange(e.target.value === "" ? undefined : Number(e.target.value))} />;
+  } else if (input.type === "text") {
+    control = <textarea id={id} rows={4} value={value ?? ""} onChange={e => onChange(e.target.value)} />;
+  } else {
+    control = <input id={id} value={value ?? ""} onChange={e => onChange(e.target.value)} />;
+  }
+  return (
+    <div className="hub-field">
+      <label htmlFor={id}>{input.title}</label>
+      {control}
+      {input.description && <p className="field-help">{input.description}</p>}
+    </div>
+  );
+}
+
+function RunForm({ app, onStarted, onCancel }) {
+  const tr = useTranslation();
+  const [actionId, setActionId] = useState(app.actions[0]?.id || "");
+  const action = app.actions.find(a => a.id === actionId) || app.actions[0];
+  const defaults = a => Object.fromEntries((a?.inputs || []).filter(i => i.default !== undefined).map(i => [i.id, i.default]));
+  const [values, setValues] = useState(() => defaults(action));
+  const [instances, setInstances] = useState(null), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  useEffect(() => {
+    if (action?.inputs?.some(i => i.type === "instances")) hubApi("/instances").then(r => setInstances(r.instances || r || [])).catch(() => setInstances([]));
+  }, [action]);
+  const start = async event => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      onStarted(await hubApi("/apps/run", { name: app.name, action: action.id, inputs: values }));
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="app-panel" onSubmit={start}>
+      {app.actions.length > 1 && (
+        <div className="hub-field">
+          <label htmlFor="app-action">{tr("操作")}</label>
+          <select id="app-action" value={actionId} onChange={e => { setActionId(e.target.value); setValues(defaults(app.actions.find(a => a.id === e.target.value))); }}>
+            {app.actions.map(a => <option key={a.id} value={a.id}>{a.title}</option>)}
+          </select>
+        </div>
+      )}
+      {action?.description && <p className="field-help">{action.description}</p>}
+      {(action?.inputs || []).map(input => (
+        <InputField key={input.id} input={input} value={values[input.id]} instances={instances}
+          onChange={v => setValues(current => ({ ...current, [input.id]: v }))} />
+      ))}
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      <div className="hub-actions">
+        <button className="primary" type="submit" disabled={busy}><Play size={14} />{tr("开始运行")}</button>
+        <button className="quiet-button" type="button" disabled={busy} onClick={onCancel}>{tr("取消")}</button>
+      </div>
+    </form>
+  );
+}
+
+function SettingsForm({ app, onSaved, onCancel }) {
+  const tr = useTranslation();
+  const [values, setValues] = useState(() => Object.fromEntries(app.settings.filter(s => s.type !== "secret").map(s => [s.id, s.value || ""])));
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const save = async event => {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      onSaved(await hubApi("/apps", { action: "settings", name: app.name, settings: values }));
+    } catch (e) {
+      setError(e.message);
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="app-panel" onSubmit={save}>
+      {app.settings.map(s => (
+        <div className="hub-field" key={s.id}>
+          <label htmlFor={`app-setting-${s.id}`}>{s.title}{s.required ? " *" : ""}</label>
+          <input id={`app-setting-${s.id}`} type={s.type === "secret" ? "password" : "text"} autoComplete="off" value={values[s.id] || ""}
+            placeholder={s.type === "secret" && s.set ? tr("已保存；留空则不修改") : ""}
+            onChange={e => setValues(current => ({ ...current, [s.id]: e.target.value }))} />
+          {s.description && <p className="field-help">{s.description}</p>}
+        </div>
+      ))}
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      <div className="hub-actions">
+        <button className="primary" type="submit" disabled={busy}>{tr("保存")}</button>
+        <button className="quiet-button" type="button" disabled={busy} onClick={onCancel}>{tr("取消")}</button>
+      </div>
+    </form>
+  );
+}
+
+function RunDetail({ id, onBack }) {
+  const tr = useTranslation();
+  const [run, setRun] = useState(null), [logs, setLogs] = useState([]), [error, setError] = useState("");
+  const after = useRef(0);
+  useEffect(() => {
+    let live = true, timer;
+    after.current = 0;
+    setLogs([]);
+    const poll = async () => {
+      try {
+        const d = await hubApi(`/apps/runs/${id}?after=${after.current}`);
+        if (!live) return;
+        if (d.log_lines.length) {
+          after.current = d.log_lines[d.log_lines.length - 1].seq;
+          setLogs(current => [...current, ...d.log_lines].slice(-3000));
+        }
+        setRun(d);
+        if (d.state === "running" || d.log_lines.length === 1000) timer = setTimeout(poll, 1000);
+      } catch (e) {
+        if (live) setError(e.message);
+      }
+    };
+    poll();
+    return () => { live = false; clearTimeout(timer); };
+  }, [id]);
+  const cancel = async () => {
+    try { await hubApi(`/apps/runs/${id}/cancel`, {}); } catch (e) { setError(e.message); }
+  };
+  if (!run) return <p className="field-help">{error || <><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</>}</p>;
+  const Icon = runIcons[run.state] || CircleAlert;
+  return (
+    <div className="app-run">
+      <div className="hub-item-main">
+        <span className={`hub-op-icon ${run.state}`} aria-hidden="true"><Icon size={17} className={run.state === "running" ? "spin" : undefined} /></span>
+        <div className="hub-item-info">
+          <strong>{run.app_title} · {run.action_title}</strong>
+          <span className="hub-meta">{tr(stateText[run.state] || run.state)} · {new Date(run.started).toLocaleString()} · {seconds(run)}s{run.instances?.length ? ` · ${run.instances.join("、")}` : ""}</span>
+          <span className="hub-op-id">{run.id}</span>
+        </div>
+        <div className="hub-actions">
+          {run.state === "running" && <button className="quiet-button" onClick={cancel}><Ban size={14} />{tr("停止运行")}</button>}
+          <button className="quiet-button" onClick={onBack}>{tr("返回")}</button>
+        </div>
+      </div>
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      {run.error && <p className="hub-error" role="alert">{localizeBackendMessage(run.error, tr)}</p>}
+      {run.logs_truncated && <p className="hub-warning">{tr("日志已达到 64 MB，后续日志没有保存。运行本身不受影响。")}</p>}
+      {run.stack && <details className="hub-op-output"><summary>{tr("错误位置")}</summary><pre>{run.stack}</pre></details>}
+      {run.steps.length > 0 && (
+        <ol className="app-steps">
+          {run.steps.map(s => {
+            const StepIcon = runIcons[s.state] || CircleAlert;
+            return (
+              <li key={s.id} className={s.state}>
+                <StepIcon size={14} className={s.state === "running" ? "spin" : undefined} aria-hidden="true" />
+                <span>{s.name}</span>
+                {s.ended && <span className="hub-meta">{Math.max(0, (new Date(s.ended) - new Date(s.started)) / 1000).toFixed(1)}s</span>}
+                {s.error && <span className="hub-warning">{s.error}</span>}
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {run.artifacts.length > 0 && (
+        <div className="app-artifacts">
+          {run.artifacts.map(a => {
+            const href = `/api/apps/runs/${run.id}/artifacts/${encodeURIComponent(a.name)}`;
+            return (
+              <a key={a.name} href={href} target="_blank" rel="noreferrer" className="app-artifact">
+                {a.mime.startsWith("image/") ? <img src={href} alt={a.name} loading="lazy" /> : <span className="app-file">{a.mime}</span>}
+                <span>{a.name}</span>
+              </a>
+            );
+          })}
+        </div>
+      )}
+      {run.result && <details className="hub-op-output" open><summary>{tr("返回值")}</summary><pre>{JSON.stringify(run.result, null, 2)}</pre></details>}
+      <div className="app-log" role="log" aria-label={tr("运行日志")}>
+        {logs.length === 0 && <span className="hub-meta">{tr("还没有日志。")}</span>}
+        {logs.map(l => <div key={l.seq} className={`app-log-${l.level}`}><time>{new Date(l.time).toLocaleTimeString()}</time> {l.text}</div>)}
+      </div>
+    </div>
+  );
+}
+
+const stateText = { running: "进行中", succeeded: "已完成", failed: "失败", canceled: "已取消", interrupted: "已中断" };
+
+function RunsTab({ openRun }) {
+  const tr = useTranslation();
+  const [runs, setRuns] = useState(null), [error, setError] = useState("");
+  useEffect(() => {
+    let live = true, timer;
+    const load = async () => {
+      try {
+        const r = await hubApi("/apps/runs");
+        if (live) { setRuns(r.runs); setError(""); }
+      } catch (e) {
+        if (live) setError(e.message);
+      }
+      if (live) timer = setTimeout(load, 3000);
+    };
+    load();
+    return () => { live = false; clearTimeout(timer); };
+  }, []);
+  if (error) return <p className="hub-error" role="alert">{error}</p>;
+  if (!runs) return <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>;
+  if (runs.length === 0) return <p className="field-help">{tr("还没有运行记录。")}</p>;
+  return (
+    <ul className="hub-list">
+      {runs.map(r => {
+        const Icon = runIcons[r.state] || CircleAlert;
+        return (
+          <li key={r.id} className="hub-item">
+            <button className="app-run-row" onClick={() => openRun(r.id)}>
+              <span className={`hub-op-icon ${r.state}`} aria-hidden="true"><Icon size={16} className={r.state === "running" ? "spin" : undefined} /></span>
+              <span className="hub-item-info">
+                <strong>{r.app_title} · {r.action_title}</strong>
+                <span className="hub-meta">{tr(stateText[r.state] || r.state)} · {new Date(r.started).toLocaleString()} · {seconds(r)}s{r.error ? ` · ${localizeBackendMessage(r.error, tr)}` : ""}</span>
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function ProvidersTab() {
+  const tr = useTranslation();
+  const [providers, setProviders] = useState(null), [form, setForm] = useState(null), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const load = useCallback(async () => {
+    try { setProviders((await hubApi("/apps/providers")).providers); } catch (e) { setError(e.message); }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const send = async body => {
+    setError("");
+    setNotice("");
+    try {
+      setProviders((await hubApi("/apps/providers", body)).providers);
+      setForm(null);
+      setNotice(tr("已保存。"));
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+  return (
+    <div className="hub-section">
+      <p className="field-help">{tr("应用调用 cage.ai.chat 时使用这里的服务。API Key 只保存在这台电脑上，应用的脚本拿不到它。支持 DeepSeek 等兼容 OpenAI 接口的服务。")}</p>
+      {notice && <p className="hub-notice" role="status">{notice}</p>}
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      <ul className="hub-list">
+        {(providers || []).map(p => (
+          <li key={p.id} className="hub-item">
+            <div className="hub-item-main">
+              <div className="hub-item-info">
+                <strong>{p.name} <span className={`hub-badge ${p.has_key ? "ok" : "unknown"}`}>{tr(p.has_key ? "已填写 Key" : "未填写 Key")}</span></strong>
+                <span className="hub-meta">{p.base_url} · {p.model} · {p.id}</span>
+              </div>
+              <div className="hub-actions">
+                <button className="quiet-button" onClick={() => setForm({ ...p, api_key: "" })}>{tr("编辑")}</button>
+                {p.has_key && <button className="quiet-button" onClick={() => send({ action: "clear-key", id: p.id })}>{tr("清除 Key")}</button>}
+                <button className="icon-button" aria-label={tr("删除")} title={tr("删除")} onClick={() => send({ action: "remove", id: p.id })}><Trash2 size={15} /></button>
+              </div>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {!form && <button className="quiet-button app-add" onClick={() => setForm({ id: "", name: "", base_url: "https://", model: "", api_key: "", isNew: true })}>{tr("添加 AI 服务")}</button>}
+      {form && (
+        <form className="app-panel" onSubmit={e => { e.preventDefault(); const { isNew, has_key, ...provider } = form; void isNew; void has_key; send({ action: "save", provider }); }}>
+          {[["id", "标识"], ["name", "名称"], ["base_url", "接口地址"], ["model", "默认模型"]].map(([key, label]) => (
+            <div className="hub-field" key={key}>
+              <label htmlFor={`provider-${key}`}>{tr(label)}</label>
+              <input id={`provider-${key}`} value={form[key]} disabled={key === "id" && !form.isNew} onChange={e => setForm({ ...form, [key]: e.target.value })} />
+            </div>
+          ))}
+          <div className="hub-field">
+            <label htmlFor="provider-key">API Key</label>
+            <input id="provider-key" type="password" autoComplete="off" value={form.api_key} placeholder={form.has_key ? tr("已保存；留空则不修改") : ""}
+              onChange={e => setForm({ ...form, api_key: e.target.value })} />
+          </div>
+          <div className="hub-actions">
+            <button className="primary" type="submit">{tr("保存")}</button>
+            <button className="quiet-button" type="button" onClick={() => setForm(null)}>{tr("取消")}</button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}
+
+export function AppsPage({ initialTab }) {
+  const tr = useTranslation();
+  const [tab, setTab] = useState(tabs.some(([id]) => id === initialTab) ? initialTab : "installed");
+  const [data, setData] = useState(null), [error, setError] = useState(""), [notice, setNotice] = useState("");
+  const [panel, setPanel] = useState(null); // { kind: "run" | "grant" | "settings", name }
+  const [runId, setRunId] = useState("");
+  const [busy, setBusy] = useState("");
+  const fileInput = useRef(null);
+  useEffect(() => {
+    if (!tabs.some(([id]) => id === initialTab)) return;
+    setTab(initialTab);
+    setRunId("");
+    setPanel(null);
+  }, [initialTab]);
+  const load = useCallback(async () => {
+    try {
+      setData(await hubApi("/apps"));
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const go = next => {
+    setTab(next);
+    setRunId("");
+    setPanel(null);
+    history.pushState(null, "", `#apps/${next}`);
+  };
+  const act = async (name, action, label) => {
+    setBusy(name + action);
+    setError("");
+    setNotice("");
+    try {
+      const app = await hubApi("/apps", { action, name });
+      await load();
+      if (action === "install") {
+        setTab("installed");
+        setPanel(app.granted ? null : { kind: "grant", name });
+      }
+      if (label) setNotice(label);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  };
+  const upload = async file => {
+    if (!file) return;
+    setBusy("upload");
+    setError("");
+    try {
+      const app = await uploadZip(file);
+      await load();
+      setTab("installed");
+      setPanel(app.granted ? null : { kind: "grant", name: app.name });
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  };
+  const openRun = id => { setTab("runs"); setRunId(id); setPanel(null); };
+  const apps = data?.apps || [];
+  const panelApp = panel && apps.find(a => a.name === panel.name);
+
+  return (
+    <div className="hub-panel">
+      <div role="tablist" aria-label={tr("应用中心")} className="hub-tabs">
+        {tabs.map(([id, label]) => <button key={id} role="tab" aria-selected={tab === id} onClick={() => go(id)}>{tr(label)}</button>)}
+      </div>
+      {notice && <p className="hub-notice" role="status">{notice}</p>}
+      {error && <p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
+
+      {tab === "installed" && (
+        <div className="hub-section">
+          <section className="hub-intro">
+            <p className="field-help">{tr("应用是用 JavaScript 或 TypeScript 写的脚本，可以批量操作实例和实例里的浏览器，也可以调用 AI 服务。每次运行都在独立的进程里执行。")}</p>
+            <div className="hub-intro-actions">
+              <input ref={fileInput} type="file" accept=".zip,application/zip" hidden onChange={e => upload(e.target.files?.[0])} />
+              <button className="quiet-button" disabled={busy === "upload"} onClick={() => fileInput.current?.click()}><Upload size={14} />{tr("从文件安装")}</button>
+              <button className="icon-button" aria-label={tr("刷新")} title={tr("刷新")} onClick={load}><RefreshCw size={16} /></button>
+            </div>
+          </section>
+          {!data && !error && <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>}
+          {data && apps.length === 0 && <p className="field-help">{tr("还没有安装应用。可以在离线市场安装，或从 zip 文件安装。")}</p>}
+          <ul className="hub-list">
+            {apps.map(app => (
+              <li key={app.name} className="hub-item">
+                <div className="hub-item-main">
+                  <div className="hub-item-info">
+                    <strong>{app.title} <span className="hub-meta-inline">{app.version}</span>
+                      {!app.granted && !app.error && <span className="hub-badge unknown">{tr("待确认权限")}</span>}
+                      {app.granted && !app.enabled && <span className="hub-badge unknown">{tr("已停用")}</span>}
+                    </strong>
+                    <span className="hub-meta">{app.description}</span>
+                    {app.error && <span className="hub-warning">{app.error}</span>}
+                  </div>
+                  <div className="hub-actions">
+                    {app.granted && app.enabled && <button className="primary" onClick={() => setPanel({ kind: "run", name: app.name })}><Play size={14} />{tr("运行")}</button>}
+                    {!app.granted && !app.error && <button className="primary" onClick={() => setPanel({ kind: "grant", name: app.name })}>{tr("确认权限")}</button>}
+                    {app.settings.length > 0 && <button className="quiet-button" onClick={() => setPanel({ kind: "settings", name: app.name })}>{tr("设置")}</button>}
+                    {app.granted && <button className="quiet-button" disabled={!!busy} onClick={() => act(app.name, app.enabled ? "disable" : "enable")}>{tr(app.enabled ? "停用" : "启用")}</button>}
+                    <button className="icon-button" aria-label={tr("删除")} title={tr("删除")} disabled={!!busy}
+                      onClick={() => { if (confirm(tr("删除应用“{0}”？它的设置和存储会一并删除，运行记录保留。", app.title))) act(app.name, "remove", tr("已删除。")); }}><Trash2 size={15} /></button>
+                  </div>
+                </div>
+                {panelApp?.name === app.name && panel.kind === "grant" && <GrantPanel app={app} onCancel={() => setPanel(null)} onDone={async () => { await load(); setPanel(null); }} />}
+                {panelApp?.name === app.name && panel.kind === "run" && <RunForm app={app} onCancel={() => setPanel(null)} onStarted={run => openRun(run.id)} />}
+                {panelApp?.name === app.name && panel.kind === "settings" && <SettingsForm app={app} onCancel={() => setPanel(null)} onSaved={async () => { await load(); setPanel(null); setNotice(tr("已保存。")); }} />}
+                {panelApp?.name !== app.name && <Permissions app={app} />}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {tab === "catalog" && (
+        <div className="hub-section">
+          <p className="field-help">{tr("离线市场里的应用随 Cage 一起提供，安装时不联网。")}</p>
+          <ul className="hub-list">
+            {(data?.catalog || []).map(c => (
+              <li key={c.name} className="hub-item">
+                <div className="hub-item-main">
+                  <div className="hub-item-info">
+                    <strong>{c.title} <span className="hub-meta-inline">{c.version}</span></strong>
+                    <span className="hub-meta">{c.description}</span>
+                  </div>
+                  <div className="hub-actions">
+                    {c.installed === c.version
+                      ? <span className="hub-badge ok">{tr("已安装")}</span>
+                      : <button className="primary" disabled={!!busy} onClick={() => act(c.name, "install")}>{tr(c.installed ? "更新" : "安装")}</button>}
+                  </div>
+                </div>
+                <Permissions app={c} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {tab === "runs" && (runId ? <RunDetail id={runId} onBack={() => setRunId("")} /> : <RunsTab openRun={setRunId} />)}
+      {tab === "ai" && <ProvidersTab />}
+    </div>
+  );
+}
