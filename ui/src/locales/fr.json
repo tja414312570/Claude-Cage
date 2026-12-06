@@ -4302,5 +4302,10 @@
   "缺少必填设置": "Des réglages obligatoires manquent",
   "打开实例设置": "Ouvrir les réglages de l'instance",
   "还没有扩展。": "Il n'y a pas encore d'extensions.",
-  "有 {0} 个实例的插件未能读取（实例未运行或控制器不可用）。": "Les modules de {0} instances n'ont pas pu être lus (instance arrêtée ou contrôleur indisponible)."
+  "有 {0} 个实例的插件未能读取（实例未运行或控制器不可用）。": "Les modules de {0} instances n'ont pas pu être lus (instance arrêtée ou contrôleur indisponible).",
+  "应用需要你选择": "L'application a besoin de votre choix",
+  "填写回答": "Écrivez une réponse",
+  "提交": "Envoyer",
+  "已完成。": "Terminé.",
+  "运行没有成功，请查看运行记录。": "L'exécution n'a pas réussi ; consultez le journal d'exécution."
 }

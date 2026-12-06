@@ -111,6 +111,9 @@ type Engine struct {
 	// lock; automation uses it instead of polling.
 	done         map[string]chan struct{}
 	OnRunFinished func(Run)
+
+	// questions holds the question each running run is waiting on, if any.
+	questions map[string]*pendingQuestion
 }
 
 // New makes an engine. base ends every run when it is done.
@@ -214,6 +217,9 @@ type Run struct {
 	// Trigger names the automation that started this run; a run the person
 	// started has none.
 	Trigger *TriggerRef `json:"trigger,omitempty"`
+	// Question is what the run is asking the person right now, if it is
+	// waiting for an answer.
+	Question *Question `json:"question,omitempty"`
 
 	cancel   context.CancelFunc
 	logs     []LogEntry
@@ -228,6 +234,108 @@ type TriggerRef struct {
 	ID      string `json:"id"`
 	Name    string `json:"name,omitempty"`
 	Attempt int    `json:"attempt,omitempty"`
+}
+
+// Question is what a running app asks the person who started it. The run
+// waits until the question is answered, the run ends, or it times out.
+type Question struct {
+	ID      string           `json:"id"`
+	Title   string           `json:"title"`
+	Message string           `json:"message,omitempty"`
+	Options []QuestionOption `json:"options,omitempty"`
+	// Text allows an answer that is not one of the options.
+	Text    bool      `json:"text,omitempty"`
+	AskedAt time.Time `json:"asked_at"`
+}
+
+// QuestionOption is one answer a question offers.
+type QuestionOption struct {
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+type pendingQuestion struct {
+	question Question
+	answer   chan string
+	abort    chan struct{}
+}
+
+// accepts reports whether value is an answer this question allows.
+func (q Question) accepts(value string) bool {
+	if len(value) > 64<<10 {
+		return false
+	}
+	if len(q.Options) == 0 {
+		return q.Text && strings.TrimSpace(value) != ""
+	}
+	for _, o := range q.Options {
+		if o.Value == value {
+			return true
+		}
+	}
+	return q.Text && strings.TrimSpace(value) != ""
+}
+
+// ask registers a run's question and waits for the answer.
+func (e *Engine) ask(r *Run, q Question, timeout time.Duration) (string, error) {
+	e.mu.Lock()
+	if r.State != StateRunning {
+		e.mu.Unlock()
+		return "", errors.New("运行已经结束")
+	}
+	if e.questions == nil {
+		e.questions = map[string]*pendingQuestion{}
+	}
+	if _, busy := e.questions[r.ID]; busy {
+		e.mu.Unlock()
+		return "", errors.New("已有一个问题在等待回答")
+	}
+	p := &pendingQuestion{question: q, answer: make(chan string, 1), abort: make(chan struct{})}
+	e.questions[r.ID] = p
+	r.Question = &q
+	_ = writeJSONFile(e.dir("runs", r.ID, "run.json"), r)
+	e.mu.Unlock()
+	defer e.clearQuestion(r.ID)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case v := <-p.answer:
+		return v, nil
+	case <-p.abort:
+		return "", errors.New("运行已结束，问题没有回答")
+	case <-timer.C:
+		return "", errors.New("等待回答超时")
+	}
+}
+
+func (e *Engine) clearQuestion(runID string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(e.questions, runID)
+	if r, ok := e.runs[runID]; ok && r.Question != nil {
+		r.Question = nil
+		_ = writeJSONFile(e.dir("runs", runID, "run.json"), r)
+	}
+}
+
+// Answer answers the question a running run is waiting on.
+func (e *Engine) Answer(runID, value string) error {
+	e.mu.Lock()
+	p, ok := e.questions[runID]
+	e.mu.Unlock()
+	if !ok {
+		return errors.New("这个运行现在没有等待回答的问题")
+	}
+	if !p.question.accepts(value) {
+		return errors.New("回答不是可选的值")
+	}
+	select {
+	case p.answer <- value:
+		return nil
+	default:
+		return errors.New("这个问题已经回答")
+	}
 }
 
 // RunSummary is a run without its logs.
@@ -528,6 +636,17 @@ func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, t
 	if err != nil {
 		return Run{}, err
 	}
+	// A secret input reaches the runner, but the run record keeps no copy of
+	// it: nothing written to disk holds a password or a key the person typed.
+	recorded := map[string]any{}
+	for id, v := range inputs {
+		recorded[id] = v
+	}
+	for _, in := range action.Inputs {
+		if in.Secret {
+			delete(recorded, in.ID)
+		}
+	}
 	code, err := Compile(dir, action.Script)
 	if err != nil {
 		return Run{}, err
@@ -556,8 +675,13 @@ func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, t
 	ctx, cancel := context.WithTimeout(base, time.Duration(action.Timeout())*time.Second)
 	r := &Run{
 		ID: newID(), App: m.Name, AppTitle: m.Title(), Version: m.Version, Action: action.ID, ActionTitle: action.Title,
-		Inputs: inputs, State: StateRunning, Started: time.Now().UTC(), Steps: []Step{}, Artifacts: []Artifact{},
+		Inputs: recorded, State: StateRunning, Started: time.Now().UTC(), Steps: []Step{}, Artifacts: []Artifact{},
 		Instances: []string{}, cancel: cancel, logs: []LogEntry{}, Trigger: trigger,
+	}
+	for _, in := range action.Inputs {
+		if v, ok := inputs[in.ID].(string); ok && in.Secret {
+			addSecret(r, v)
+		}
 	}
 	for _, v := range secrets {
 		addSecret(r, v)
@@ -839,6 +963,12 @@ func (e *Engine) finish(r *Run, result json.RawMessage, errText, stack, state st
 				delete(e.locks, inst)
 			}
 		}
+		// A question nobody will answer any more must not keep a call waiting.
+		if p, waiting := e.questions[r.ID]; waiting {
+			delete(e.questions, r.ID)
+			close(p.abort)
+		}
+		r.Question = nil
 		if r.logFile != nil {
 			_ = r.logFile.Close()
 			r.logFile = nil

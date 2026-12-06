@@ -4302,5 +4302,10 @@
   "缺少必填设置": "Dejimo aan la'aani waxay qasan yihiin",
   "打开实例设置": "Fur dejimaha tusaalaha",
   "还没有扩展。": "Weli ma jiraan wax kordhin ah.",
-  "有 {0} 个实例的插件未能读取（实例未运行或控制器不可用）。": "Kuwa ku jira {0} tusaale lama akhrin (tusaalaha ma shaqaynayo ama kontoroolka lama heli karo)."
+  "有 {0} 个实例的插件未能读取（实例未运行或控制器不可用）。": "Kuwa ku jira {0} tusaale lama akhrin (tusaalaha ma shaqaynayo ama kontoroolka lama heli karo).",
+  "应用需要你选择": "Barnaamijku wuxuu u baahan yahay doorashadaada",
+  "填写回答": "Qor jawaab",
+  "提交": "Gudbi",
+  "已完成。": "Waa dhammaaday.",
+  "运行没有成功，请查看运行记录。": "Waxqabadku ma guuleysan; eeg diiwaanka waxqabadka."
 }

@@ -61,6 +61,9 @@ var methodPermission = map[string]string{
 	"instances.start": PermInstancesManage, "instances.stop": PermInstancesManage, "instances.ensureRunning": PermInstancesManage,
 	"http.fetch": PermNetwork, "ai.chat": PermAI, "ai.providers": PermAI,
 	"settings.get": "", "store.get": "", "store.set": "", "store.delete": "", "artifact.save": "",
+	// Asking the person who started the run needs no permission: it reaches
+	// nobody but them, through the window they are already using.
+	"ask": "",
 }
 
 func (rc *runCtx) dispatch(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -113,8 +116,72 @@ func (rc *runCtx) dispatch(ctx context.Context, method string, params json.RawMe
 		return rc.store(strings.TrimPrefix(method, "store."), params)
 	case method == "artifact.save":
 		return rc.artifact(params)
+	case method == "ask":
+		return rc.ask(params)
 	}
 	return nil, fmt.Errorf("没有接口 %s", method)
+}
+
+// ---- asking the person ----
+
+const (
+	askDefaultTimeout = 10 * time.Minute
+	askMaxTimeout     = 30 * time.Minute
+)
+
+type askInput struct {
+	Title   string           `json:"title"`
+	Message string           `json:"message,omitempty"`
+	Options []QuestionOption `json:"options,omitempty"`
+	// Text allows an answer that is not one of the options.
+	Text           bool `json:"text,omitempty"`
+	TimeoutSeconds int  `json:"timeout_seconds,omitempty"`
+}
+
+// ask puts a question to the person who started the run and waits for the
+// answer. The run ends, or the wait times out, when nobody answers.
+func (rc *runCtx) ask(params json.RawMessage) (any, error) {
+	in, err := decode[askInput](params)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.Title) == "" || len([]rune(in.Title)) > 80 {
+		return nil, errors.New("问题的 title 不能为空，最多 80 个字符")
+	}
+	if len([]rune(in.Message)) > 500 {
+		return nil, errors.New("问题的 message 最多 500 个字符")
+	}
+	if len(in.Options) > 200 {
+		return nil, errors.New("问题最多 200 个选项")
+	}
+	if len(in.Options) == 0 && !in.Text {
+		return nil, errors.New("问题需要选项，或允许填写文字")
+	}
+	seen := map[string]bool{}
+	for _, o := range in.Options {
+		switch {
+		case strings.TrimSpace(o.Value) == "" || len(o.Value) > 200:
+			return nil, errors.New("问题的选项需要 value，最多 200 个字符")
+		case strings.TrimSpace(o.Label) == "" || len([]rune(o.Label)) > 120:
+			return nil, errors.New("问题的选项需要 label，最多 120 个字符")
+		case len([]rune(o.Description)) > 300:
+			return nil, errors.New("问题的选项 description 最多 300 个字符")
+		case seen[o.Value]:
+			return nil, errors.New("问题的选项有重复的 value")
+		}
+		seen[o.Value] = true
+	}
+	timeout := askDefaultTimeout
+	if in.TimeoutSeconds > 0 {
+		timeout = min(time.Duration(in.TimeoutSeconds)*time.Second, askMaxTimeout)
+	}
+	answer, err := rc.e.ask(rc.run, Question{
+		ID: newID(), Title: in.Title, Message: in.Message, Options: in.Options, Text: in.Text, AskedAt: time.Now().UTC(),
+	}, timeout)
+	if err != nil {
+		return nil, err
+	}
+	return answer, nil
 }
 
 // ---- instances ----

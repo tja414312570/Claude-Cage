@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, Copy, Database, Eye, EyeOff, FileText, KeyRound, Mail, Pencil, Plus, RefreshCw, Search, Shield, Table2, Trash2, Users, X } from "lucide-react";
+import { Check, Copy, Database, Eye, EyeOff, FileText, KeyRound, Mail, Pencil, Play, Plus, RefreshCw, Search, Shield, Table2, Trash2, Users, X } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
+import { InputField, RunDetail } from "./apps";
 import { usePageShown } from "./page-cache.mjs";
 import "./app-menus.css";
 
@@ -197,6 +198,59 @@ function RecordForm({ columns, form, setForm, title, onSubmit, onCancel, busy })
   );
 }
 
+// MenuActionDialog runs one of the app's own actions from the menu's toolbar:
+// the form the manifest declares, then the live run, including anything the
+// run asks the person.
+function MenuActionDialog({ app, action, onClose, onFinished }) {
+  const tr = useTranslation();
+  const [values, setValues] = useState(() => Object.fromEntries((action.inputs || []).filter(i => i.default !== undefined).map(i => [i.id, i.default])));
+  const [instances, setInstances] = useState(null);
+  const [runId, setRunId] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  useEffect(() => {
+    if (!(action.inputs || []).some(i => i.type === "instances")) return;
+    hubApi("/instances").then(r => setInstances(r.instances || r || [])).catch(() => setInstances([]));
+  }, [action]);
+  const start = async event => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      setRunId((await hubApi("/apps/run", { name: app, action: action.action, inputs: values })).id);
+    } catch (e) {
+      setError(localizeBackendMessage(e.message, tr));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="app-menu-dialog-backdrop" onMouseDown={event => {
+      if (event.target === event.currentTarget) onClose();
+    }}>
+      <section className="app-menu-dialog" role="dialog" aria-modal="true" aria-label={tr(action.title)}>
+        <header className="app-menu-dialog-header">
+          <h2>{tr(action.title)}</h2>
+          <button type="button" className="icon-button" aria-label={tr("关闭")} title={tr("关闭")} onClick={onClose}><X size={18} /></button>
+        </header>
+        {error && <p className="hub-error" role="alert">{error}</p>}
+        {runId
+          ? <RunDetail id={runId} onBack={() => setRunId("")} onFinished={onFinished} />
+          : (
+            <form className="app-panel" onSubmit={start}>
+              {(action.inputs || []).map(input => (
+                <InputField key={input.id} input={input} value={values[input.id]} instances={instances}
+                  onChange={v => setValues(current => ({ ...current, [input.id]: v }))} />
+              ))}
+              <div className="hub-actions">
+                <button className="primary" type="submit" disabled={busy}><Play size={14} />{tr("开始运行")}</button>
+                <button className="quiet-button" type="button" onClick={onClose}>{tr("取消")}</button>
+              </div>
+            </form>
+          )}
+      </section>
+    </div>
+  );
+}
+
 // AppMenuPage shows one menu's records from the app's own store and lets the
 // person add, change and remove them; the app's code never runs here.
 export function AppMenuPage({ app, menu, active = true }) {
@@ -207,6 +261,8 @@ export function AppMenuPage({ app, menu, active = true }) {
   const [form, setForm] = useState(null);
   // detail is the row whose every field is listed in a dialog.
   const [detail, setDetail] = useState(null);
+  // action is the toolbar button whose form and run are open in a dialog.
+  const [action, setAction] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -219,7 +275,7 @@ export function AppMenuPage({ app, menu, active = true }) {
     }
   }, [app, menu]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setQuery(""); setForm(null); setDetail(null); setError(""); setNotice(""); }, [app, menu]);
+  useEffect(() => { setQuery(""); setForm(null); setDetail(null); setAction(null); setError(""); setNotice(""); }, [app, menu]);
   // Coming back to the menu shows what is already there and refreshes behind it.
   usePageShown(active, load);
   // A menu may be bringing its records up to date; keep reading until the run
@@ -296,6 +352,11 @@ export function AppMenuPage({ app, menu, active = true }) {
             <input type="search" value={query} onChange={e => setQuery(e.target.value)}
               placeholder={tr("搜索")} aria-label={tr("搜索")} />
           </label>
+          {(data.view.actions || []).map(item => (
+            <button key={item.id} type="button" className="quiet-button" disabled={locked} onClick={() => setAction(item)}>
+              <Play size={14} />{tr(item.title)}
+            </button>
+          ))}
           <button type="button" className="quiet-button" disabled={locked}
             onClick={() => setForm({ index: null, values: valuesOf(visible, null) })}>
             <Plus size={14} />{tr("添加")}
@@ -384,6 +445,13 @@ export function AppMenuPage({ app, menu, active = true }) {
         </div>
       )}
       {detail && <DetailDialog fields={detailFields(columns, detail)} onClose={() => setDetail(null)} />}
+      {action && (
+        <MenuActionDialog app={app} action={action} onClose={() => setAction(null)}
+          onFinished={async run => {
+            await load();
+            setNotice(run.state === "succeeded" ? tr("已完成。") : tr("运行没有成功，请查看运行记录。"));
+          }} />
+      )}
     </div>
   );
 }

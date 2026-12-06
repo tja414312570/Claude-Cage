@@ -73,7 +73,7 @@ function GrantPanel({ app, onDone, onCancel }) {
   );
 }
 
-function InputField({ input, value, onChange, instances }) {
+export function InputField({ input, value, onChange, instances }) {
   const tr = useTranslation();
   const id = `app-input-${input.id}`;
   if (input.type === "boolean") {
@@ -110,6 +110,10 @@ function InputField({ input, value, onChange, instances }) {
       onChange={e => onChange(e.target.value === "" ? undefined : Number(e.target.value))} />;
   } else if (input.type === "text") {
     control = <textarea id={id} rows={4} value={value ?? ""} onChange={e => onChange(e.target.value)} />;
+  } else if (input.secret) {
+    // A secret input is never written into the run record; it only reaches
+    // the script.
+    control = <input id={id} type="password" autoComplete="off" value={value ?? ""} onChange={e => onChange(e.target.value)} />;
   } else {
     control = <input id={id} value={value ?? ""} onChange={e => onChange(e.target.value)} />;
   }
@@ -287,13 +291,53 @@ export function AppWindowPage({ name, actionId }) {
   );
 }
 
-function RunDetail({ id, onBack, backLabel }) {
+// RunQuestion is what a running app asks the person who started it. The run
+// waits until one of the answers is sent.
+function RunQuestion({ runId, question }) {
+  const tr = useTranslation();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const answer = async value => {
+    setBusy(true);
+    setError("");
+    try {
+      await hubApi(`/apps/runs/${runId}/answer`, { value });
+    } catch (e) {
+      setError(localizeBackendMessage(e.message, tr));
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="app-panel" role="dialog" aria-label={tr("应用需要你选择")}>
+      <strong>{tr(question.title)}</strong>
+      {question.message && <p className="field-help">{tr(question.message)}</p>}
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      <div className="hub-actions">
+        {(question.options || []).map(option => (
+          <button key={option.value} className="quiet-button" disabled={busy} title={option.description ? tr(option.description) : undefined}
+            onClick={() => answer(option.value)}>{tr(option.label)}</button>
+        ))}
+      </div>
+      {question.text && (
+        <div className="hub-field">
+          <label htmlFor={`app-answer-${question.id}`}>{tr("填写回答")}</label>
+          <input id={`app-answer-${question.id}`} value={text} onChange={e => setText(e.target.value)} />
+          <button className="primary" disabled={busy || !text.trim()} onClick={() => answer(text)}>{tr("提交")}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function RunDetail({ id, onBack, backLabel, onFinished }) {
   const tr = useTranslation();
   const [run, setRun] = useState(null), [logs, setLogs] = useState([]), [error, setError] = useState("");
   const after = useRef(0);
+  const finished = useRef(false);
   useEffect(() => {
     let live = true, timer;
     after.current = 0;
+    finished.current = false;
     setLogs([]);
     const poll = async () => {
       try {
@@ -304,6 +348,10 @@ function RunDetail({ id, onBack, backLabel }) {
           setLogs(current => [...current, ...d.log_lines].slice(-3000));
         }
         setRun(d);
+        if (d.state !== "running" && !finished.current) {
+          finished.current = true;
+          if (onFinished) onFinished(d);
+        }
         if (d.state === "running" || d.log_lines.length === 1000) timer = setTimeout(poll, 1000);
       } catch (e) {
         if (live) setError(e.message);
@@ -332,6 +380,7 @@ function RunDetail({ id, onBack, backLabel }) {
         </div>
       </div>
       {error && <p className="hub-error" role="alert">{error}</p>}
+      {run.state === "running" && run.question && <RunQuestion runId={run.id} question={run.question} />}
       {run.state === "running" && run.status && <p className="app-status" role="status"><LoaderCircle size={16} className="spin" aria-hidden="true" />{run.status}</p>}
       {run.error && <p className="hub-error" role="alert">{localizeBackendMessage(run.error, tr)}</p>}
       {run.logs_truncated && <p className="hub-warning">{tr("日志已达到 64 MB，后续日志没有保存。运行本身不受影响。")}</p>}

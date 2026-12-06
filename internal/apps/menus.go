@@ -30,6 +30,7 @@ var (
 const (
 	maxMenus       = 5
 	maxMenuColumns = 30
+	maxMenuActions = 5
 	maxRefreshAge  = 24 * 60 * 60
 )
 
@@ -55,6 +56,19 @@ type MenuView struct {
 	Detail bool `json:"detail,omitempty"`
 	// Refresh names an action the Hub runs to bring the records up to date.
 	Refresh *MenuRefresh `json:"refresh,omitempty"`
+	// Actions are buttons the toolbar shows next to 添加. Each runs one of
+	// the app's own actions with the form it declares, so a menu can offer
+	// more than editing records by hand.
+	Actions []MenuAction `json:"actions,omitempty"`
+}
+
+// MenuAction is one toolbar button: an action of the app, and the form the
+// Hub shows before it starts.
+type MenuAction struct {
+	ID     string  `json:"id"`
+	Title  string  `json:"title"`
+	Action string  `json:"action"`
+	Inputs []Input `json:"inputs,omitempty"`
 }
 
 // MenuRefresh is the action that brings a menu's records up to date. The Hub
@@ -159,8 +173,14 @@ func (c Contribute) validateMenus() error {
 		return fmt.Errorf("contributes.menus 最多 %d 项", maxMenus)
 	}
 	actions := map[string]bool{}
+	declared := map[string]map[string]bool{}
 	for _, a := range c.Actions {
 		actions[a.ID] = true
+		fields := map[string]bool{}
+		for _, in := range a.Inputs {
+			fields[in.ID] = true
+		}
+		declared[a.ID] = fields
 	}
 	ids := map[string]bool{}
 	for _, m := range c.Menus {
@@ -170,12 +190,51 @@ func (c Contribute) validateMenus() error {
 		if r := m.View.Refresh; r != nil && !actions[r.Action] {
 			return fmt.Errorf("菜单“%s”：refresh.action“%s”不是应用的操作", m.ID, r.Action)
 		}
+		if len(m.View.Actions) > maxMenuActions {
+			return fmt.Errorf("菜单“%s”：view.actions 最多 %d 项", m.ID, maxMenuActions)
+		}
+		toolbar := map[string]bool{}
+		for _, a := range m.View.Actions {
+			switch {
+			case !localID.MatchString(a.ID) || toolbar[a.ID]:
+				return fmt.Errorf("菜单“%s”：view.actions 的 id“%s”无效或重复", m.ID, a.ID)
+			case strings.TrimSpace(a.Title) == "" || len([]rune(a.Title)) > 40:
+				return fmt.Errorf("菜单“%s”：view.actions 的“%s”需要 title，最多 40 个字符", m.ID, a.ID)
+			case !actions[a.Action]:
+				return fmt.Errorf("菜单“%s”：view.actions 的 action“%s”不是应用的操作", m.ID, a.Action)
+			}
+			toolbar[a.ID] = true
+			if err := validateInputs(a.Inputs); err != nil {
+				return fmt.Errorf("菜单“%s”的动作“%s”：%w", m.ID, a.ID, err)
+			}
+			// A toolbar form may ask for less than the action takes, never
+			// for something the action would refuse.
+			for _, in := range a.Inputs {
+				if !declared[a.Action][in.ID] {
+					return fmt.Errorf("菜单“%s”的动作“%s”：输入“%s”不是操作“%s”的输入", m.ID, a.ID, in.ID, a.Action)
+				}
+			}
+		}
 		if ids[m.ID] {
 			return fmt.Errorf("菜单“%s”重复", m.ID)
 		}
 		ids[m.ID] = true
 	}
 	return nil
+}
+
+// withActionInputs gives a toolbar button the form of the action it runs
+// when the menu declares none, so the Hub always knows what to ask for.
+func withActionInputs(m Manifest, menu Menu) Menu {
+	for i, a := range menu.View.Actions {
+		if len(a.Inputs) > 0 {
+			continue
+		}
+		if action, err := m.Action(a.Action); err == nil {
+			menu.View.Actions[i].Inputs = action.Inputs
+		}
+	}
+	return menu
 }
 
 // MenuEntry is a registered menu with the app it belongs to.
@@ -222,7 +281,7 @@ func (e *Engine) menusLocked() (MenuList, error) {
 			continue
 		}
 		for _, menu := range m.Contributes.Menus {
-			out.Menus = append(out.Menus, MenuEntry{App: name, AppTitle: m.Title(), Menu: menu})
+			out.Menus = append(out.Menus, MenuEntry{App: name, AppTitle: m.Title(), Menu: withActionInputs(m, menu)})
 		}
 	}
 	sort.SliceStable(out.Menus, func(i, j int) bool {

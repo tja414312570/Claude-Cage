@@ -110,6 +110,35 @@ func TestMenusFollowTheAppBeingEnabledAndEdited(t *testing.T) {
 	}
 }
 
+func TestMenuToolbarActionsRunTheAppsOwnActions(t *testing.T) {
+	e, _, _ := newTestEngine(t, fstest.MapFS{})
+	toolbar := `{ "id": "accounts", "title": "账号管理",
+	  "view": { "type": "records", "store": "accounts",
+	    "columns": [ { "key": "username", "title": "用户名" } ],
+	    "actions": [ { "id": "import", "title": "导入", "action": "go" } ] } }`
+	write := linkedMenuApp(t, e, toolbar)
+
+	l, err := e.Menus()
+	if err != nil || len(l.Menus) != 1 || len(l.Menus[0].View.Actions) != 1 {
+		t.Fatalf("toolbar: %+v %v", l, err)
+	}
+	button := l.Menus[0].View.Actions[0]
+	if button.ID != "import" || button.Title != "导入" || button.Action != "go" {
+		t.Fatalf("button %+v", button)
+	}
+
+	// An action the app does not have, and a field the action would refuse,
+	// both leave the app without menus.
+	write(strings.Replace(toolbar, `"action": "go"`, `"action": "nowhere"`, 1))
+	if l, err = e.Menus(); err != nil || len(l.Menus) != 0 {
+		t.Fatalf("an unknown action was accepted: %+v %v", l, err)
+	}
+	write(strings.Replace(toolbar, `"action": "go"`, `"action": "go", "inputs": [ { "id": "n", "title": "N", "type": "string" } ]`, 1))
+	if l, err = e.Menus(); err != nil || len(l.Menus) != 0 {
+		t.Fatalf("a field the action does not take was accepted: %+v %v", l, err)
+	}
+}
+
 func TestMenuDataReadsOnlyItsOwnColumnsFromTheAppStore(t *testing.T) {
 	e, _, _ := newTestEngine(t, fstest.MapFS{})
 	linkedMenuApp(t, e, accountsMenu)

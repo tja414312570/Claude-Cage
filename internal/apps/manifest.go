@@ -100,6 +100,9 @@ type Input struct {
 	Minimum     *float64 `json:"minimum,omitempty"`
 	Maximum     *float64 `json:"maximum,omitempty"`
 	Choices     []string `json:"choices,omitempty"`
+	// Secret keeps the value out of the run record and out of the logs: the
+	// runner still receives it, but nothing written to disk keeps it.
+	Secret bool `json:"secret,omitempty"`
 }
 
 // Setting is a value the user fills in once per app, such as an API token.
@@ -290,8 +293,13 @@ func (a Action) validate() error {
 	if len(a.Inputs) > 30 {
 		return errors.New("inputs 最多 30 项")
 	}
+	return validateInputs(a.Inputs)
+}
+
+// validateInputs checks the fields of a form the Hub shows before a run.
+func validateInputs(inputs []Input) error {
 	ids := map[string]bool{}
-	for _, in := range a.Inputs {
+	for _, in := range inputs {
 		if !localID.MatchString(in.ID) || ids[in.ID] {
 			return fmt.Errorf("输入“%s”的 id 无效或重复", in.ID)
 		}
@@ -310,6 +318,9 @@ func (a Action) validate() error {
 			}
 		default:
 			return fmt.Errorf("输入“%s”的 type 无效", in.ID)
+		}
+		if in.Secret && in.Type != "string" {
+			return fmt.Errorf("输入“%s”的 secret 只能用于 string 类型", in.ID)
 		}
 		if in.Minimum != nil && in.Maximum != nil && *in.Minimum > *in.Maximum {
 			return fmt.Errorf("输入“%s”的 minimum 不能大于 maximum", in.ID)

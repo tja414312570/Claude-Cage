@@ -149,6 +149,7 @@ func (s *Server) appRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/runs", s.appRuns)
 	mux.HandleFunc("GET /api/apps/runs/{id}", s.appRunDetail)
 	mux.HandleFunc("POST /api/apps/runs/{id}/cancel", s.appRunCancel)
+	mux.HandleFunc("POST /api/apps/runs/{id}/answer", s.appRunAnswer)
 	mux.HandleFunc("GET /api/apps/runs/{id}/artifacts/{name}", s.appArtifact)
 	mux.HandleFunc("GET /api/apps/providers", s.appProviders)
 	mux.HandleFunc("GET /api/apps/menus", s.appMenus)
@@ -321,6 +322,26 @@ func (s *Server) appRunCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, map[string]bool{"canceled": true})
+}
+
+// appRunAnswer answers the question a running app is waiting on.
+func (s *Server) appRunAnswer(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	var in struct {
+		Value string `json:"value"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+		requestError(w, errors.New("回答无效"))
+		return
+	}
+	if err := e.Answer(r.PathValue("id"), in.Value); err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]bool{"answered": true})
 }
 
 func (s *Server) appArtifact(w http.ResponseWriter, r *http.Request) {
