@@ -97,8 +97,15 @@ func echo(ctx context.Context, client *http.Client, endpoint string) (string, er
 }
 
 // VerifyExit measures an exit's public IPv4 address and its location through
-// the exit itself, and applies the exit's IP rule to it. It changes nothing.
+// the exit itself, and applies the exit's IP rule to it. It changes no proxy
+// setting, and keeps what it found for proxy_exits to reuse.
 func (h *Hub) VerifyExit(ctx context.Context, selector string) (Verification, error) {
+	v, err := h.measureExit(ctx, selector)
+	h.rememberExit(selector, v, err)
+	return v, err
+}
+
+func (h *Hub) measureExit(ctx context.Context, selector string) (Verification, error) {
 	s, err := h.Load()
 	if err != nil {
 		return Verification{}, err

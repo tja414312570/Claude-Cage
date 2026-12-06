@@ -49,6 +49,10 @@ func (f *fakeProxies) SetExitPolicy(sel string, p exitpolicy.Policy) (proxyhub.P
 func (f *fakeProxies) VerifyExit(context.Context, string) (proxyhub.Verification, error) {
 	return proxyhub.Verification{IP: "203.0.113.9", CountryCode: "JP", CountryState: "passed"}, nil
 }
+func (f *fakeProxies) Exits(context.Context) ([]proxyhub.ExitInfo, error) {
+	v := proxyhub.Verification{IP: "203.0.113.9", CountryCode: "JP"}
+	return []proxyhub.ExitInfo{{ID: "0000000a", Name: "Tokyo", Port: 18100, State: "fresh", Verification: &v}}, nil
+}
 func (f *fakeProxies) Delete(_ context.Context, sel string) error {
 	f.deleted = append(f.deleted, sel)
 	return nil

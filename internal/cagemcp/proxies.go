@@ -219,7 +219,7 @@ func (s *Server) registerProxyTools(server *mcp.Server) {
 			}
 			return jsonResult(v)
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "proxy_verify", Description: "Look up a proxy's public IPv4 address and location through the proxy itself, and check it against the proxy's IP rule. Changes nothing.", Annotations: readOnly},
+	mcp.AddTool(server, &mcp.Tool{Name: "proxy_verify", Description: "Measure a proxy's public IPv4 address and location through the proxy itself, and check it against the proxy's IP rule. Changes no proxy setting; the result is kept for proxy_exits.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in proxyInput) (*mcp.CallToolResult, any, error) {
 			v, err := s.Proxies.VerifyExit(ctx, in.Proxy)
 			if err != nil {
@@ -227,6 +227,17 @@ func (s *Server) registerProxyTools(server *mcp.Server) {
 			}
 			return jsonResult(v)
 		})
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "proxy_exits",
+		Description: "Every proxy (exit) with what was last measured about it: its public IPv4 address, its location and when it was measured. Nothing is measured here, so this costs no network: an exit whose node, chain or node configuration changed is \"stale\", one whose last measurement failed is \"failed\", one that was never measured is \"missing\" and one that cannot be used now is \"unusable\"; measure those again with proxy_verify. Only a \"fresh\" exit's address may be trusted. Use it to find the proxy behind an IP address.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		v, err := s.Proxies.Exits(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(v)
+	})
 	mcp.AddTool(server, &mcp.Tool{Name: "proxy_delay", Description: "Time a node, or a proxy's whole chain, through the running shared core.", Annotations: readOnly},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in delayInput) (*mcp.CallToolResult, any, error) {
 			var ms int

@@ -68,6 +68,7 @@ type Proxies interface {
 	Rename(selector, name string) (proxyhub.ProxyView, error)
 	SetExitPolicy(selector string, policy exitpolicy.Policy) (proxyhub.ProxyView, error)
 	VerifyExit(ctx context.Context, selector string) (proxyhub.Verification, error)
+	Exits(ctx context.Context) ([]proxyhub.ExitInfo, error)
 	Delete(ctx context.Context, selector string) error
 	CreateNodes(ctx context.Context, nodeIDs []string, prefix string) ([]proxyhub.ProxyView, []proxyhub.BatchFailure, error)
 	DeleteMany(ctx context.Context, selectors []string) ([]proxyhub.ProxyView, []proxyhub.BatchFailure, error)
