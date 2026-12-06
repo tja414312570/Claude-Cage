@@ -122,13 +122,20 @@ export function suggestedProxy(proxies) {
   return [...pool].sort((a, b) => (a.used_by?.length || 0) - (b.used_by?.length || 0) || a.name.localeCompare(b.name))[0]?.id || "";
 }
 
+// The exit measurement of a proxy: a local ensure/verify result overrides the
+// cached one that came with the proxy status. Both are ExitInfo shapes, with
+// the measurement itself under "verification".
+export function exitOf(proxy, exitInfo) {
+  return exitInfo?.[proxy?.id] || proxy?.exit || { state: "missing" };
+}
+
 // Batch creation filters proxies by the visible name, port, policy country
 // and the exit IP/country returned by network verification.
 export function filterBatchProxies(proxies, exitInfo, { query = "", country = "", verifiedOnly = false } = {}) {
   const needle = String(query).trim().toLowerCase();
   const wantedCountry = String(country).trim().toUpperCase();
   return (proxies || []).filter(proxy => {
-    const info = exitInfo?.[proxy.id] || {};
+    const info = exitOf(proxy, exitInfo).verification || {};
     const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
     const text = [
       proxy.name, proxy.node_name, proxy.port, code, info.country,

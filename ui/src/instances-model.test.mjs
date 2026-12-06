@@ -134,8 +134,8 @@ test("batch proxy filters search name, port, country and verified exit IP", () =
     { id: "us", name: "美国 01", port: 18102 },
   ];
   const exits = {
-    jp: { ip: "57.182.202.247", country: "Japan", country_code: "JP", city: "Tokyo" },
-    sg: { error: "timeout" },
+    jp: { state: "fresh", verification: { ip: "57.182.202.247", country: "Japan", country_code: "JP", city: "Tokyo" } },
+    sg: { state: "failed", reason: "timeout" },
   };
   const ids = options => filterBatchProxies(proxies, exits, options).map(proxy => proxy.id);
   assert.deepEqual(ids({ query: "日本" }), ["jp"]);
@@ -145,6 +145,14 @@ test("batch proxy filters search name, port, country and verified exit IP", () =
   assert.deepEqual(ids({ country: "SG" }), ["sg"]);
   assert.deepEqual(ids({ verifiedOnly: true }), ["jp"]);
   assert.deepEqual(ids({ query: "不存在" }), []);
+});
+
+test("batch proxy filters also read the exit cached on the proxy status", () => {
+  const proxies = [{ id: "us", name: "美国 01", port: 18102, exit: { state: "fresh", verification: { ip: "154.17.2.9", country: "United States", country_code: "US", city: "Los Angeles" } } }];
+  const ids = options => filterBatchProxies(proxies, options.exits || {}, options).map(proxy => proxy.id);
+  assert.deepEqual(ids({ query: "154.17" }), ["us"]);
+  assert.deepEqual(ids({ verifiedOnly: true }), ["us"]);
+  assert.deepEqual(ids({ verifiedOnly: true, exits: { us: { state: "failed", reason: "timeout" } } }), []);
 });
 
 test("instance filters search existing names and proxies", () => {

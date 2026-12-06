@@ -4,7 +4,7 @@ import RFB from "../../.generated/novnc/core/rfb.js";
 import { runtimeSocketURL } from "../client-context.mjs";
 import { useTranslation } from "../interface-language.mjs";
 import { useWindowVisibility } from "../window-visibility";
-import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceLabels, instanceState, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "../instances-model.mjs";
+import { canBatchSelect, canDeleteInstance, canPreview, copyName, exitOf, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceLabels, instanceState, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "../instances-model.mjs";
 import { cloneInstanceConfig as clone, estimateFeatures, presetFeatures } from "../instance-config.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi, hubUpload } from "./api.mjs";
@@ -335,6 +335,9 @@ export function InstancesPage({ onProxies, active = true }) {
   const [exitInfo, setExitInfo] = useState({});
   const [verifying, setVerifying] = useState(false);
   const [verifyProgress, setVerifyProgress] = useState({ done: 0, total: 0 });
+  const [coreRunning, setCoreRunning] = useState(false);
+  const [ensuringCount, setEnsuringCount] = useState(0);
+  const ensuringRef = useRef(new Set());
   const [batchActionProgress, setBatchActionProgress] = useState("");
   const [createConfig, setCreateConfig] = useState(null);
   const [configDefaults, setConfigDefaults] = useState(null);
@@ -361,6 +364,32 @@ export function InstancesPage({ onProxies, active = true }) {
     try { localStorage.setItem("cage-hub-instance-view", viewMode); } catch {}
   }, [viewMode]);
 
+  // ensureProxyExit asks the hub for one proxy's exit measurement. The hub
+  // measures only exits whose current configuration has no measurement yet,
+  // and shares its cache with every page, so opening another page does not
+  // measure again. force re-measures even a fresh exit (the refresh control).
+  const ensureProxyExit = useCallback(async (proxy, force = false) => {
+    if (!proxy || proxy.problem || ensuringRef.current.has(proxy.id)) return;
+    const state = proxy.exit?.state;
+    if (!force && state && state !== "missing" && state !== "stale") return;
+    ensuringRef.current.add(proxy.id);
+    setEnsuringCount(count => count + 1);
+    try {
+      const info = force
+        ? { state: "fresh", verification: await hubApi("/proxies", { action: "verify", proxy: proxy.id }) }
+        : await hubApi("/proxies", { action: "ensure-exit", proxy: proxy.id });
+      if (mounted.current) setExitInfo(current => ({ ...current, [proxy.id]: info }));
+    } catch (e) {
+      if (mounted.current) setExitInfo(current => ({
+        ...current,
+        [proxy.id]: { state: "failed", reason: e.message, verification: current[proxy.id]?.verification || proxy.exit?.verification },
+      }));
+    } finally {
+      ensuringRef.current.delete(proxy.id);
+      if (mounted.current) setEnsuringCount(count => count - 1);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     if (inflight.current) return;
     inflight.current = true;
@@ -370,14 +399,23 @@ export function InstancesPage({ onProxies, active = true }) {
       latest.current = list.instances || [];
       setItems(latest.current);
       setProxies(status.proxies || []);
+      setCoreRunning(Boolean(status.running));
       setBaseVersions((base.versions || []).filter(version => version.ready));
       setError("");
+      // Fetch the exit IP of every bound proxy as soon as the list is read;
+      // the hub skips proxies another page already measured.
+      if (status.running) {
+        const bound = new Set(latest.current.map(item => item.proxy).filter(Boolean));
+        for (const proxy of status.proxies || []) {
+          if (bound.has(proxy.id)) void ensureProxyExit(proxy);
+        }
+      }
     } catch (e) {
       if (mounted.current) setError(tr("无法读取实例列表：{0}", e.message));
     } finally {
       inflight.current = false;
     }
-  }, [tr]);
+  }, [tr, ensureProxyExit]);
 
   useEffect(() => () => { mounted.current = false; }, []);
   useEffect(() => {
@@ -945,7 +983,7 @@ export function InstancesPage({ onProxies, active = true }) {
   const noUsableProxy = usableProxyIDs.size === 0;
   const countryNames = {};
   for (const proxy of usableProxies) {
-    const info = exitInfo[proxy.id] || {};
+    const info = exitOf(proxy, exitInfo).verification || {};
     const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
     if (code) countryNames[code] = info.country || code;
   }
@@ -1009,10 +1047,10 @@ export function InstancesPage({ onProxies, active = true }) {
           if (index >= targets.length) return;
           const proxy = targets[index];
           try {
-            const info = await hubApi("/proxies", { action: "verify", proxy: proxy.id });
-            if (mounted.current) setExitInfo(current => ({ ...current, [proxy.id]: info }));
+            const verification = await hubApi("/proxies", { action: "verify", proxy: proxy.id });
+            if (mounted.current) setExitInfo(current => ({ ...current, [proxy.id]: { state: "fresh", verification } }));
           } catch (e) {
-            if (mounted.current) setExitInfo(current => ({ ...current, [proxy.id]: { error: e.message } }));
+            if (mounted.current) setExitInfo(current => ({ ...current, [proxy.id]: { state: "failed", reason: e.message, verification: current[proxy.id]?.verification } }));
           }
           done++;
           if (mounted.current) setVerifyProgress({ done, total: targets.length });
@@ -1024,6 +1062,15 @@ export function InstancesPage({ onProxies, active = true }) {
     }
   };
 
+  // The manual control: re-measure the exit of every bound proxy, even one
+  // the hub already considers fresh.
+  const refreshExits = () => {
+    const bound = new Set((items || []).map(item => item.proxy).filter(Boolean));
+    for (const proxy of proxies) {
+      if (bound.has(proxy.id)) void ensureProxyExit(proxy, true);
+    }
+  };
+
   return (
     <div className="hub-panel">
       <section className="instances-overview">
@@ -1032,6 +1079,10 @@ export function InstancesPage({ onProxies, active = true }) {
           <button className="primary" onClick={openCreate} disabled={sending}><Plus size={15} />{tr("新建实例")}</button>
           <button className="quiet-button" onClick={openBatchCreate} disabled={sending || usableProxies.length === 0}><CopyPlus size={15} />{tr("批量新建")}</button>
           <button className="quiet-button" onClick={openImport} disabled={sending || usableProxies.length === 0}><Upload size={15} />{tr("导入")}</button>
+          <button className="quiet-button" onClick={refreshExits} disabled={sending || !coreRunning || ensuringCount > 0 || !(items || []).some(item => item.proxy)}>
+            {ensuringCount > 0 ? <LoaderCircle size={14} className="spin" /> : <Network size={14} />}
+            {ensuringCount > 0 ? tr("出口检测中…") : tr("刷新出口")}
+          </button>
           <button className="icon-button" aria-label={tr("刷新")} title={tr("刷新")} onClick={load}><RefreshCw size={16} /></button>
         </div>
       </section>
@@ -1134,7 +1185,8 @@ export function InstancesPage({ onProxies, active = true }) {
               <span>{tr("代理")}</span><span>{tr("端口")}</span><span>{tr("国家")}</span><span>{tr("出口")}</span>
             </div>
             {filteredBatchProxies.map(proxy => {
-              const info = exitInfo[proxy.id] || {};
+              const ex = exitOf(proxy, exitInfo);
+              const info = ex.verification || {};
               const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
               const selected = batchProxies.includes(proxy.id);
               return (
@@ -1145,7 +1197,7 @@ export function InstancesPage({ onProxies, active = true }) {
                   <span className="batch-proxy-country">{code ? <><b>{code}</b><small>{info.country || ""}</small></> : <small>—</small>}</span>
                   <span className="batch-proxy-exit">
                     {info.ip ? <><code>{info.ip}</code><small>{[info.city, info.region].filter(Boolean).join(" · ") || tr("已验证")}</small></>
-                      : info.error ? <small className="error">{tr("验证失败")}</small>
+                      : ex.state === "failed" ? <small className="error">{tr("验证失败")}</small>
                       : <small>{tr("未验证")}</small>}
                   </span>
                 </label>
@@ -1344,6 +1396,9 @@ export function InstancesPage({ onProxies, active = true }) {
             const source = items.find(other => other.id === item.cloned_from);
             const stateLabel = op?.running ? busyLabels[op.kind] || tr("正在处理…") : stateLabels[state];
             const expandedCard = networkId === item.id || appsPanelId === item.id || desktopView?.id === item.id || Boolean(editing);
+            const ex = exitOf(proxies.find(p => p.id === item.proxy), exitInfo);
+            const ev = ex.verification || {};
+            const exitPlace = [ev.country, ev.region, ev.city].filter(Boolean).join(" · ");
             return (
               <li className={`hub-item ${viewMode === "grid" ? "hub-card" : ""} ${expandedCard ? "hub-card-expanded" : ""}`} key={item.id}>
                 {viewMode === "grid" && <Preview item={item} visible={visible} onOpen={open} unavailableLabel={stateLabel} />}
@@ -1371,6 +1426,14 @@ export function InstancesPage({ onProxies, active = true }) {
                       {item.proxy_name ? ` · ${tr("代理 {0}", item.proxy_name)}` : ""}
                       {item.cloned_from ? ` · ${tr("复制自 {0}", source?.name || item.cloned_from)}` : ""}
                     </span>
+                    {item.proxy && (
+                      <span className="hub-meta instance-exit" title={ex.state === "failed" && ex.reason ? localizeBackendMessage(ex.reason, tr) : undefined}>
+                        <Network size={12} aria-hidden="true" />
+                        {ev.ip
+                          ? <>{tr("出口")} <code>{ev.ip}</code>{exitPlace ? ` · ${exitPlace}` : ""}{ex.state === "failed" ? ` · ${tr("验证失败")}` : ""}</>
+                          : (ex.state === "missing" || ex.state === "stale") && coreRunning ? tr("出口检测中…") : tr("出口未知")}
+                      </span>
+                    )}
                     <span className="hub-meta hub-usage">
                       <HardDrive size={12} aria-hidden="true" title="Disk" />{formatBytes(item.disk_bytes)}
                       {state === "running" && item.ram_total_bytes > 0 && (

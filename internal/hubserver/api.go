@@ -730,6 +730,8 @@ func (s *Server) proxyAction(w http.ResponseWriter, r *http.Request) {
 		reply, err = h.SetExitPolicy(in.Proxy, in.Policy)
 	case "verify":
 		reply, err = h.VerifyExit(ctx, in.Proxy)
+	case "ensure-exit":
+		reply, err = h.EnsureExit(ctx, in.Proxy)
 	case "delay-proxy":
 		var ms int
 		if ms, err = h.DelayProxy(ctx, in.Proxy); err == nil {

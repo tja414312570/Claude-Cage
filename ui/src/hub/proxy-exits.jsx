@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Activity, Globe2, LoaderCircle, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
@@ -62,6 +62,27 @@ export function ExitsTab({ status, send, busy, setError, nodeDelays = {}, onNode
   const [deleteResult, setDeleteResult] = useState(null);
   const [exitDelays, setExitDelays] = useState({}), [verifying, setVerifying] = useState(""), [verified, setVerified] = useState({});
   const selectableProxies = proxies.filter(p => !p.used_by?.length);
+  const ensuringRef = useRef(new Set());
+
+  // Opening this tab fetches the exit measurement of every proxy that has
+  // none for its current configuration. The hub shares one cache with the
+  // instance list, so proxies measured there are fresh here and are not
+  // measured again; the per-proxy button remains the explicit re-measure.
+  useEffect(() => {
+    if (!status.running) return;
+    for (const p of status.proxies || []) {
+      if (p.problem || ensuringRef.current.has(p.id)) continue;
+      const state = p.exit?.state;
+      if (state && state !== "missing" && state !== "stale") continue;
+      ensuringRef.current.add(p.id);
+      hubApi("/proxies", { action: "ensure-exit", proxy: p.id })
+        .then(info => {
+          if (info.verification) setVerified(v => ({ ...v, [p.id]: info.verification }));
+        })
+        .catch(() => {})
+        .finally(() => ensuringRef.current.delete(p.id));
+    }
+  }, [status]);
 
   // An exit left unnamed takes its final node's name, made unique.
   const defaultName = () => {
@@ -216,7 +237,7 @@ export function ExitsTab({ status, send, busy, setError, nodeDelays = {}, onNode
           <ul className="hub-list">
             {proxies.map(p => {
               const editing = form?.id === p.id ? form : null;
-              const result = verified[p.id];
+              const result = verified[p.id] || p.exit?.verification || null;
               return (
                 <li className="hub-item" key={p.id} data-proxy={p.name}>
                   <div className="hub-item-main">
@@ -232,6 +253,13 @@ export function ExitsTab({ status, send, busy, setError, nodeDelays = {}, onNode
                       <strong>{p.name}</strong>
                       <span className="hub-meta">{tr("端口 {0}", p.port)} · {routeSummary(tr, p)}</span>
                       <span className="hub-meta">{policySummary(tr, p)} · {p.used_by?.length ? tr("{0} 个实例在用：{1}", p.used_by.length, p.used_by.join("、")) : tr("没有实例在用")}</span>
+                      {!result && !p.problem && (
+                        <span className="hub-meta">
+                          {p.exit?.state === "failed" ? localizeBackendMessage(p.exit.reason || "", tr)
+                            : p.exit?.state === "stale" ? tr("出口已变化，待重新检测")
+                            : status.running ? tr("出口检测中…") : tr("出口未检测")}
+                        </span>
+                      )}
                       {p.problem && <span className="hub-warning">{localizeBackendMessage(p.problem, tr)}</span>}
                     </div>
                     <div className="hub-actions">
@@ -246,6 +274,9 @@ export function ExitsTab({ status, send, busy, setError, nodeDelays = {}, onNode
                     </div>
                   </div>
                   {result && !editing && <Verification result={result} />}
+                  {result && !editing && p.exit?.state === "failed" && (
+                    <span className="hub-warning">{tr("最近一次检测失败，以上为上次结果：{0}", localizeBackendMessage(p.exit.reason || "", tr))}</span>
+                  )}
                   {editing && (
                     <form className="hub-item-form hub-item-form-wide" onSubmit={submit}>
                       {editing.kind === "edit" && (

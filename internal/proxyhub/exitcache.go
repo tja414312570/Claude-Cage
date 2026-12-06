@@ -128,6 +128,40 @@ func (h *Hub) Exits(ctx context.Context) ([]ExitInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	return h.exitInfos(s), nil
+}
+
+// EnsureExit returns what is known about one exit, measuring it only when its
+// current configuration has no measurement yet (missing or stale). A fresh
+// exit is never measured again and a failed one keeps its last result until an
+// explicit verify, so two pages opening one after another measure once.
+// Concurrent asks for the same exit share one measurement.
+func (h *Hub) EnsureExit(ctx context.Context, selector string) (ExitInfo, error) {
+	s, err := h.Load()
+	if err != nil {
+		return ExitInfo{}, err
+	}
+	l, err := findProxy(s, selector)
+	if err != nil {
+		return ExitInfo{}, err
+	}
+	if s.ListenerProblem(l) == nil {
+		entry, known := h.readExitCache().Exits[l.ID]
+		if !known || entry.Revision != exitRevision(s, l) {
+			_, _ = h.verifyExitShared(ctx, l.ID)
+		}
+	}
+	for _, info := range h.exitInfos(s) {
+		if info.ID == l.ID {
+			return info, nil
+		}
+	}
+	return ExitInfo{}, nil
+}
+
+// exitInfos lists every exit with its last measurement, from a store already
+// loaded. Nothing is measured here.
+func (h *Hub) exitInfos(s managedproxy.Store) []ExitInfo {
 	cache := h.readExitCache()
 	out := []ExitInfo{}
 	for _, l := range s.Listeners {
@@ -150,5 +184,5 @@ func (h *Hub) Exits(ctx context.Context) ([]ExitInfo, error) {
 		}
 		out = append(out, info)
 	}
-	return out, nil
+	return out
 }

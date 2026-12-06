@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
@@ -96,13 +98,40 @@ func echo(ctx context.Context, client *http.Client, endpoint string) (string, er
 	return addr.String(), nil
 }
 
+// exitMeasureGroup shares one in-flight measurement per exit, so two pages
+// asking for the same exit at the same time measure it once.
+var exitMeasureGroup singleflight.Group
+
 // VerifyExit measures an exit's public IPv4 address and its location through
 // the exit itself, and applies the exit's IP rule to it. It changes no proxy
 // setting, and keeps what it found for proxy_exits to reuse.
 func (h *Hub) VerifyExit(ctx context.Context, selector string) (Verification, error) {
-	v, err := h.measureExit(ctx, selector)
-	h.rememberExit(selector, v, err)
-	return v, err
+	return h.verifyExitShared(ctx, selector)
+}
+
+// verifyExitShared measures an exit and remembers the result. The measurement
+// outlives the request that started it, because its result is cached for every
+// page; a page going away does not throw the measurement away.
+func (h *Hub) verifyExitShared(ctx context.Context, selector string) (Verification, error) {
+	s, err := h.Load()
+	if err != nil {
+		return Verification{}, err
+	}
+	l, err := findProxy(s, selector)
+	if err != nil {
+		return Verification{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
+	v, err, _ := exitMeasureGroup.Do(l.ID, func() (any, error) {
+		v, err := h.measureExit(ctx, l.ID)
+		h.rememberExit(l.ID, v, err)
+		return v, err
+	})
+	if err != nil {
+		return Verification{}, err
+	}
+	return v.(Verification), nil
 }
 
 func (h *Hub) measureExit(ctx context.Context, selector string) (Verification, error) {

@@ -168,6 +168,9 @@ type ProxyView struct {
 	UsedBy []string `json:"used_by,omitempty"`
 	// Problem says why the exit rejects every connection.
 	Problem string `json:"problem,omitempty"`
+	// Exit is what is known about the exit's public address without measuring
+	// it; every page reads the same cached measurement.
+	Exit *ExitInfo `json:"exit,omitempty"`
 }
 
 // SourceView is a node source with its nodes. Credentials are never shown.
@@ -321,6 +324,15 @@ func (h *Hub) Status(ctx context.Context) (Status, error) {
 		return Status{}, err
 	}
 	st := Status{Proxies: views(s), Sources: sourceViews(s), NodeCount: s.Count(), Checked: time.Now().UTC()}
+	exits := map[string]ExitInfo{}
+	for _, info := range h.exitInfos(s) {
+		exits[info.ID] = info
+	}
+	for i := range st.Proxies {
+		if info, ok := exits[st.Proxies[i].ID]; ok {
+			st.Proxies[i].Exit = &info
+		}
+	}
 	if h.UsedBy != nil {
 		for i := range st.Proxies {
 			st.Proxies[i].UsedBy, _ = h.UsedBy(st.Proxies[i].ID)
