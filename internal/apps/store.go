@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/sealed"
 )
 
 // Layout under <root>/apps:
@@ -18,8 +19,9 @@ import (
 //	installed/<name>/    app folders
 //	removed/<name>-<t>/  replaced or removed apps, kept for recovery
 //	state.json           enabled, granted permissions, plain settings
-//	secrets.json         secret settings (private file)
-//	providers.json       AI providers with their keys (private file)
+//	local-secret.key     the machine key that seals the two files below
+//	secrets.json         secret settings (sealed, private file)
+//	providers.json       AI providers with their keys (sealed, private file)
 //	store/<name>.json    each app's own key-value store
 //	runs/<id>/           run.json, log.jsonl, artifacts/
 type appState struct {
@@ -101,12 +103,59 @@ func (e *Engine) saveState(s *stateFile) error { return writeJSONFile(e.dir("sta
 
 type secretFile map[string]map[string]string
 
+const (
+	secretsDomain   = "Cage app secrets v1"
+	providersDomain = "Cage app providers v1"
+	sealedLimit     = 1 << 20
+)
+
+// secretKey is this root's machine key, created the first time it is needed.
+func (e *Engine) secretKey() ([]byte, error) {
+	e.keyOnce.Do(func() { e.key, e.keyErr = sealed.LocalKey(e.dir()) })
+	return e.key, e.keyErr
+}
+
+// loadSecrets reads the sealed secret settings. A file written before sealing
+// is read once and sealed again; a file that cannot be decrypted is reported
+// and left as it is, so no secret is ever silently lost.
 func (e *Engine) loadSecrets() (secretFile, error) {
 	s := secretFile{}
-	if err := readJSONFile(e.dir("secrets.json"), &s); err != nil {
+	key, err := e.secretKey()
+	if err != nil {
 		return nil, fmt.Errorf("无法读取应用密钥：%w", err)
 	}
+	found, err := sealed.Open(e.dir("secrets.json"), key, secretsDomain, sealedLimit, &s)
+	if err != nil && !errors.Is(err, sealed.ErrNotSealed) {
+		return nil, fmt.Errorf("无法读取应用密钥：%w", err)
+	}
+	if found {
+		if s == nil {
+			s = secretFile{}
+		}
+		return s, nil
+	}
+	raw, readErr := os.ReadFile(e.dir("secrets.json"))
+	if errors.Is(readErr, os.ErrNotExist) {
+		return s, nil
+	}
+	if readErr != nil {
+		return nil, readErr
+	}
+	if json.Unmarshal(raw, &s) != nil || s == nil {
+		return nil, errors.New("应用密钥文件损坏；现有文件未修改")
+	}
+	if err = e.saveSecrets(s); err != nil {
+		return nil, err
+	}
 	return s, nil
+}
+
+func (e *Engine) saveSecrets(s secretFile) error {
+	key, err := e.secretKey()
+	if err != nil {
+		return err
+	}
+	return sealed.Seal(e.dir("secrets.json"), key, secretsDomain, sealedLimit, s)
 }
 
 // granted reports whether the user agreed to exactly what the app declares
@@ -409,7 +458,7 @@ func (e *Engine) SaveSettings(name string, values map[string]string, clear []str
 			secrets[name][id] = *v
 		}
 	}
-	if err = writeJSONFile(e.dir("secrets.json"), secrets); err != nil {
+	if err = e.saveSecrets(secrets); err != nil {
 		return view, err
 	}
 	for _, v := range secretChanges {
@@ -457,7 +506,7 @@ func (e *Engine) Remove(name string) error {
 	}
 	if _, ok := secrets[name]; ok {
 		delete(secrets, name)
-		if err = writeJSONFile(e.dir("secrets.json"), secrets); err != nil {
+		if err = e.saveSecrets(secrets); err != nil {
 			return err
 		}
 	}

@@ -9,9 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/sealed"
 )
 
 // Provider is an AI model service with an OpenAI-compatible
@@ -43,13 +46,41 @@ var providerID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 
 func (e *Engine) loadProviders() ([]Provider, error) {
 	var list []Provider
-	if err := readJSONFile(e.dir("providers.json"), &list); err != nil {
+	key, err := e.secretKey()
+	if err != nil {
 		return nil, fmt.Errorf("无法读取 AI 服务配置：%w", err)
+	}
+	found, err := sealed.Open(e.dir("providers.json"), key, providersDomain, sealedLimit, &list)
+	if err != nil && !errors.Is(err, sealed.ErrNotSealed) {
+		return nil, fmt.Errorf("无法读取 AI 服务配置：%w", err)
+	}
+	if !found {
+		// A file written before sealing is read once and sealed again.
+		raw, readErr := os.ReadFile(e.dir("providers.json"))
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return nil, readErr
+		}
+		if readErr == nil {
+			if json.Unmarshal(raw, &list) != nil {
+				return nil, errors.New("AI 服务配置文件损坏；现有文件未修改")
+			}
+			if err = e.saveProviders(list); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if list == nil {
 		list = append([]Provider{}, presetProviders...)
 	}
 	return list, nil
+}
+
+func (e *Engine) saveProviders(list []Provider) error {
+	key, err := e.secretKey()
+	if err != nil {
+		return err
+	}
+	return sealed.Seal(e.dir("providers.json"), key, providersDomain, sealedLimit, list)
 }
 
 // Providers lists AI providers without keys.
@@ -109,7 +140,7 @@ func (e *Engine) SaveProvider(p Provider) ([]ProviderView, error) {
 			}
 		}
 		if err == nil {
-			err = writeJSONFile(e.dir("providers.json"), list)
+			err = e.saveProviders(list)
 		}
 		if err == nil {
 			e.rememberSecretLocked(p.APIKey)
@@ -143,7 +174,7 @@ func (e *Engine) RemoveProvider(id string, keyOnly bool) ([]ProviderView, error)
 		if !found {
 			err = errors.New("没有这个 AI 服务")
 		} else {
-			err = writeJSONFile(e.dir("providers.json"), next)
+			err = e.saveProviders(next)
 		}
 	}
 	e.mu.Unlock()

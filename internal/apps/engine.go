@@ -93,6 +93,11 @@ type Engine struct {
 	httpSafe  *http.Client
 	aiDefault *http.Client
 
+	// keyOnce loads the machine key that seals secrets.json and providers.json.
+	keyOnce sync.Once
+	key     []byte
+	keyErr  error
+
 	// refreshMu guards the per-menu refresh bookkeeping: the run that is
 	// bringing a menu's records up to date, when its last refresh finished and
 	// why the last one failed.
