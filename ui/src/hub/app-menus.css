@@ -36,6 +36,7 @@
 .app-menu-link { color: var(--link); }
 .app-menu-dash { color: var(--inactive); }
 .app-menu-bool { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 999px; background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+.app-menu-bool.off { background: color-mix(in srgb, var(--inactive) 16%, transparent); color: var(--inactive); }
 
 .app-menu-secret { display: inline-flex; align-items: center; gap: 2px; }
 .app-menu-secret code { font-family: var(--code-font-family); font-size: 12px; }
@@ -59,7 +60,20 @@
 .app-menu-confirm { align-items: center; justify-content: space-between; gap: 12px; padding: 0; }
 .app-menu-confirm .field-help { margin: 0; }
 
+/* The details dialog lists every field of one record. */
+.app-menu-dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(20, 20, 20, .44); backdrop-filter: blur(4px); }
+.app-menu-dialog { width: min(640px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); box-shadow: 0 24px 70px rgba(0, 0, 0, .28); }
+.app-menu-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.app-menu-dialog-header h2 { margin: 0; font-size: 16px; }
+.app-menu-detail { margin: 0; padding: 6px 20px 18px; overflow: auto; }
+.app-menu-detail-row { display: grid; grid-template-columns: minmax(120px, 200px) 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line-subtle); font-size: 13px; }
+.app-menu-detail-row:last-child { border-bottom: 0; }
+.app-menu-detail dt { color: var(--muted); }
+.app-menu-detail dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.app-menu-json { font-family: var(--code-font-family); font-size: 12px; }
+
 @media (max-width: 720px) {
   .app-menu-search, .app-menu-search input { width: 100%; }
   .app-menu-actions { flex: 1 1 100%; }
+  .app-menu-detail-row { grid-template-columns: 1fr; gap: 2px; }
 }

@@ -42,7 +42,7 @@ my-app/
 | `network` | `http.fetch` 能访问的主机，如 `api.example.com`、`*.example.com`。需要 `network` 权限。本机和内网地址一律拒绝 |
 | `actions[].inputs` | 运行前的表单。`type`：`string`、`text`、`number`、`integer`、`boolean`、`choice`（配 `choices`）、`instances`（值为 `"running"`、`"all"` 或实例 id 列表） |
 | `actions[].timeout_seconds` | 运行上限，默认 30 分钟，最多 24 小时 |
-| `contributes.settings` | 用户填写一次的设置。`string` 可用 `cage.settings.get` 读取；`secret` 脚本读不到，只能写在 `http.fetch` 请求头里：`{{secret:token}}` |
+| `contributes.settings` | 用户填写一次的设置。`string` 可用 `cage.settings.get` 读取；`secret` 脚本读不到，只能写在 `http.fetch` 的请求头或请求内容里：`{{secret:token}}` |
 
 清单不接受未知字段。应用更新后如果要了更多权限或网站，原来的确认失效，需要重新确认。
 
@@ -83,6 +83,16 @@ await cage.store.set("accounts", [
 
 `view.columns` 是应用主动公开给菜单的字段白名单；对象里没有声明的字段不会出现在菜单数据里。`secret: true` 的列在界面中默认显示为圆点，点眼睛后才能查看；它只是显示保护，数据和保险箱一样保存在本机，并不是加密或访问控制。`kind` 可用 `text`、`datetime`、`bool`、`url`，`suffix` 会追加到显示值后面。
 
+`hidden: true` 的列不显示在表格里，但仍会随记录返回，并在“查看”弹窗里按它的 `title`、`kind` 和 `secret` 显示；表格至少要留一列不隐藏。`view.detail: true` 让记录带上对象里的全部字段，没有声明的字段在弹窗里以字段名显示。菜单页每行都有“查看”按钮，弹窗列出这条记录的所有字段。
+
+`view.refresh` 声明一个让记录保持最新的操作：
+
+```json
+"refresh": { "action": "check-keys", "max_age_seconds": 300 }
+```
+
+打开菜单时，如果距离上次刷新超过 `max_age_seconds`（或管理中心刚启动），管理中心会运行这个操作并返回 `refreshing`（运行 id）；窗口在刷新期间自动重读，直到运行结束。`max_age_seconds` 为 0 表示每次读取都刷新。刷新失败时返回 `refresh_error`，上一次成功的记录保持不变。刷新运行期间不能从菜单页修改记录。
+
 每个启用应用最多声明 5 个菜单，每个菜单最多 30 列；`icon` 可用 `users`、`key`、`database`、`table`、`mail`、`shield`。菜单页读写应用自己的 `store`，不会执行应用代码。管理中心也提供同一份数据的已认证接口：
 
 ```text
@@ -91,7 +101,7 @@ GET  /api/apps/menus/{app}/{menu}
 POST /api/apps/menus/{app}/{menu}
 ```
 
-第一个接口返回当前启用应用的菜单列表和 revision；第二个接口返回菜单定义、按列裁剪后的记录、每条记录在存储数组里的下标 `indexes`，以及这次读取的 `revision`。
+第一个接口返回当前启用应用的菜单列表和 revision；第二个接口返回菜单定义、按列裁剪后的记录（`view.detail` 时为整条记录）、每条记录在存储数组里的下标 `indexes`，以及这次读取的 `revision`；菜单声明了 `view.refresh` 时还会带上 `refreshing` 或 `refresh_error`。
 
 第三个接口新增、修改或删除一条记录：
 

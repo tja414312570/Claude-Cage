@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 // An app adds a menu to the Hub in its manifest (contributes.menus). The Hub
@@ -29,6 +30,7 @@ var (
 const (
 	maxMenus       = 5
 	maxMenuColumns = 30
+	maxRefreshAge  = 24 * 60 * 60
 )
 
 // Menu is one entry an app adds to the Hub's navigation.
@@ -48,17 +50,34 @@ type MenuView struct {
 	Sort    *MenuSort    `json:"sort,omitempty"`
 	// Empty is the text shown when there are no records.
 	Empty string `json:"empty,omitempty"`
+	// Detail sends every stored field of a record, not only the declared
+	// columns, so the Hub can list them all in a details dialog.
+	Detail bool `json:"detail,omitempty"`
+	// Refresh names an action the Hub runs to bring the records up to date.
+	Refresh *MenuRefresh `json:"refresh,omitempty"`
+}
+
+// MenuRefresh is the action that brings a menu's records up to date. The Hub
+// runs it while the menu is being read, so the person opening a menu sees
+// fresh records without starting anything themselves.
+type MenuRefresh struct {
+	Action string `json:"action"`
+	// MaxAgeSeconds is how long a finished refresh keeps the records fresh;
+	// 0 refreshes on every read.
+	MaxAgeSeconds int `json:"max_age_seconds,omitempty"`
 }
 
 // MenuColumn is one field of a record. Secret fields are hidden until the
 // person asks to see them. Suffix is appended to the shown value (a user name
-// plus "@proton.me" is the address).
+// plus "@proton.me" is the address). A hidden column is left out of the table
+// but still describes its field for the details dialog.
 type MenuColumn struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
 	Kind   string `json:"kind,omitempty"`
 	Secret bool   `json:"secret,omitempty"`
 	Suffix string `json:"suffix,omitempty"`
+	Hidden bool   `json:"hidden,omitempty"`
 }
 
 // MenuSort orders the records by one field.
@@ -85,6 +104,7 @@ func (m Menu) validate() error {
 		return errors.New("view.empty 最多 200 个字符")
 	}
 	seen := map[string]bool{}
+	shown := 0
 	for _, c := range m.View.Columns {
 		switch {
 		case !fieldName.MatchString(c.Key):
@@ -99,6 +119,12 @@ func (m Menu) validate() error {
 			return fmt.Errorf("列“%s”的 suffix 最多 40 个字符", c.Key)
 		}
 		seen[c.Key] = true
+		if !c.Hidden {
+			shown++
+		}
+	}
+	if shown == 0 {
+		return errors.New("view.columns 至少要有一列不是 hidden")
 	}
 	if s := m.View.Sort; s != nil {
 		if !seen[s.Key] {
@@ -106,6 +132,14 @@ func (m Menu) validate() error {
 		}
 		if s.Order != "" && s.Order != "asc" && s.Order != "desc" {
 			return errors.New("sort.order 只能是 asc 或 desc")
+		}
+	}
+	if r := m.View.Refresh; r != nil {
+		switch {
+		case !localID.MatchString(r.Action):
+			return errors.New("refresh.action 无效")
+		case r.MaxAgeSeconds < 0 || r.MaxAgeSeconds > maxRefreshAge:
+			return fmt.Errorf("refresh.max_age_seconds 需在 0 到 %d 之间", maxRefreshAge)
 		}
 	}
 	return nil
@@ -124,10 +158,17 @@ func (c Contribute) validateMenus() error {
 	if len(c.Menus) > maxMenus {
 		return fmt.Errorf("contributes.menus 最多 %d 项", maxMenus)
 	}
+	actions := map[string]bool{}
+	for _, a := range c.Actions {
+		actions[a.ID] = true
+	}
 	ids := map[string]bool{}
 	for _, m := range c.Menus {
 		if err := m.validate(); err != nil {
 			return fmt.Errorf("菜单“%s”：%w", m.ID, err)
+		}
+		if r := m.View.Refresh; r != nil && !actions[r.Action] {
+			return fmt.Errorf("菜单“%s”：refresh.action“%s”不是应用的操作", m.ID, r.Action)
 		}
 		if ids[m.ID] {
 			return fmt.Errorf("菜单“%s”重复", m.ID)
@@ -205,6 +246,19 @@ type MenuData struct {
 	// Revision fingerprints the stored array; a write must repeat it so a
 	// change made from an older read is refused.
 	Revision string `json:"revision"`
+	// Refreshing is the id of the run that is bringing these records up to
+	// date, if one is running.
+	Refreshing string `json:"refreshing,omitempty"`
+	// RefreshError says why the records could not be refreshed.
+	RefreshError string `json:"refresh_error,omitempty"`
+}
+
+// MenuRefreshState is what a menu's refresh action is doing.
+type MenuRefreshState struct {
+	// RunID is the refresh run that is running or was just started.
+	RunID string `json:"run_id,omitempty"`
+	// Error is why the last refresh failed, if it did.
+	Error string `json:"error,omitempty"`
 }
 
 // revisionOf fingerprints one stored key's raw bytes.
@@ -268,6 +322,11 @@ func (e *Engine) menuDataLocked(entry MenuEntry) (MenuData, error) {
 				r.record[c.Key] = v
 			}
 		}
+		if entry.View.Detail {
+			for key, v := range rec {
+				r.record[key] = v
+			}
+		}
 		if s := entry.View.Sort; s != nil {
 			r.sortKey = fmt.Sprint(rec[s.Key])
 		}
@@ -287,4 +346,78 @@ func (e *Engine) menuDataLocked(entry MenuEntry) (MenuData, error) {
 		out.Indexes = append(out.Indexes, r.index)
 	}
 	return out, nil
+}
+
+// MenuRefresh starts a menu's refresh action when its records are older than
+// the menu allows and no refresh of that menu is running. It reports the
+// refresh run that is running or was just started; a menu without a refresh
+// action, or one whose records are still fresh, reports nothing.
+func (e *Engine) MenuRefresh(app, id string) (MenuRefreshState, error) {
+	if !appName.MatchString(app) {
+		return MenuRefreshState{}, errors.New("应用名称无效")
+	}
+	e.mu.Lock()
+	list, err := e.menusLocked()
+	var refresh *MenuRefresh
+	if err == nil {
+		entry := menuEntry(list, app, id)
+		if entry == nil {
+			err = fmt.Errorf("没有菜单“%s/%s”（应用未启用或没有这个菜单）", app, id)
+		} else {
+			refresh = entry.View.Refresh
+		}
+	}
+	e.mu.Unlock()
+	if err != nil {
+		return MenuRefreshState{}, err
+	}
+	if refresh == nil {
+		return MenuRefreshState{}, nil
+	}
+	key := app + "/" + id
+	e.refreshMu.Lock()
+	defer e.refreshMu.Unlock()
+	if e.refreshing == nil {
+		e.refreshing, e.refreshedAt, e.refreshErrors = map[string]string{}, map[string]time.Time{}, map[string]string{}
+	}
+	if runID, ok := e.refreshing[key]; ok {
+		run, known := e.runSnapshot(runID)
+		if known && run.State == StateRunning {
+			return MenuRefreshState{RunID: runID}, nil
+		}
+		delete(e.refreshing, key)
+		if known && run.State == StateSucceeded {
+			e.refreshedAt[key] = time.Now()
+			e.refreshErrors[key] = ""
+		} else if known {
+			e.refreshErrors[key] = run.Error
+			if e.refreshErrors[key] == "" {
+				e.refreshErrors[key] = "刷新没有完成"
+			}
+		}
+	}
+	if at, ok := e.refreshedAt[key]; ok && refresh.MaxAgeSeconds > 0 &&
+		time.Since(at) < time.Duration(refresh.MaxAgeSeconds)*time.Second {
+		return MenuRefreshState{Error: e.refreshErrors[key]}, nil
+	}
+	run, err := e.StartRun(app, refresh.Action, nil)
+	if err != nil {
+		return MenuRefreshState{}, err
+	}
+	e.refreshing[key] = run.ID
+	e.refreshErrors[key] = ""
+	return MenuRefreshState{RunID: run.ID}, nil
+}
+
+// runSnapshot copies one run's current state. A run that is no longer known
+// reports false.
+func (e *Engine) runSnapshot(id string) (Run, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	r, ok := e.runs[id]
+	if !ok {
+		return Run{}, false
+	}
+	return *r, true
 }

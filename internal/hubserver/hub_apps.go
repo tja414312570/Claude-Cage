@@ -386,6 +386,13 @@ func (s *Server) appMenuData(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	// A menu may bring its own records up to date; the window keeps reading
+	// while that run is going.
+	if state, refreshErr := e.MenuRefresh(d.App, d.ID); refreshErr != nil {
+		d.RefreshError = refreshErr.Error()
+	} else {
+		d.Refreshing, d.RefreshError = state.RunID, state.Error
+	}
 	jsonReply(w, d)
 }
 

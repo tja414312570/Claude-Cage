@@ -4272,5 +4272,7 @@
   "主机内存": "Memoria del host",
   "代理核心程序": "Programa del núcleo de proxy",
   "未完成的操作": "Operaciones sin terminar",
-  "MCP 服务": "Servicio MCP"
+  "MCP 服务": "Servicio MCP",
+  "查看": "Ver",
+  "详情": "Detalles"
 }

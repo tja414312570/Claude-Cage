@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, Copy, Database, Eye, EyeOff, KeyRound, Mail, Pencil, Plus, RefreshCw, Search, Shield, Table2, Trash2, Users } from "lucide-react";
+import { Check, Copy, Database, Eye, EyeOff, FileText, KeyRound, Mail, Pencil, Plus, RefreshCw, Search, Shield, Table2, Trash2, Users, X } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
@@ -95,10 +95,13 @@ function SecretCell({ value }) {
 function Cell({ column, value }) {
   if (isEmpty(value)) return <Dash />;
   if (column.secret) return <SecretCell value={value} />;
+  if (typeof value === "object") return <code className="app-menu-json">{JSON.stringify(value)}</code>;
   if (column.kind === "bool") {
+    // A known false is not the same as a value the record does not have, so
+    // it gets its own mark instead of the dash an empty value shows.
     return value
       ? <span className="app-menu-bool"><Check size={14} aria-hidden="true" /></span>
-      : <Dash />;
+      : <span className="app-menu-bool off"><X size={14} aria-hidden="true" /></span>;
   }
   if (column.kind === "datetime") {
     const time = formatDateTime(value);
@@ -112,7 +115,44 @@ function Cell({ column, value }) {
   return <span className="app-menu-text" title={text}>{text}</span>;
 }
 
-// What the search box matches: every shown column except the secrets.
+// Every field of one record for the details dialog: the declared columns
+// first, then whatever else the record holds, named by its key.
+function detailFields(columns, record) {
+  const declared = new Map(columns.map(c => [c.key, c]));
+  const keys = [...columns.map(c => c.key), ...Object.keys(record).filter(k => !declared.has(k)).sort()];
+  return keys.map(key => ({ key, column: declared.get(key) || { key, title: key }, value: record[key] }));
+}
+
+function DetailDialog({ fields, onClose }) {
+  const tr = useTranslation();
+  useEffect(() => {
+    const close = event => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [onClose]);
+  return (
+    <div className="app-menu-dialog-backdrop" onMouseDown={event => {
+      if (event.target === event.currentTarget) onClose();
+    }}>
+      <section className="app-menu-dialog" role="dialog" aria-modal="true" aria-label={tr("详情")}>
+        <header className="app-menu-dialog-header">
+          <h2>{tr("详情")}</h2>
+          <button type="button" className="icon-button" aria-label={tr("关闭")} title={tr("关闭")} onClick={onClose}><X size={18} /></button>
+        </header>
+        <dl className="app-menu-detail">
+          {fields.map(field => (
+            <div key={field.key} className="app-menu-detail-row">
+              <dt>{tr(field.column.title)}</dt>
+              <dd><Cell column={field.column} value={field.value} /></dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    </div>
+  );
+}
+
+// What the search box matches: every declared column except the secrets.
 const searchable = (columns, record) => columns
   .filter(c => !c.secret)
   .map(c => {
@@ -164,6 +204,8 @@ export function AppMenuPage({ app, menu }) {
   const [query, setQuery] = useState("");
   // form: { index, values, deleting }; index null adds a record.
   const [form, setForm] = useState(null);
+  // detail is the row whose every field is listed in a dialog.
+  const [detail, setDetail] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -176,9 +218,18 @@ export function AppMenuPage({ app, menu }) {
     }
   }, [app, menu]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setQuery(""); setForm(null); setError(""); setNotice(""); }, [app, menu]);
+  useEffect(() => { setQuery(""); setForm(null); setDetail(null); setError(""); setNotice(""); }, [app, menu]);
+  // A menu may be bringing its records up to date; keep reading until the run
+  // it started is over.
+  const refreshing = state.data?.refreshing || "";
+  useEffect(() => {
+    if (!refreshing) return;
+    const timer = setInterval(load, 2000);
+    return () => clearInterval(timer);
+  }, [refreshing, load]);
 
   const columns = state.data?.view.columns || [];
+  const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);
   const rows = useMemo(() => {
     const data = state.data;
     if (!data) return [];
@@ -224,7 +275,9 @@ export function AppMenuPage({ app, menu }) {
   if (state.error) return <div className="hub-panel"><div className="hub-callout error">{state.error}</div></div>;
   const { data } = state;
   const total = data.records.length;
-  const colSpan = columns.length + 1;
+  const colSpan = visible.length + 1;
+  // A run that rewrites the store and a change from here must not overlap.
+  const locked = busy || Boolean(data.refreshing);
   return (
     <div className="hub-panel app-menu-panel">
       <div className="app-menu-toolbar">
@@ -240,13 +293,15 @@ export function AppMenuPage({ app, menu }) {
             <input type="search" value={query} onChange={e => setQuery(e.target.value)}
               placeholder={tr("搜索")} aria-label={tr("搜索")} />
           </label>
-          <button type="button" className="quiet-button" disabled={busy}
-            onClick={() => setForm({ index: null, values: valuesOf(columns, null) })}>
+          <button type="button" className="quiet-button" disabled={locked}
+            onClick={() => setForm({ index: null, values: valuesOf(visible, null) })}>
             <Plus size={14} />{tr("添加")}
           </button>
           <button type="button" className="icon-button" onClick={load} aria-label={tr("刷新")} title={tr("刷新")}><RefreshCw size={16} /></button>
         </div>
       </div>
+      {data.refreshing && <p className="hub-notice" role="status">{tr("正在检测…")}</p>}
+      {data.refresh_error && <p className="hub-error" role="alert">{localizeBackendMessage(data.refresh_error, tr)}</p>}
       {notice && <p className="hub-notice" role="status">{notice}</p>}
       {error && <p className="hub-error" role="alert">{error}</p>}
       {total === 0 && !form ? (
@@ -264,7 +319,7 @@ export function AppMenuPage({ app, menu }) {
           <table className="app-menu-table">
             <thead>
               <tr>
-                {columns.map(c => <th key={c.key} scope="col">{tr(c.title)}</th>)}
+                {visible.map(c => <th key={c.key} scope="col">{tr(c.title)}</th>)}
                 <th scope="col" className="app-menu-actions-col">{tr("操作")}</th>
               </tr>
             </thead>
@@ -272,7 +327,7 @@ export function AppMenuPage({ app, menu }) {
               {form && form.index === null && (
                 <tr className="app-menu-form-row">
                   <td colSpan={colSpan}>
-                    <RecordForm columns={columns} form={form} setForm={setForm} title={tr("新增记录")}
+                    <RecordForm columns={visible} form={form} setForm={setForm} title={tr("新增记录")}
                       onSubmit={submit} onCancel={() => setForm(null)} busy={busy} />
                   </td>
                 </tr>
@@ -280,14 +335,18 @@ export function AppMenuPage({ app, menu }) {
               {rows.map(row => (
                 <React.Fragment key={row.index}>
                   <tr>
-                    {columns.map(c => <td key={c.key}><Cell column={c} value={row.record[c.key]} /></td>)}
+                    {visible.map(c => <td key={c.key}><Cell column={c} value={row.record[c.key]} /></td>)}
                     <td>
                       <div className="app-menu-row-actions">
-                        <button type="button" className="icon-button" aria-label={tr("编辑")} title={tr("编辑")} disabled={busy}
-                          onClick={() => setForm({ index: row.index, values: valuesOf(columns, row.record) })}>
+                        <button type="button" className="icon-button" aria-label={tr("查看")} title={tr("查看")}
+                          onClick={() => setDetail(row.record)}>
+                          <FileText size={14} />
+                        </button>
+                        <button type="button" className="icon-button" aria-label={tr("编辑")} title={tr("编辑")} disabled={locked}
+                          onClick={() => setForm({ index: row.index, values: valuesOf(visible, row.record) })}>
                           <Pencil size={14} />
                         </button>
-                        <button type="button" className="icon-button hub-delete" aria-label={tr("删除")} title={tr("删除")} disabled={busy}
+                        <button type="button" className="icon-button hub-delete" aria-label={tr("删除")} title={tr("删除")} disabled={locked}
                           onClick={() => setForm({ index: row.index, deleting: true })}>
                           <Trash2 size={14} />
                         </button>
@@ -310,7 +369,7 @@ export function AppMenuPage({ app, menu }) {
                   {form && form.index === row.index && !form.deleting && (
                     <tr className="app-menu-form-row">
                       <td colSpan={colSpan}>
-                        <RecordForm columns={columns} form={form} setForm={setForm} title={tr("编辑")}
+                        <RecordForm columns={visible} form={form} setForm={setForm} title={tr("编辑")}
                           onSubmit={submit} onCancel={() => setForm(null)} busy={busy} />
                       </td>
                     </tr>
@@ -321,6 +380,7 @@ export function AppMenuPage({ app, menu }) {
           </table>
         </div>
       )}
+      {detail && <DetailDialog fields={detailFields(columns, detail)} onClose={() => setDetail(null)} />}
     </div>
   );
 }

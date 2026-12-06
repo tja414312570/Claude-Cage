@@ -103,7 +103,7 @@ func (rc *runCtx) dispatch(ctx context.Context, method string, params json.RawMe
 		for _, s := range rc.m.Contributes.Settings {
 			if s.ID == in.ID {
 				if s.Type == "secret" {
-					return nil, errors.New("密钥设置不会交给脚本；在 http.fetch 的请求头里写 {{secret:" + s.ID + "}} 使用它")
+					return nil, errors.New("密钥设置不会交给脚本；在 http.fetch 的请求头或请求内容里写 {{secret:" + s.ID + "}} 使用它")
 				}
 				return rc.settings[in.ID], nil
 			}
@@ -534,6 +534,25 @@ type fetchInput struct {
 
 var secretRef = regexp.MustCompile(`\{\{secret:([a-zA-Z0-9_-]+)\}\}`)
 
+// substituteSecrets replaces every {{secret:id}} in s with the stored secret,
+// so a script can send a key it never sees. It reports the first setting that
+// has no value.
+func (rc *runCtx) substituteSecrets(s string) (string, string) {
+	var missing string
+	out := secretRef.ReplaceAllStringFunc(s, func(ref string) string {
+		id := secretRef.FindStringSubmatch(ref)[1]
+		value, ok := rc.secrets[id]
+		if !ok || value == "" {
+			if missing == "" {
+				missing = id
+			}
+			return ""
+		}
+		return value
+	})
+	return out, missing
+}
+
 // hostAllowed matches a host against the manifest's network list.
 func hostAllowed(list []string, host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
@@ -605,7 +624,11 @@ func (rc *runCtx) fetch(ctx context.Context, params json.RawMessage) (any, error
 		if len(*in.Body) > 5<<20 {
 			return nil, errors.New("请求内容超过 5 MB")
 		}
-		body = strings.NewReader(*in.Body)
+		text, missing := rc.substituteSecrets(*in.Body)
+		if missing != "" {
+			return nil, fmt.Errorf("密钥设置“%s”没有填写", missing)
+		}
+		body = strings.NewReader(text)
 	}
 	timeout := time.Duration(in.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -621,19 +644,11 @@ func (rc *runCtx) fetch(ctx context.Context, params json.RawMessage) (any, error
 		if strings.EqualFold(k, "Host") || strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
 			return nil, fmt.Errorf("请求头 %s 无效", k)
 		}
-		var missing string
-		v = secretRef.ReplaceAllStringFunc(v, func(ref string) string {
-			id := secretRef.FindStringSubmatch(ref)[1]
-			s, ok := rc.secrets[id]
-			if !ok || s == "" {
-				missing = id
-			}
-			return s
-		})
+		text, missing := rc.substituteSecrets(v)
 		if missing != "" {
 			return nil, fmt.Errorf("密钥设置“%s”没有填写", missing)
 		}
-		req.Header.Set(k, v)
+		req.Header.Set(k, text)
 	}
 	client := *rc.e.httpClient()
 	client.CheckRedirect = func(r *http.Request, via []*http.Request) error {

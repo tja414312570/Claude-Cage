@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 const menuManifest = `{
@@ -143,6 +145,96 @@ func TestMenuDataReadsOnlyItsOwnColumnsFromTheAppStore(t *testing.T) {
 	}
 }
 
+func TestMenuHiddenColumnsAndDetailFields(t *testing.T) {
+	e, _, _ := newTestEngine(t, fstest.MapFS{})
+	detail := `{ "id": "accounts", "title": "账号管理",
+	  "view": { "type": "records", "store": "accounts", "detail": true,
+	    "columns": [ { "key": "username", "title": "账号" },
+	                 { "key": "password", "title": "密码", "secret": true, "hidden": true } ] } }`
+	write := linkedMenuApp(t, e, detail)
+	seedStore(t, e, "accounts", []map[string]any{
+		{"username": "a", "password": "secret1", "exit_ip": "1.1.1.1"},
+	})
+	d, err := e.MenuData("demo", "accounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Records) != 1 {
+		t.Fatalf("records = %+v", d.Records)
+	}
+	// A hidden column still describes its field, and detail sends the fields
+	// the menu never declared, so a details dialog can list them all.
+	if d.Records[0]["password"] != "secret1" || d.Records[0]["exit_ip"] != "1.1.1.1" {
+		t.Fatalf("hidden and undeclared fields are missing: %+v", d.Records[0])
+	}
+	// Without detail only the declared columns come back.
+	write(strings.Replace(detail, `"detail": true,`, "", 1))
+	if d, err = e.MenuData("demo", "accounts"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := d.Records[0]["exit_ip"]; ok {
+		t.Fatalf("an undeclared column leaked without detail: %+v", d.Records[0])
+	}
+	if d.Records[0]["password"] != "secret1" {
+		t.Fatalf("a hidden column was dropped: %+v", d.Records[0])
+	}
+}
+
+func TestMenuRefreshRunsItsActionUntilTheRecordsAreFresh(t *testing.T) {
+	e, _, _ := newTestEngine(t, fstest.MapFS{})
+	dir := filepath.Join(t.TempDir(), "demo")
+	if err := os.MkdirAll(filepath.Join(dir, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	appJSON := `{
+	  "name": "demo", "version": "1.0.0", "description": "test app", "permissions": [],
+	  "contributes": {
+	    "actions": [{ "id": "sync", "title": "Sync", "script": "src/sync.ts" }],
+	    "menus": [{ "id": "accounts", "title": "账号管理", "view": { "type": "records", "store": "accounts",
+	      "refresh": { "action": "sync", "max_age_seconds": 600 },
+	      "columns": [{ "key": "username", "title": "账号" }] } }] } }`
+	if err := os.WriteFile(filepath.Join(dir, "app.json"), []byte(appJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `import { app } from "cage:app";
+export default app(async ({ cage }) => { await cage.store.set("accounts", [{ username: "fresh" }]); });`
+	if err := os.WriteFile(filepath.Join(dir, "src", "sync.ts"), []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.InstallLink(dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Grant("demo"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A menu without a refresh action never starts anything.
+	if state, err := e.MenuRefresh("demo", "no-such-menu"); err == nil || state.RunID != "" {
+		t.Fatalf("an unknown menu refreshed: %+v %v", state, err)
+	}
+
+	state, err := e.MenuRefresh("demo", "accounts")
+	if err != nil || state.RunID == "" {
+		t.Fatalf("the first read did not refresh: %+v %v", state, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done, err := e.Wait(ctx, state.RunID, nil)
+	if err != nil || done.State != StateSucceeded {
+		t.Fatalf("refresh run: %+v %v", done, err)
+	}
+
+	// The records the action wrote are what the menu shows, and they stay
+	// fresh for the menu's max age.
+	d, err := e.MenuData("demo", "accounts")
+	if err != nil || len(d.Records) != 1 || d.Records[0]["username"] != "fresh" {
+		t.Fatalf("menu after refresh: %+v %v", d, err)
+	}
+	if state, err = e.MenuRefresh("demo", "accounts"); err != nil || state.RunID != "" || state.Error != "" {
+		t.Fatalf("fresh records were refreshed again: %+v %v", state, err)
+	}
+}
+
 func TestMenuManifestValidation(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -158,6 +250,9 @@ func TestMenuManifestValidation(t *testing.T) {
 		{"duplicate column key", `{ "id": "a", "title": "x", "view": { "type": "records", "store": "a", "columns": [{"key":"a","title":"A"},{"key":"a","title":"B"}] } }`, false},
 		{"bad column kind", `{ "id": "a", "title": "x", "view": { "type": "records", "store": "a", "columns": [{"key":"a","title":"A","kind":"chart"}] } }`, false},
 		{"sort key not a column", `{ "id": "a", "title": "x", "view": { "type": "records", "store": "a", "columns": [{"key":"a","title":"A"}], "sort": {"key":"b"} } }`, false},
+		{"every column hidden", `{ "id": "a", "title": "x", "view": { "type": "records", "store": "a", "columns": [{"key":"a","title":"A","hidden":true}] } }`, false},
+		{"refresh of an undeclared action", `{ "id": "a", "title": "x", "view": { "type": "records", "store": "a", "columns": [{"key":"a","title":"A"}], "refresh": {"action":"nope"} } }`, false},
+		{"refresh of a declared action", `{ "id": "a", "title": "x", "view": { "type": "records", "store": "a", "columns": [{"key":"a","title":"A"}], "refresh": {"action":"go","max_age_seconds":60} } }`, true},
 		{"two menus same id", accountsMenu + `, { "id": "accounts", "title": "y", "view": { "type": "records", "store": "a", "columns": [{"key":"a","title":"A"}] } }`, false},
 	}
 	for _, c := range cases {

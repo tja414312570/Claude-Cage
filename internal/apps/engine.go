@@ -92,6 +92,14 @@ type Engine struct {
 	clientMu  sync.Mutex
 	httpSafe  *http.Client
 	aiDefault *http.Client
+
+	// refreshMu guards the per-menu refresh bookkeeping: the run that is
+	// bringing a menu's records up to date, when its last refresh finished and
+	// why the last one failed.
+	refreshMu     sync.Mutex
+	refreshing    map[string]string
+	refreshedAt   map[string]time.Time
+	refreshErrors map[string]string
 }
 
 // New makes an engine. base ends every run when it is done.
