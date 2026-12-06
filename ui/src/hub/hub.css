@@ -15,6 +15,13 @@ body { background: var(--chrome); color: var(--ink); font-family: system-ui, -ap
 .hub-status-primary { color: var(--ink); font-weight: 600; }
 .hub-status-network { font-variant-numeric: tabular-nums; }
 .hub-status-clock { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+/* An app run sent to the background: its state until the window is opened again. */
+.hub-status-app { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 12px; cursor: pointer; white-space: nowrap; }
+.hub-status-app:hover { border-color: var(--accent); color: var(--ink); }
+.hub-status-app.running { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.hub-status-app.waiting { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 45%, transparent); }
+.hub-status-app.succeeded { color: var(--success); border-color: color-mix(in srgb, var(--success) 45%, transparent); }
+.hub-status-app.failed { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
 .hub-header { flex: 0 0 48px; height: 48px; display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid var(--line); }
 .hub-header h1 { margin: 0; font-size: 16px; }
 .hub-content { flex: 1 1 auto; min-height: 0; padding: 0 24px 24px; overflow: auto; }

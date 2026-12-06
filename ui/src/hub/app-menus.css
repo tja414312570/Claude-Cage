@@ -100,3 +100,9 @@
 .app-action-form .app-instances { width: 100%; }
 .app-action-form .app-instance-list { max-height: 220px; }
 .app-action-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 1.5%, transparent); }
+/* While the app window shows the process, the dialog only waits for the outcome. */
+.app-action-waiting .app-status { margin: 0; }
+.app-action-waiting .field-help { margin: 0; }
+.app-action-success { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--success); font-size: 15px; font-weight: 600; }
+.app-action-result .hub-error { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.app-action-result .hub-error svg { flex-shrink: 0; margin-top: 1px; }

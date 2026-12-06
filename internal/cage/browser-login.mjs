@@ -203,7 +203,9 @@ export class LoginBrowser {
     if (!entry.targets.size) await this.finish(entry.login);
   }
 
-  async finish(login) {
+  // save=false discards the session without keeping its cookies, which is
+  // what an environment reset wants: nothing of the session may survive.
+  async finish(login, { save = true } = {}) {
     const entry = this.logins.get(login);
     if (!entry) return;
     this.logins.delete(login);
@@ -216,7 +218,7 @@ export class LoginBrowser {
     }
     for (const id of entry.targets) this.targets.delete(id);
     try {
-      if (profile && !entry.private) {
+      if (save && profile && !entry.private) {
         const {cookies} = await this.cdp("Storage.getCookies", {browserContextId:profile.browserContextId});
         await this.cookies.save(entry.key,cookies.filter(cookie=>!cookie.partitionKeyOpaque).map(cookie=>{
           const {size,session,partitionKeyOpaque,...params} = cookie;

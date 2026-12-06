@@ -4307,5 +4307,18 @@
   "填写回答": "Écrivez une réponse",
   "提交": "Envoyer",
   "已完成。": "Terminé.",
-  "运行没有成功，请查看运行记录。": "L'exécution n'a pas réussi ; consultez le journal d'exécution."
+  "运行没有成功，请查看运行记录。": "L'exécution n'a pas réussi ; consultez le journal d'exécution.",
+  "关闭窗口": "Fermer la fenêtre",
+  "任务还在运行": "La tâche est encore en cours",
+  "关闭窗口后，任务可以继续在后台运行，也可以结束它。": "Après la fermeture de la fenêtre, la tâche peut continuer en arrière-plan ou être arrêtée.",
+  "后台运行": "Exécuter en arrière-plan",
+  "结束任务": "Arrêter la tâche",
+  "等待执行中…": "En attente de l'exécution…",
+  "应用正在等待回答：{0}": "L'application attend une réponse : {0}",
+  "执行过程在应用窗口中显示。": "Le déroulement s'affiche dans la fenêtre de l'application.",
+  "打开应用窗口": "Ouvrir la fenêtre de l'application",
+  "执行成功": "Exécution réussie",
+  "执行失败": "Échec de l'exécution",
+  "再试一次": "Réessayer",
+  "等待任务": "Tâche en attente"
 }

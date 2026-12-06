@@ -1,9 +1,10 @@
-import React, { useEffect, useMemo, useState } from "react";
-import { Check, Copy, Database, Eye, EyeOff, FileText, KeyRound, Mail, Pencil, Play, Plus, RefreshCw, Search, Shield, Table2, Trash2, Users, X } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { AppWindow as AppWindowIcon, Check, CheckCircle2, Copy, Database, Eye, EyeOff, FileText, KeyRound, LoaderCircle, Mail, Pencil, Play, Plus, RefreshCw, Search, Shield, Table2, Trash2, Users, X, XCircle } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
-import { InputField, RunDetail } from "./apps";
+import { InputField, openAppWindow } from "./apps";
+import { addBackgroundRun } from "./app-background.mjs";
 import { usePageShown } from "./page-cache.mjs";
 import "./app-menus.css";
 
@@ -198,41 +199,85 @@ function RecordForm({ columns, form, setForm, title, onSubmit, onCancel, busy })
   );
 }
 
-// MenuActionDialog runs one of the app's own actions from the menu's toolbar:
-// the form the manifest declares, then the live run, including anything the
-// run asks the person.
+// MenuActionDialog runs one of the app's own actions from the menu's toolbar.
+// The form is filled here; the run itself is shown in the app's own window,
+// while this dialog only waits for the outcome: success is acknowledged with
+// OK, failure offers another try. Once submitted, clicking the backdrop no
+// longer dismisses it; the run can be sent to the background instead.
 function MenuActionDialog({ app, action, onClose, onFinished }) {
   const tr = useTranslation();
   const [values, setValues] = useState(() => Object.fromEntries((action.inputs || []).filter(i => i.default !== undefined).map(i => [i.id, i.default])));
   const [instances, setInstances] = useState(null);
-  const [description, setDescription] = useState("");
+  const [appInfo, setAppInfo] = useState(null);
   const [runId, setRunId] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [run, setRun] = useState(null);
+  const finishedRef = useRef(onFinished);
+  useEffect(() => { finishedRef.current = onFinished; }, [onFinished]);
   useEffect(() => {
     if (!(action.inputs || []).some(i => i.type === "instances")) return;
     hubApi("/instances").then(r => setInstances(r.instances || r || [])).catch(() => setInstances([]));
   }, [action]);
-  // What the action itself says it does, so the dialog explains itself.
+  // The app's own record: the action's description and its window settings.
   useEffect(() => {
     hubApi("/apps").then(d => {
-      const found = (d.apps || []).find(a => a.name === app);
-      setDescription(found?.actions?.find(a => a.id === action.action)?.description || "");
-    }).catch(() => setDescription(""));
+      setAppInfo((d.apps || []).find(a => a.name === app) || null);
+    }).catch(() => setAppInfo(null));
   }, [app, action]);
+  const description = appInfo?.actions?.find(a => a.id === action.action)?.description || "";
+  const openWindow = async id => {
+    const target = appInfo?.actions?.find(a => a.id === action.action);
+    try {
+      await openAppWindow(appInfo || { name: app, title: action.title }, target || { id: action.action }, id);
+    } catch (e) {
+      setError(localizeBackendMessage(e.message, tr));
+    }
+  };
   const start = async event => {
     event.preventDefault();
     setBusy(true);
     setError("");
+    setRun(null);
+    setRunId("");
     try {
-      setRunId((await hubApi("/apps/run", { name: app, action: action.action, inputs: values })).id);
+      const id = (await hubApi("/apps/run", { name: app, action: action.action, inputs: values })).id;
+      setRunId(id);
+      await openWindow(id);
     } catch (e) {
       setError(localizeBackendMessage(e.message, tr));
     } finally {
       setBusy(false);
     }
   };
+  // Watch the run's state; the app window shows the whole process.
+  useEffect(() => {
+    if (!runId) return;
+    let live = true, timer;
+    const poll = async () => {
+      try {
+        const d = await hubApi("/apps/runs");
+        if (!live) return;
+        const found = (d.runs || []).find(r => r.id === runId);
+        if (found) {
+          setRun(found);
+          if (found.state !== "running") {
+            if (finishedRef.current) finishedRef.current(found);
+            return;
+          }
+        }
+      } catch { /* the next poll retries */ }
+      if (live) timer = setTimeout(poll, 1500);
+    };
+    poll();
+    return () => { live = false; clearTimeout(timer); };
+  }, [runId]);
+  const running = Boolean(runId) && (!run || run.state === "running");
+  const toBackground = () => {
+    if (runId) addBackgroundRun({ app, action: action.action, runId, title: appInfo?.title || action.title, actionTitle: action.title, window: appInfo?.actions?.find(a => a.id === action.action)?.window || null });
+    onClose();
+  };
   return (
     <div className="app-menu-dialog-backdrop" onMouseDown={event => {
-      if (event.target === event.currentTarget) onClose();
+      if (event.target === event.currentTarget && !runId) onClose();
     }}>
       <section className="app-menu-dialog app-action-dialog" role="dialog" aria-modal="true" aria-label={tr(action.title)}>
         <header className="app-menu-dialog-header">
@@ -240,25 +285,59 @@ function MenuActionDialog({ app, action, onClose, onFinished }) {
             <h2>{tr(action.title)}</h2>
             {description && <p className="app-action-description">{tr(description)}</p>}
           </div>
-          <button type="button" className="icon-button" aria-label={tr("关闭")} title={tr("关闭")} onClick={onClose}><X size={18} /></button>
+          <button type="button" className="icon-button" aria-label={tr("关闭")} title={tr("关闭")} onClick={running ? toBackground : onClose}><X size={18} /></button>
         </header>
         {error && <p className="hub-error app-action-error" role="alert">{error}</p>}
-        {runId
-          ? <div className="app-action-body"><RunDetail id={runId} onBack={() => setRunId("")} onFinished={onFinished} /></div>
-          : (
-            <form className="app-action-form" onSubmit={start}>
-              <div className="app-action-body">
-                {(action.inputs || []).map(input => (
-                  <InputField key={input.id} input={input} value={values[input.id]} instances={instances}
-                    onChange={v => setValues(current => ({ ...current, [input.id]: v }))} />
-                ))}
+        {running
+          ? (
+            <>
+              <div className="app-action-body app-action-waiting">
+                <p className="app-status" role="status"><LoaderCircle size={16} className="spin" aria-hidden="true" />{tr("等待执行中…")}</p>
+                {run?.question
+                  ? <p className="field-help">{tr("应用正在等待回答：{0}", tr(run.question.title))}</p>
+                  : run?.status ? <p className="field-help">{run.status}</p> : null}
+                <p className="field-help">{tr("执行过程在应用窗口中显示。")}</p>
               </div>
               <footer className="app-action-footer">
-                <button className="quiet-button" type="button" onClick={onClose}>{tr("取消")}</button>
-                <button className="primary" type="submit" disabled={busy}><Play size={14} />{tr("开始运行")}</button>
+                <button className="quiet-button" type="button" onClick={toBackground}>{tr("后台运行")}</button>
+                <button className="primary" type="button" onClick={() => openWindow(runId)}><AppWindowIcon size={14} />{tr("打开应用窗口")}</button>
               </footer>
-            </form>
-          )}
+            </>
+          )
+          : run
+            ? (
+              <>
+                <div className="app-action-body app-action-result">
+                  {run.state === "succeeded"
+                    ? <p className="app-action-success"><CheckCircle2 size={18} aria-hidden="true" />{tr("执行成功")}</p>
+                    : <p className="hub-error" role="alert"><XCircle size={16} aria-hidden="true" />{localizeBackendMessage(run.error || tr("执行失败"), tr)}</p>}
+                </div>
+                <footer className="app-action-footer">
+                  {run.state === "succeeded"
+                    ? <button className="primary" type="button" onClick={onClose}>{tr("确定")}</button>
+                    : (
+                      <>
+                        <button className="quiet-button" type="button" onClick={onClose}>{tr("关闭")}</button>
+                        <button className="primary" type="button" disabled={busy} onClick={start}><RefreshCw size={14} />{tr("再试一次")}</button>
+                      </>
+                    )}
+                </footer>
+              </>
+            )
+            : (
+              <form className="app-action-form" onSubmit={start}>
+                <div className="app-action-body">
+                  {(action.inputs || []).map(input => (
+                    <InputField key={input.id} input={input} value={values[input.id]} instances={instances}
+                      onChange={v => setValues(current => ({ ...current, [input.id]: v }))} />
+                  ))}
+                </div>
+                <footer className="app-action-footer">
+                  <button className="quiet-button" type="button" onClick={onClose}>{tr("取消")}</button>
+                  <button className="primary" type="submit" disabled={busy}><Play size={14} />{tr("开始运行")}</button>
+                </footer>
+              </form>
+            )}
       </section>
     </div>
   );
@@ -459,11 +538,7 @@ export function AppMenuPage({ app, menu, active = true }) {
       )}
       {detail && <DetailDialog fields={detailFields(columns, detail)} onClose={() => setDetail(null)} />}
       {action && (
-        <MenuActionDialog app={app} action={action} onClose={() => setAction(null)}
-          onFinished={async run => {
-            await load();
-            setNotice(run.state === "succeeded" ? tr("已完成。") : tr("运行没有成功，请查看运行记录。"));
-          }} />
+        <MenuActionDialog app={app} action={action} onClose={() => setAction(null)} onFinished={load} />
       )}
     </div>
   );

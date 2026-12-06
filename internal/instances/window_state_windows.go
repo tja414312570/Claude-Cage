@@ -188,5 +188,13 @@ func arrangeWindow(profile string, center, topmost bool) (WindowState, error) {
 	if ok, _, err := procSetWindowPos.Call(hwnd, insertAfter, uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags); ok == 0 {
 		return readWindow(hwnd, pid), err
 	}
+	// A lasting topmost style would keep the instance above every other
+	// window forever, hiding the Hub and the desktop. Like the shell's
+	// ForceForeground, pass through the topmost band to become the visible
+	// result now, then hand the window back to normal z-order so other
+	// windows can cover it again.
+	if topmost {
+		procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
+	}
 	return readWindow(hwnd, pid), nil
 }

@@ -47,9 +47,14 @@ function Hub() {
   const labels = { instances: tr("实例管理"), mail: tr("邮箱管理"), apps: tr("应用中心"), operations: tr("操作"), proxies: tr("代理管理"), vault: tr("密码保险箱"), system: tr("系统设置") };
   const initialHash = location.hash.slice(1).split("/");
   const settingsInstance = initialHash[0] === "instance-settings" ? decodeURIComponent(initialHash[1] || "") : "";
-  // An app's own window: #app-window/<app>/<action>.
-  const appWindow = initialHash[0] === "app-window" ? { name: decodeURIComponent(initialHash[1] || ""), action: decodeURIComponent(initialHash[2] || "") } : null;
+  // An app's own window: #app-window/<app>/<action>[/<run>].
+  const appWindow = initialHash[0] === "app-window"
+    ? { name: decodeURIComponent(initialHash[1] || ""), action: decodeURIComponent(initialHash[2] || ""), run: decodeURIComponent(initialHash[3] || "") }
+    : null;
   const [state, setState] = useState({ ready: false, error: "" });
+  // A hash change between two runs of the same app window leaves the page
+  // state untouched; the tick re-reads the address for the window's runId.
+  const [, setHashTick] = useState(0);
   const initialRoute = routeFromLocation();
   const [page, setPage] = useState(() => initialRoute.page);
   const [subpage, setSubpage] = useState(() => initialRoute.subpage);
@@ -124,6 +129,7 @@ function Hub() {
       setPage(route.page);
       setSubpage(route.subpage);
       setAppMenu(route.page === "app-menu" ? { app: route.app, menu: route.menu } : null);
+      setHashTick(t => t + 1);
     };
     window.addEventListener("popstate", sync);
     window.addEventListener("hashchange", sync);
@@ -142,7 +148,7 @@ function Hub() {
     );
   }
   if (settingsInstance) return <InstanceSettingsPage id={settingsInstance} />;
-  if (appWindow) return <AppWindowPage name={appWindow.name} actionId={appWindow.action} />;
+  if (appWindow) return <AppWindowPage name={appWindow.name} actionId={appWindow.action} runId={appWindow.run} />;
   // Then the base environment every instance is copied from.
   if (baseSetupVisible(hub, later, forceSetup)) {
     return <BaseSetup

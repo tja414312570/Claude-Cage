@@ -23,7 +23,7 @@ type windowStateInput struct {
 type arrangeInput struct {
 	Instance string `json:"instance" jsonschema:"instance id, name or unique id prefix"`
 	Center   *bool  `json:"center,omitempty" jsonschema:"move the window to the middle of its screen (default true)"`
-	Topmost  *bool  `json:"topmost,omitempty" jsonschema:"true keeps it above other windows, false releases it (default true)"`
+	Topmost  *bool  `json:"topmost,omitempty" jsonschema:"true brings it to the front now without keeping it permanently on top, false releases it (default true)"`
 }
 
 func (s *Server) registerWindowTools(server *mcp.Server) {
@@ -48,7 +48,8 @@ func (s *Server) registerWindowTools(server *mcp.Server) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "instance_arrange",
-		Description: "Restore the instance's open Cage window and move it to the middle of its screen and/or keep it above other windows. " +
+		Description: "Restore the instance's open Cage window and move it to the middle of its screen and/or bring it to the front. " +
+			"Bringing it to the front is momentary: the window does not stay permanently above other windows. " +
 			"Open it first with instance_open. Returns the window state afterwards.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in arrangeInput) (*mcp.CallToolResult, any, error) {
 		if in.Instance == "" {

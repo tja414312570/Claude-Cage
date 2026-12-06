@@ -123,6 +123,27 @@ test("snapshot reports the state of role=checkbox elements", async () => {
   assert.deepEqual(out.elements.map((e) => e.checked), [true, false, undefined]);
 });
 
+test("snapshot reports visible iframes so cross-origin human checks are seen", async () => {
+  const { cdp, calls } = fake({ "Runtime.evaluate": () => ({ result: { value: { elements: [] } } }) });
+  await automate(cdp, "s", { op: "snapshot" });
+  const rect = { left: 10, top: 10, right: 410, bottom: 310, width: 400, height: 300 };
+  const frame = (src, r = rect) => ({ tagName: "IFRAME", src, getBoundingClientRect: () => r, getAttribute: () => null });
+  const fields = [
+    frame("https://iframe.arkoselabs.com/v2/12345/api.js"),
+    frame("https://hidden.example/", { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    frame(""),
+  ];
+  const page = {
+    document: { querySelectorAll: () => fields, body: { innerText: "" }, title: "t", documentElement: { scrollHeight: 100 } },
+    getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+    innerWidth: 800, innerHeight: 600, scrollY: 0, location: { href: "https://a.example/" },
+  };
+  const run = new Function(...Object.keys(page), `return ${calls[0].params.expression};`);
+  const out = run(...Object.values(page));
+  assert.deepEqual(out.frames, ["https://iframe.arkoselabs.com/v2/12345/api.js", ""]);
+  assert.deepEqual(out.elements, []);
+});
+
 test("unknown operations are refused", async () => {
   await assert.rejects(automate(fake().cdp, "s", { op: "evaluate" }));
 });

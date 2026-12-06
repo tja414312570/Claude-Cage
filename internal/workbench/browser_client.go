@@ -92,6 +92,10 @@ func (b *browserResponseBody) Close() error {
 func (c *browserClient) request(ctx context.Context, token, method, path string, body []byte) ([]byte, error) {
 	timeout := 5 * time.Second
 	switch path {
+	case "/navigate":
+		// The guest allows a cold-cache navigation through a slow proxy up to
+		// 30s; the host client must outlive it.
+		timeout = 35 * time.Second
 	case "/new", "/login-open", "/editor":
 		timeout = 25 * time.Second
 	case "/audit", "/paste-image", "/tailnet":

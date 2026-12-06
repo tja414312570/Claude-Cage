@@ -4307,5 +4307,18 @@
   "填写回答": "Escribe una respuesta",
   "提交": "Enviar",
   "已完成。": "Se ha terminado.",
-  "运行没有成功，请查看运行记录。": "La ejecución no se completó correctamente; consulta el registro de la ejecución."
+  "运行没有成功，请查看运行记录。": "La ejecución no se completó correctamente; consulta el registro de la ejecución.",
+  "关闭窗口": "Cerrar ventana",
+  "任务还在运行": "La tarea sigue en ejecución",
+  "关闭窗口后，任务可以继续在后台运行，也可以结束它。": "Al cerrar la ventana, la tarea puede seguir en segundo plano o puedes terminarla.",
+  "后台运行": "Ejecutar en segundo plano",
+  "结束任务": "Terminar tarea",
+  "等待执行中…": "Esperando la ejecución…",
+  "应用正在等待回答：{0}": "La aplicación espera una respuesta: {0}",
+  "执行过程在应用窗口中显示。": "El proceso se muestra en la ventana de la aplicación.",
+  "打开应用窗口": "Abrir ventana de la aplicación",
+  "执行成功": "Ejecución correcta",
+  "执行失败": "Error de ejecución",
+  "再试一次": "Reintentar",
+  "等待任务": "Tarea en espera"
 }

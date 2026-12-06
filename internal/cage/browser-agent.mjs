@@ -1013,6 +1013,40 @@ const server = http.createServer(async (req, res) => {
         return { product, protocolVersion };
       }
       if (req.url === "/history") return browserHistory.request(input);
+      if (req.url === "/clear-data") {
+        // A full environment reset: every session context's cookies, every
+        // known origin's site storage, the HTTP cache, the history, and any
+        // authorization session together with its stored sign-in cookies.
+        const { browserContextIds } = await cdp("Target.getBrowserContexts");
+        const contexts = [undefined, ...browserContextIds];
+        const origins = new Set();
+        const addOrigin = address => {
+          try {
+            const u = new URL(address);
+            if (u.protocol === "https:" || u.protocol === "http:") origins.add(u.origin);
+          } catch {}
+        };
+        for (const tab of targets.values()) addOrigin(tab.url);
+        const past = await browserHistory.request({ mode: "list", limit: 500 }).catch(() => null);
+        for (const item of past?.items || []) addOrigin(item.url);
+        for (const browserContextId of contexts) {
+          const { cookies } = await cdp("Storage.getCookies", browserContextId ? { browserContextId } : {});
+          for (const cookie of cookies) addOrigin((cookie.secure ? "https://" : "http://") + cookie.domain.replace(/^\./, ""));
+        }
+        for (const browserContextId of contexts)
+          for (const origin of origins)
+            await cdp("Storage.clearDataForOrigin", { origin, storageTypes: "all", ...(browserContextId ? { browserContextId } : {}) }).catch(() => {});
+        // The HTTP cache is browser-wide but only a page session may clear it.
+        const cacheTarget = [...targets.keys()][0];
+        const cacheSession = await session(cacheTarget || (await newTab("about:blank")).id);
+        await cdp("Network.clearBrowserCache", {}, cacheSession);
+        for (const browserContextId of contexts)
+          await cdp("Storage.clearCookies", browserContextId ? { browserContextId } : {});
+        for (const login of [...loginBrowser.logins.keys()]) await loginBrowser.finish(login, { save: false });
+        await loginBrowser.cookies.forgetAll();
+        await browserHistory.request({ mode: "clear", range: "all" });
+        return { ok: true, contexts: contexts.length, origins: origins.size };
+      }
       if (req.url === "/extensions") {
         const result = await browserExtensions.request(input);
         if (input.mode === "options" && result.url) {
@@ -1125,10 +1159,14 @@ const server = http.createServer(async (req, res) => {
           break;
         }
         case "/navigate":
+          // After a full environment reset the cache is cold: the first
+          // navigation through a slow proxy can take several seconds to
+          // commit, more than the default 4.5s command timeout.
           await cdp(
             "Page.navigate",
             { url: checkedURL(input.url) },
             await session(id),
+            30000,
           );
           break;
         case "/resume-authorization":

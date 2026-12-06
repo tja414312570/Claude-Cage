@@ -4307,5 +4307,18 @@
   "填写回答": "Qor jawaab",
   "提交": "Gudbi",
   "已完成。": "Waa dhammaaday.",
-  "运行没有成功，请查看运行记录。": "Waxqabadku ma guuleysan; eeg diiwaanka waxqabadka."
+  "运行没有成功，请查看运行记录。": "Waxqabadku ma guuleysan; eeg diiwaanka waxqabadka.",
+  "关闭窗口": "Xir daaqadda",
+  "任务还在运行": "Hawshu weli wuu socdaa",
+  "关闭窗口后，任务可以继续在后台运行，也可以结束它。": "Marka a xiro daaqadda, hawshu wuxuu ku socon karaa gadaasha, ama waad joojin kartaa.",
+  "后台运行": "Ku soco gadaasha",
+  "结束任务": "Jooji hawsha",
+  "等待执行中…": "Sugaya fulinta…",
+  "应用正在等待回答：{0}": "App-ku wuxuu sugayaa jawaab: {0}",
+  "执行过程在应用窗口中显示。": "Habka fulinta waxaa lagu muujiyaa daaqadda app-ka.",
+  "打开应用窗口": "Fur daaqadda app-ka",
+  "执行成功": "Fulintu wuu guuleystay",
+  "执行失败": "Fulintu wuu fashilmay",
+  "再试一次": "Mar kale isku day",
+  "等待任务": "Hawl sugaya"
 }

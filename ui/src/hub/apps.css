@@ -35,3 +35,6 @@
 .app-window .app-panel { margin: 0; }
 .app-window .app-run .hub-item-main { flex-wrap: wrap; }
 .app-window .app-log { max-height: none; flex: 1; min-height: 200px; }
+/* The close question: keep the run in the background, or end it. */
+.app-window-close { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(20, 20, 20, .44); backdrop-filter: blur(4px); }
+.app-window-close .app-panel { width: min(420px, 100%); margin: 0; background: var(--paper); box-shadow: 0 24px 70px rgba(0, 0, 0, .28); }

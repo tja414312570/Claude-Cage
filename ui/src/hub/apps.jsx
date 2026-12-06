@@ -4,6 +4,7 @@ import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { translate } from "../message-catalog.mjs";
 import { hubApi } from "./api.mjs";
+import { addBackgroundRun } from "./app-background.mjs";
 import { usePageShown } from "./page-cache.mjs";
 import "./apps.css";
 
@@ -205,11 +206,12 @@ function SettingsForm({ app, onSaved, onCancel }) {
   );
 }
 
-// openAppWindow shows an action that declares a window in its own small,
-// independent window: a native one in the Cage shell, a popup in a browser.
-export async function openAppWindow(app, action) {
-  const path = `/#app-window/${encodeURIComponent(app.name)}/${encodeURIComponent(action.id)}`;
-  const { width, height, topmost } = action.window;
+// openAppWindow shows an action in its own small, independent window: a
+// native one in the Cage shell, a popup in a browser. With a runId the
+// window shows that run's live state instead of a form.
+export async function openAppWindow(app, action, runId = "") {
+  const path = `/#app-window/${encodeURIComponent(app.name)}/${encodeURIComponent(action.id)}${runId ? `/${encodeURIComponent(runId)}` : ""}`;
+  const { width = 520, height = 720, topmost } = action.window || {};
   const bridge = window.webkit?.messageHandlers?.cage;
   if (bridge) {
     return bridge.postMessage({ action: "openAppWindow", path, key: `app:${app.name}:${action.id}`, title: app.title, width, height, topmost: Boolean(topmost) });
@@ -220,13 +222,19 @@ export async function openAppWindow(app, action) {
   return { opened: true };
 }
 
-// AppWindowPage is the content of an app's own window.
-export function AppWindowPage({ name, actionId }) {
+// AppWindowPage is the content of an app's own window. With a runId it shows
+// that run (started elsewhere, e.g. from a menu dialog); otherwise it runs
+// the action itself.
+export function AppWindowPage({ name, actionId, runId: givenRun = "" }) {
   const tr = useTranslation();
-  const [app, setApp] = useState(null), [error, setError] = useState(""), [runId, setRunId] = useState("");
+  const [app, setApp] = useState(null), [error, setError] = useState(""), [ownRun, setOwnRun] = useState("");
   const [generation, setGeneration] = useState(0), [notice, setNotice] = useState("");
+  const [closeAsk, setCloseAsk] = useState(false);
   const runRef = useRef("");
-  useEffect(() => { runRef.current = runId; }, [runId]);
+  // The latest run the window shows, for the close question.
+  const latestRun = useRef(null);
+  const noteRun = useCallback(run => { latestRun.current = run; }, []);
+  useEffect(() => { runRef.current = ownRun; }, [ownRun]);
   useEffect(() => {
     hubApi("/apps").then(d => {
       const found = d.apps.find(a => a.name === name);
@@ -236,7 +244,9 @@ export function AppWindowPage({ name, actionId }) {
   }, [name, tr, generation]);
   // Hot reload: when the app's files change, stop the current run, reload
   // the app and run it again. Nothing needs reinstalling or restarting.
+  // A run started elsewhere is only watched, never restarted.
   useEffect(() => {
+    if (givenRun) return;
     let live = true, timer, revision = null;
     const poll = async () => {
       try {
@@ -253,23 +263,51 @@ export function AppWindowPage({ name, actionId }) {
     };
     poll();
     return () => { live = false; clearTimeout(timer); };
-  }, [name, tr]);
+  }, [name, tr, givenRun]);
   const action = app?.actions.find(a => a.id === actionId) || app?.actions[0];
   const ready = app && action && app.granted && app.enabled;
   const noForm = ready && !(action.inputs || []).length;
   const start = useCallback(async () => {
     setError("");
-    try { setRunId((await hubApi("/apps/run", { name: app.name, action: action.id, inputs: {} })).id); }
+    try { setOwnRun((await hubApi("/apps/run", { name: app.name, action: action.id, inputs: {} })).id); }
     catch (e) { setError(e.message); }
   }, [app, action]);
   // An action without inputs runs as soon as its window opens, and again
   // after each hot reload.
   const started = useRef(-1);
   useEffect(() => {
+    if (givenRun) return;
     if (noForm && started.current !== generation) { started.current = generation; start(); }
-    else if (!noForm && generation > 0) setRunId("");
-  }, [noForm, start, generation]);
+    else if (!noForm && generation > 0) setOwnRun("");
+  }, [noForm, start, generation, givenRun]);
   useEffect(() => { if (app) document.title = app.title; }, [app]);
+  // Closing the window asks first while a run is live: keep it running in
+  // the background (the Hub's status bar shows it), or end it. The native
+  // close button calls this hook; without a live run the window just closes.
+  const forceClose = useCallback(() => {
+    if (window.chrome?.webview) window.chrome.webview.postMessage({ action: "closeAppWindow" });
+    else window.close();
+  }, []);
+  useEffect(() => {
+    window.__cageCloseRequested = () => {
+      if (latestRun.current?.state === "running") setCloseAsk(true);
+      else forceClose();
+      return true;
+    };
+    return () => { delete window.__cageCloseRequested; };
+  }, [forceClose]);
+  const closeToBackground = () => {
+    const run = latestRun.current;
+    if (run && app) addBackgroundRun({ app: name, action: actionId, runId: run.id, title: app.title, actionTitle: action?.title || "", window: action?.window || null });
+    setCloseAsk(false);
+    forceClose();
+  };
+  const closeAndCancel = async () => {
+    const run = latestRun.current;
+    if (run) await hubApi(`/apps/runs/${run.id}/cancel`, {}).catch(() => {});
+    setCloseAsk(false);
+    forceClose();
+  };
   if (error) return <main className="app-window"><p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p></main>;
   if (!app) return <main className="app-window"><p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p></main>;
   return (
@@ -282,11 +320,26 @@ export function AppWindowPage({ name, actionId }) {
       {notice && <p className="hub-notice" role="status">{notice}</p>}
       {!ready
         ? <p className="hub-warning">{tr("请先在管理中心的应用中心里确认权限并启用这个应用。")}</p>
-        : runId
-          ? <RunDetail key={runId} id={runId} onBack={noForm ? start : () => setRunId("")} backLabel={tr("再次运行")} />
-          : noForm
-            ? <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>
-            : <RunForm app={{ ...app, actions: [action] }} onStarted={run => setRunId(run.id)} onCancel={() => window.close()} />}
+        : givenRun
+          ? <RunDetail key={givenRun} id={givenRun} onState={noteRun} />
+          : ownRun
+            ? <RunDetail key={ownRun} id={ownRun} onBack={noForm ? start : () => setOwnRun("")} backLabel={tr("再次运行")} onState={noteRun} />
+            : noForm
+              ? <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>
+              : <RunForm app={{ ...app, actions: [action] }} onStarted={run => setOwnRun(run.id)} onCancel={forceClose} />}
+      {closeAsk && (
+        <div className="app-window-close">
+          <section className="app-panel" role="dialog" aria-modal="true" aria-label={tr("关闭窗口")}>
+            <strong>{tr("任务还在运行")}</strong>
+            <p className="field-help">{tr("关闭窗口后，任务可以继续在后台运行，也可以结束它。")}</p>
+            <div className="hub-actions">
+              <button className="primary" onClick={closeToBackground}>{tr("后台运行")}</button>
+              <button className="quiet-button" onClick={closeAndCancel}>{tr("结束任务")}</button>
+              <button className="quiet-button" onClick={() => setCloseAsk(false)}>{tr("取消")}</button>
+            </div>
+          </section>
+        </div>
+      )}
     </main>
   );
 }
@@ -347,7 +400,7 @@ function RunQuestion({ runId, question }) {
   );
 }
 
-export function RunDetail({ id, onBack, backLabel, onFinished }) {
+export function RunDetail({ id, onBack, backLabel, onFinished, onState }) {
   const tr = useTranslation();
   const [run, setRun] = useState(null), [logs, setLogs] = useState([]), [error, setError] = useState("");
   const after = useRef(0);
@@ -366,6 +419,7 @@ export function RunDetail({ id, onBack, backLabel, onFinished }) {
           setLogs(current => [...current, ...d.log_lines].slice(-3000));
         }
         setRun(d);
+        if (onState) onState(d);
         if (d.state !== "running" && !finished.current) {
           finished.current = true;
           if (onFinished) onFinished(d);
@@ -394,7 +448,7 @@ export function RunDetail({ id, onBack, backLabel, onFinished }) {
         </div>
         <div className="hub-actions">
           {run.state === "running" && <button className="quiet-button" onClick={cancel}><Ban size={14} />{tr("停止运行")}</button>}
-          <button className="quiet-button" onClick={onBack} disabled={backLabel && run.state === "running"}>{backLabel || tr("返回")}</button>
+          {onBack && <button className="quiet-button" onClick={onBack} disabled={backLabel && run.state === "running"}>{backLabel || tr("返回")}</button>}
         </div>
       </div>
       {error && <p className="hub-error" role="alert">{error}</p>}

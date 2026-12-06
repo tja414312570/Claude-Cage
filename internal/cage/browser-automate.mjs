@@ -41,9 +41,16 @@ function collect(limits) {
   };
   const clip = (text, n) => String(text ?? "").replace(/\s+/g, " ").trim().slice(0, n);
   const picked = document.querySelectorAll(
-    "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[contenteditable=true],[onclick]");
+    "a[href],button,input,select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=tab],[role=menuitem],[contenteditable=true],[onclick],iframe");
   const elements = [];
+  // Human checks (Arkose, hCaptcha, …) render in cross-origin iframes whose
+  // text the main frame cannot read; their presence is the only signal.
+  const frames = [];
   for (const el of picked) {
+    if (el.tagName === "IFRAME") {
+      if (frames.length < 10 && visible(el)) frames.push(clip(el.src || el.getAttribute("src") || "", 200));
+      continue;
+    }
     if (elements.length >= limits.elements) break;
     if (el.disabled || el.type === "hidden" || !visible(el)) continue;
     const r = el.getBoundingClientRect();
@@ -80,6 +87,7 @@ function collect(limits) {
     text,
     textTruncated: (document.body?.innerText || "").length > limits.text,
     elements,
+    frames,
     viewport: { width: innerWidth, height: innerHeight, scrollY: Math.round(scrollY), scrollHeight: document.documentElement.scrollHeight },
   };
 }

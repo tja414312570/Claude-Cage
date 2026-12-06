@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 namespace Cage.Windows;
@@ -12,10 +13,13 @@ internal sealed class AppWindow : Form
     private static readonly Dictionary<string, AppWindow> open = new(StringComparer.Ordinal);
     private readonly WebView2 web = new() { Dock = DockStyle.Fill };
     private readonly string key;
+    private Uri start;
+    private bool forceClose;
 
     private AppWindow(string key, CoreWebView2Environment environment, Uri start, int port, string title, Size size, Icon? icon, Color background)
     {
         this.key = key;
+        this.start = start;
         Text = title;
         Icon = icon;
         ShowInTaskbar = true;
@@ -26,6 +30,20 @@ internal sealed class AppWindow : Form
         web.DefaultBackgroundColor = background;
         Controls.Add(web);
         FormClosed += (_, _) => open.Remove(this.key);
+        // The native close button asks the page first: a live run can be kept
+        // in the background or ended, and the page then closes the window
+        // itself. A page without the hook closes normally.
+        FormClosing += async (_, e) =>
+        {
+            if (forceClose || web.CoreWebView2 == null) return;
+            e.Cancel = true;
+            try
+            {
+                var handled = await web.CoreWebView2.ExecuteScriptAsync("!!(window.__cageCloseRequested && window.__cageCloseRequested())");
+                if (handled != "true") { forceClose = true; Close(); }
+            }
+            catch { forceClose = true; Close(); }
+        };
         Load += async (_, _) =>
         {
             try
@@ -42,12 +60,27 @@ internal sealed class AppWindow : Form
                 core.DownloadStarting += (_, e) => e.Cancel = true;
                 core.PermissionRequested += (_, e) => e.State = CoreWebView2PermissionState.Deny;
                 core.WindowCloseRequested += (_, _) => BeginInvoke(Close);
+                core.WebMessageReceived += (_, e) =>
+                {
+                    try
+                    {
+                        using var message = JsonDocument.Parse(e.WebMessageAsJson);
+                        if (message.RootElement.ValueKind == JsonValueKind.Object &&
+                            message.RootElement.TryGetProperty("action", out var action) &&
+                            action.GetString() == "closeAppWindow")
+                        {
+                            forceClose = true;
+                            BeginInvoke(Close);
+                        }
+                    }
+                    catch (JsonException) { }
+                };
                 core.DocumentTitleChanged += (_, _) =>
                 {
                     var t = core.DocumentTitle;
                     if (!string.IsNullOrWhiteSpace(t) && !t.StartsWith("http", StringComparison.OrdinalIgnoreCase)) Text = t.Length > 120 ? t[..120] : t;
                 };
-                core.Navigate(start.AbsoluteUri);
+                core.Navigate(this.start.AbsoluteUri);
             }
             catch (Exception error)
             {
@@ -65,6 +98,7 @@ internal sealed class AppWindow : Form
             if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
             existing.TopMost = topmost;
             existing.Activate();
+            existing.Follow(path, port);
             return new { opened = false, focused = true, topmost };
         }
         var start = new Uri($"http://localhost:{port}{path}");
@@ -74,5 +108,18 @@ internal sealed class AppWindow : Form
         open[key] = window;
         window.Show();
         return new { opened = true, focused = true, topmost };
+    }
+
+    // Follow shows a different page in the window already open for this key.
+    // Runs of the same action differ only in the address fragment, which the
+    // page's router picks up without a reload.
+    private void Follow(string path, int port)
+    {
+        var target = new Uri($"http://localhost:{port}{path}");
+        if (!UpdatePolicy.IsWorkbench(target.AbsoluteUri, port)) return;
+        start = target;
+        var core = web.CoreWebView2;
+        if (core == null || core.Source == target.AbsoluteUri) return;
+        core.ExecuteScriptAsync($"location.hash = {JsonSerializer.Serialize(target.Fragment)};");
     }
 }

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { link, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID, randomBytes, createCipheriv, createDecipheriv, createHash } from "node:crypto";
 
 const key = cookie => createHash("sha256").update(JSON.stringify([
@@ -216,6 +216,15 @@ export class AccountLoginCookies {
     const decipher = createDecipheriv("aes-256-gcm", await this.key(), envelope.subarray(0,12));
     decipher.setAAD(Buffer.from(account)); decipher.setAuthTag(envelope.subarray(12,28));
     return JSON.parse(Buffer.concat([decipher.update(envelope.subarray(28)),decipher.final()]).toString("utf8"));
+  }
+
+  // A full environment reset forgets every stored sign-in, not one account.
+  async forgetAll() {
+    let names = [];
+    try { names = await readdir(this.directory); }
+    catch (error) { if (error.code !== "ENOENT") throw error; }
+    for (const name of names)
+      if (/^[a-f0-9]{24}$/.test(name)) await unlink(join(this.directory, name)).catch(() => {});
   }
 
   async save(account, cookies) {
