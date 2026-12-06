@@ -25,9 +25,14 @@ func TestExtensionsListShowsInstalledApps(t *testing.T) {
 	}
 	var reply struct {
 		Extensions []extensionView `json:"extensions"`
+		Unreadable int             `json:"unreadable"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
 		t.Fatal(err)
+	}
+	// The test root has no instance, so nothing was skipped.
+	if reply.Unreadable != 0 {
+		t.Fatalf("unreadable %d", reply.Unreadable)
 	}
 	for _, extension := range reply.Extensions {
 		if extension.Kind == "app" && extension.ID == "douyin-browse" {

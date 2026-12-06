@@ -4301,5 +4301,6 @@
   "已设置 {0} 个密钥": "{0} claves secretas configuradas",
   "缺少必填设置": "Faltan ajustes obligatorios",
   "打开实例设置": "Abrir los ajustes de la instancia",
-  "还没有扩展。": "Todavía no hay extensiones."
+  "还没有扩展。": "Todavía no hay extensiones.",
+  "有 {0} 个实例的插件未能读取（实例未运行或控制器不可用）。": "No se pudieron leer los complementos de {0} instancias (la instancia no está en marcha o su controlador no está disponible)."
 }

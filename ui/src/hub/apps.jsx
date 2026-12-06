@@ -534,10 +534,10 @@ function AutomationTab() {
 // and configuring stay where each kind lives.
 function ExtensionsTab() {
   const tr = useTranslation();
-  const [items, setItems] = useState(null), [error, setError] = useState("");
+  const [data, setData] = useState(null), [error, setError] = useState("");
   const load = useCallback(async () => {
     try {
-      setItems((await hubApi("/extensions")).extensions || []);
+      setData(await hubApi("/extensions"));
       setError("");
     } catch (e) {
       setError(e.message);
@@ -552,9 +552,10 @@ function ExtensionsTab() {
       setError(localizeBackendMessage(e.message, tr));
     }
   };
-  if (!items) return error
+  if (!data) return error
     ? <p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p>
     : <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>;
+  const items = data.extensions || [];
   return (
     <div className="hub-section">
       <section className="hub-intro">
@@ -564,6 +565,7 @@ function ExtensionsTab() {
         </div>
       </section>
       {error && <p className="hub-error" role="alert">{error}</p>}
+      {data.unreadable > 0 && <p className="field-help">{tr("有 {0} 个实例的插件未能读取（实例未运行或控制器不可用）。", data.unreadable)}</p>}
       {items.length === 0 && <p className="field-help">{tr("还没有扩展。")}</p>}
       <ul className="hub-list">
         {items.map((item, index) => {

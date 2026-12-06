@@ -74,30 +74,32 @@ func (s *Server) appExtensions() ([]extensionView, error) {
 }
 
 // pluginExtensions lists the plugins of every instance, asking each instance's
-// own controller. An instance that cannot be reached is reported, not hidden.
-func (s *Server) pluginExtensions(ctx context.Context) []extensionView {
+// own controller. An instance that cannot be reached is not an extension, so
+// it is only counted: unreadable says how many instances were skipped.
+func (s *Server) pluginExtensions(ctx context.Context) ([]extensionView, int, error) {
 	if s.Instances == nil {
-		return nil
+		return nil, 0, nil
 	}
 	list, err := s.Instances.Registered()
 	if err != nil {
-		return []extensionView{{Kind: "plugin", Scope: "instance:", Problem: err.Error()}}
+		return nil, 0, err
 	}
 	var mu sync.Mutex
 	out := []extensionView{}
+	unreadable := 0
 	var wg sync.WaitGroup
 	for _, inst := range list {
 		wg.Add(1)
 		go func(inst instances.Instance) {
 			defer wg.Done()
-			scope := "instance:" + inst.ID
-			views, problem := s.instancePlugins(ctx, inst, scope, inst.Name)
+			views, problem := s.instancePlugins(ctx, inst, "instance:"+inst.ID, inst.Name)
 			mu.Lock()
 			defer mu.Unlock()
-			out = append(out, views...)
 			if problem != "" {
-				out = append(out, extensionView{Kind: "plugin", Scope: scope, Owner: inst.Name, Title: inst.Name, Problem: problem})
+				unreadable++
+				return
 			}
+			out = append(out, views...)
 		}(inst)
 	}
 	wg.Wait()
@@ -109,7 +111,7 @@ func (s *Server) pluginExtensions(ctx context.Context) []extensionView {
 		}
 		return out[i].ID < out[j].ID
 	})
-	return out
+	return out, unreadable, nil
 }
 
 func (s *Server) instancePlugins(ctx context.Context, inst instances.Instance, scope, owner string) ([]extensionView, string) {
@@ -147,7 +149,9 @@ func (s *Server) instancePlugins(ctx context.Context, inst instances.Instance, s
 	return out, ""
 }
 
-// appExtensionList returns every app and plugin as one list.
+// appExtensionList returns every app and plugin as one list. Instances whose
+// plugins could not be read are counted in unreadable instead of taking a
+// place in the list.
 func (s *Server) appExtensionList(w http.ResponseWriter, r *http.Request) {
 	apps, err := s.appExtensions()
 	if err != nil {
@@ -156,7 +160,11 @@ func (s *Server) appExtensionList(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	plugins := s.pluginExtensions(ctx)
+	plugins, unreadable, err := s.pluginExtensions(ctx)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
 	extensions := append(append([]extensionView{}, apps...), plugins...)
-	jsonReply(w, map[string]any{"extensions": extensions})
+	jsonReply(w, map[string]any{"extensions": extensions, "unreadable": unreadable})
 }
