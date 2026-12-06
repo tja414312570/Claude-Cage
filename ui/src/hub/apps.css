@@ -10,6 +10,10 @@
 .app-check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .app-instances { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: min(420px, 100%); }
 .app-instance-list { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 160px; overflow: auto; }
+.app-question-list { display: flex; flex-direction: column; gap: 4px; max-height: 340px; overflow: auto; }
+.app-question-row { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 6px 10px; text-align: start; }
+.app-question-label { font-weight: 600; white-space: nowrap; }
+.app-question-detail { font-size: 13px; color: var(--muted); }
 .app-run { display: flex; flex-direction: column; gap: 12px; }
 .app-run-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
 .app-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }

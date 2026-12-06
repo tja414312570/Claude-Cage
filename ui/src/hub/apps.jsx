@@ -292,10 +292,13 @@ export function AppWindowPage({ name, actionId }) {
 }
 
 // RunQuestion is what a running app asks the person who started it. The run
-// waits until one of the answers is sent.
+// waits until one of the answers is sent. Every option shows its whole
+// description in the row, and a long list can be filtered, so choosing never
+// depends on hovering over a button.
 function RunQuestion({ runId, question }) {
   const tr = useTranslation();
   const [text, setText] = useState("");
+  const [filter, setFilter] = useState("");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const answer = async value => {
     setBusy(true);
@@ -307,16 +310,31 @@ function RunQuestion({ runId, question }) {
       setBusy(false);
     }
   };
+  const options = question.options || [];
+  const needle = filter.trim().toLowerCase();
+  const shown = needle
+    ? options.filter(option => `${option.label} ${option.description || ""}`.toLowerCase().includes(needle))
+    : options;
   return (
     <div className="app-panel" role="dialog" aria-label={tr("应用需要你选择")}>
       <strong>{tr(question.title)}</strong>
       {question.message && <p className="field-help">{tr(question.message)}</p>}
       {error && <p className="hub-error" role="alert">{error}</p>}
-      <div className="hub-actions">
-        {(question.options || []).map(option => (
-          <button key={option.value} className="quiet-button" disabled={busy} title={option.description ? tr(option.description) : undefined}
-            onClick={() => answer(option.value)}>{tr(option.label)}</button>
+      {options.length > 3 && (
+        <div className="hub-field">
+          <label htmlFor={`app-question-filter-${question.id}`}>{tr("搜索")}</label>
+          <input id={`app-question-filter-${question.id}`} type="search" value={filter} placeholder={tr("搜索")}
+            onChange={e => setFilter(e.target.value)} />
+        </div>
+      )}
+      <div className="app-question-list">
+        {shown.map(option => (
+          <button key={option.value} type="button" className="app-question-row" disabled={busy} onClick={() => answer(option.value)}>
+            <span className="app-question-label">{tr(option.label)}</span>
+            {option.description && <span className="app-question-detail">{tr(option.description)}</span>}
+          </button>
         ))}
+        {shown.length === 0 && <p className="field-help">{tr("没有匹配的记录")}</p>}
       </div>
       {question.text && (
         <div className="hub-field">
