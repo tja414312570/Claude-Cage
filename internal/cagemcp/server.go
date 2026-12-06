@@ -178,6 +178,7 @@ func (s *Server) build() *mcp.Server {
 	if s.Root != "" || s.Hub != nil {
 		s.registerHubAppTools(server)
 		s.registerHubAutomationTools(server)
+		s.registerHubExtensionTools(server)
 	}
 	return server
 }

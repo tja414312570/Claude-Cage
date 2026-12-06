@@ -4296,5 +4296,10 @@
   "创建": "Abuur",
   "由自动化触发": "Toos ayaa bilaabay",
   "触发方式": "Habka bilaabista",
-  "定时运行应用的操作，或在实例与应用运行结束时运行。": "Ku ordaji hawlaha barnaamijyada jadwalka ama marka tusaale ama barnaamij dhammaado."
+  "定时运行应用的操作，或在实例与应用运行结束时运行。": "Ku ordaji hawlaha barnaamijyada jadwalka ama marka tusaale ama barnaamij dhammaado.",
+  "应用与实例里的插件都在这里列出；安装和配置仍在各自的位置进行。": "Barnaamijyada iyo kuwa ku jira tusaalaha halkan ayaa lagu qeexay; rakibidda iyo habaynta waxay weli ku jiraan meel kasta oo ay ku nool yihiin.",
+  "已设置 {0} 个密钥": "{0} furayaal qarsoon ah ayaa la dejiyay",
+  "缺少必填设置": "Dejimo aan la'aani waxay qasan yihiin",
+  "打开实例设置": "Fur dejimaha tusaalaha",
+  "还没有扩展。": "Weli ma jiraan wax kordhin ah."
 }

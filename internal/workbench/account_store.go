@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/sealed"
 	"golang.org/x/crypto/argon2"
 )
 
@@ -110,48 +111,11 @@ func loadLocalAccount(profile string) (*localAccount, error) {
 	return a, nil
 }
 
-const localSecretKeyFile = "local-secret.key"
-
 // loadOrCreateLocalSecretKey makes account-free integrations work while
 // retaining the existing sealed-file formats. The key is private to the host
 // user; it is not a Cage login and is never shown in the interface.
 func loadOrCreateLocalSecretKey(profile string) ([]byte, error) {
-	path := filepath.Join(profile, localSecretKeyFile)
-	read := func() ([]byte, error) {
-		key, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		if err := host.CheckPrivateFile(path); err != nil {
-			return nil, errors.New("本机密钥文件权限不安全")
-		}
-		if len(key) != 32 {
-			return nil, errors.New("本机密钥文件无效；现有文件未修改")
-		}
-		return key, nil
-	}
-	key, err := read()
-	if err == nil {
-		return key, nil
-	}
-	if !os.IsNotExist(err) {
-		return nil, err
-	}
-	if err := host.EnsurePrivateDir(profile); err != nil {
-		return nil, err
-	}
-	key = make([]byte, 32)
-	if _, err := rand.Read(key); err != nil {
-		return nil, err
-	}
-	if err := host.CreatePrivateFile(path, key); err != nil {
-		clear(key)
-		if !errors.Is(err, os.ErrExist) {
-			return nil, err
-		}
-		return read()
-	}
-	return key, nil
+	return sealed.LocalKey(profile)
 }
 
 func validAccountName(name string) error {

@@ -4296,5 +4296,10 @@
   "创建": "Créer",
   "由自动化触发": "Démarrée par une automatisation",
   "触发方式": "Mode de déclenchement",
-  "定时运行应用的操作，或在实例与应用运行结束时运行。": "Exécute les actions d'application selon un horaire ou à la fin d'une instance ou d'une exécution."
+  "定时运行应用的操作，或在实例与应用运行结束时运行。": "Exécute les actions d'application selon un horaire ou à la fin d'une instance ou d'une exécution.",
+  "应用与实例里的插件都在这里列出；安装和配置仍在各自的位置进行。": "Les applications et les modules des instances sont listés ici ; l'installation et la configuration restent là où chacun se trouve.",
+  "已设置 {0} 个密钥": "{0} clés secrètes définies",
+  "缺少必填设置": "Des réglages obligatoires manquent",
+  "打开实例设置": "Ouvrir les réglages de l'instance",
+  "还没有扩展。": "Il n'y a pas encore d'extensions."
 }

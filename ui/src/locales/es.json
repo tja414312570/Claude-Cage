@@ -4296,5 +4296,10 @@
   "创建": "Crear",
   "由自动化触发": "Iniciada por automatización",
   "触发方式": "Modo de activación",
-  "定时运行应用的操作，或在实例与应用运行结束时运行。": "Ejecuta acciones de aplicaciones con un temporizador o cuando termina una instancia o una ejecución."
+  "定时运行应用的操作，或在实例与应用运行结束时运行。": "Ejecuta acciones de aplicaciones con un temporizador o cuando termina una instancia o una ejecución.",
+  "应用与实例里的插件都在这里列出；安装和配置仍在各自的位置进行。": "Aquí se enumeran las aplicaciones y los complementos de las instancias; la instalación y la configuración siguen donde vive cada uno.",
+  "已设置 {0} 个密钥": "{0} claves secretas configuradas",
+  "缺少必填设置": "Faltan ajustes obligatorios",
+  "打开实例设置": "Abrir los ajustes de la instancia",
+  "还没有扩展。": "Todavía no hay extensiones."
 }

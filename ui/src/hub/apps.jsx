@@ -7,7 +7,7 @@ import { hubApi } from "./api.mjs";
 import { usePageShown } from "./page-cache.mjs";
 import "./apps.css";
 
-const tabs = [["installed", "已安装"], ["catalog", "离线市场"], ["runs", "运行记录"], ["automation", "自动化"], ["ai", "AI 服务"]];
+const tabs = [["installed", "已安装"], ["catalog", "离线市场"], ["runs", "运行记录"], ["automation", "自动化"], ["extensions", "扩展"], ["ai", "AI 服务"]];
 
 const permissionText = {
   "instances.read": "读取实例列表和状态",
@@ -529,6 +529,70 @@ function AutomationTab() {
   );
 }
 
+// ExtensionsTab lists everything that extends Cage in one place: the Hub's
+// own apps and the plugins inside each instance. It only reads; installing
+// and configuring stay where each kind lives.
+function ExtensionsTab() {
+  const tr = useTranslation();
+  const [items, setItems] = useState(null), [error, setError] = useState("");
+  const load = useCallback(async () => {
+    try {
+      setItems((await hubApi("/extensions")).extensions || []);
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const openSettings = async id => {
+    setError("");
+    try {
+      await hubApi(`/instances/${id}/settings/window`, {});
+    } catch (e) {
+      setError(localizeBackendMessage(e.message, tr));
+    }
+  };
+  if (!items) return error
+    ? <p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p>
+    : <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>;
+  return (
+    <div className="hub-section">
+      <section className="hub-intro">
+        <p className="field-help">{tr("应用与实例里的插件都在这里列出；安装和配置仍在各自的位置进行。")}</p>
+        <div className="hub-intro-actions">
+          <button className="icon-button" aria-label={tr("刷新")} title={tr("刷新")} onClick={load}><RefreshCw size={16} /></button>
+        </div>
+      </section>
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      {items.length === 0 && <p className="field-help">{tr("还没有扩展。")}</p>}
+      <ul className="hub-list">
+        {items.map((item, index) => {
+          const instance = item.scope?.startsWith("instance:") ? item.scope.slice("instance:".length) : "";
+          return (
+            <li key={`${item.kind}-${item.scope}-${item.id || index}`} className="hub-item">
+              <div className="hub-item-info">
+                <strong>{item.title || item.id}</strong>
+                <span className="hub-meta">
+                  {item.kind === "app" ? tr("应用") : tr("插件")}
+                  {item.owner ? ` · ${item.owner}` : ""}
+                  {item.version ? ` · ${item.version}` : ""}
+                  {item.problem ? "" : ` · ${item.enabled ? tr("已启用") : tr("已停用")}`}
+                  {item.secrets_set > 0 ? ` · ${tr("已设置 {0} 个密钥", item.secrets_set)}` : ""}
+                  {item.needs_settings ? ` · ${tr("缺少必填设置")}` : ""}
+                </span>
+                {item.problem && <span className="hub-meta">{localizeBackendMessage(item.problem, tr)}</span>}
+              </div>
+              <div className="hub-actions">
+                {instance && <button className="quiet-button" onClick={() => openSettings(instance)}>{tr("打开实例设置")}</button>}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 function ProvidersTab() {
   const tr = useTranslation();
   const [providers, setProviders] = useState(null), [form, setForm] = useState(null), [error, setError] = useState(""), [notice, setNotice] = useState("");
@@ -775,6 +839,7 @@ export function AppsPage({ initialTab, active = true }) {
 
       {tab === "runs" && (runId ? <RunDetail id={runId} onBack={() => setRunId("")} /> : <RunsTab openRun={setRunId} />)}
       {tab === "automation" && <AutomationTab />}
+      {tab === "extensions" && <ExtensionsTab />}
       {tab === "ai" && <ProvidersTab />}
     </div>
   );
