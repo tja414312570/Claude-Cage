@@ -150,7 +150,7 @@ function Start-DevHub {
   } while ((-not $record -or $record.pid -ne $process.Id) -and (Get-Date) -lt $deadline)
   if (-not $record -or $record.pid -ne $process.Id) {
     Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-    throw "新 Hub 没有在 20 秒内接管全局管理。"
+    throw "新 Hub 没有在 20 秒内接管管理中心。"
   }
 }
 

@@ -123,6 +123,123 @@ function MCPSection() {
   );
 }
 
+// DoctorSection runs the Hub's own health check and lists what it found.
+const doctorTitles = {
+  version: "版本与平台",
+  base: "基础环境",
+  proxy: "代理核心",
+  instances: "实例状态",
+  memory: "主机内存",
+  core: "代理核心程序",
+  operations: "未完成的操作",
+  mcp: "MCP 服务",
+};
+
+function DoctorSection() {
+  const tr = useTranslation();
+  const [checks, setChecks] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const run = async () => {
+    setBusy(true);
+    setError("");
+    try {
+      const report = await hubApi("/doctor");
+      setChecks(report.checks || []);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className="hub-section">
+      <div className="hub-section-heading">
+        <div>
+          <h2>{tr("自检")}</h2>
+          <p className="field-help">{tr("自检只读取状态，不改动任何东西。")}</p>
+        </div>
+        <button className="quiet-button" type="button" disabled={busy} onClick={run}>
+          {busy ? <LoaderCircle size={14} className="spin" /> : <Play size={14} />}{tr("运行自检")}
+        </button>
+      </div>
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      {checks && checks.length === 0 && <p className="field-help">{tr("暂无日志")}</p>}
+      {checks && checks.length > 0 && (
+        <dl className="hub-facts">
+          {checks.map(check => (
+            <React.Fragment key={check.id}>
+              <dt>
+                <span className={`hub-badge ${check.state === "ok" ? "passed" : check.state === "fail" ? "failed" : check.state === "warn" ? "unknown" : ""}`}>{check.state}</span>
+                {tr(doctorTitles[check.id] || check.id)}
+              </dt>
+              <dd>{check.detail}</dd>
+            </React.Fragment>
+          ))}
+        </dl>
+      )}
+    </section>
+  );
+}
+
+// LogsSection shows the Hub's own diagnostic records. They are redacted
+// before they are written, so they are safe to read here.
+function LogsSection() {
+  const tr = useTranslation();
+  const [events, setEvents] = useState([]);
+  const [level, setLevel] = useState("");
+  const [retention, setRetention] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const load = async (nextLevel = level) => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await hubApi(nextLevel ? `/logs?level=${nextLevel}` : "/logs");
+      setEvents(data.events || []);
+      setRetention(data.retention_days || 0);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+  useEffect(() => { load(""); }, []);
+  return (
+    <section className="hub-section">
+      <div className="hub-section-heading">
+        <div>
+          <h2>{tr("诊断日志")}</h2>
+          <p className="field-help">{tr("管理中心最近的诊断记录，写入前已脱敏；保留 {0} 天。", retention || 14)}</p>
+        </div>
+        <div className="hub-intro-actions">
+          <select value={level} aria-label={tr("诊断日志")} onChange={e => { setLevel(e.target.value); load(e.target.value); }}>
+            <option value="">{tr("全部")}</option>
+            <option value="warn">{tr("警告及以上")}</option>
+            <option value="error">{tr("仅错误")}</option>
+          </select>
+          <button className="quiet-button" type="button" onClick={() => load()}>{tr("刷新")}</button>
+        </div>
+      </div>
+      {loading && <p role="status"><LoaderCircle size={16} className="spin" />{tr("正在读取…")}</p>}
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      {!loading && !error && events.length === 0 && <p className="field-help">{tr("暂无日志")}</p>}
+      {events.length > 0 && (
+        <ul className="hub-log-list">
+          {events.map((event, index) => (
+            <li key={`${event.time}-${index}`}>
+              <span className={`hub-badge ${event.level === "error" ? "failed" : event.level === "warn" ? "unknown" : "passed"}`}>{event.level}</span>
+              <code>{event.time}</code>
+              <strong>{event.source}</strong>
+              <p>{event.message}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export function SystemPage({ hub, onLanguage }) {
   const tr = useTranslation();
   const [error, setError] = useState("");
@@ -169,6 +286,8 @@ export function SystemPage({ hub, onLanguage }) {
       </section>
       <BaseSection />
       <MCPSection />
+      <DoctorSection />
+      <LogsSection />
       <section className="hub-section">
         <h2>{tr("关于")}</h2>
         <dl className="hub-facts">

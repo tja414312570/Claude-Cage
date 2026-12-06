@@ -28,6 +28,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.appRoutes(mux)
 	mux.HandleFunc("GET /api/hub", s.hubStatus)
 	mux.HandleFunc("GET /api/hub/summary", s.hubSummary)
+	mux.HandleFunc("GET /api/logs", s.hubLogs)
+	mux.HandleFunc("GET /api/doctor", s.hubDoctor)
 	mux.HandleFunc("POST /api/hub/language", s.setLanguage)
 	mux.HandleFunc("POST /api/hub/account", s.createAccount)
 	mux.HandleFunc("GET /api/base", s.baseStatus)

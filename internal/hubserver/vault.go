@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"sort"
+	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
@@ -90,17 +91,20 @@ func (s *Server) vaultStatus(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	open := s.vaultOpen()
+	hasPassphrase := s.vaultHasPassphrase()
 	out := []vaultView{}
 	for _, p := range places {
 		v := vaultView{
 			ID: p.id, Shared: p.shared, Username: "本机明文",
 			Instances: p.instances, Entries: []vaultEntryView{},
-			Plaintext: true, Unlocked: true, Error: p.err,
+			Plaintext: true, Unlocked: open, Error: p.err,
 		}
 		if v.Instances == nil {
 			v.Instances = []string{}
 		}
-		if p.err == "" {
+		// A locked vault is not read at all: the page shows nothing of it.
+		if p.err == "" && open {
 			entries, readErr := workbench.ReadPlainVault(r.Context(), p.path)
 			if readErr != nil {
 				v.Error = readErr.Error()
@@ -118,19 +122,54 @@ func (s *Server) vaultStatus(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	jsonReply(w, map[string]any{
-		"unlocked": true, "plaintext": true, "vaults": out,
+		"unlocked": open, "plaintext": true, "has_passphrase": hasPassphrase,
+		"unlock_minutes": int(vaultUnlockFor / time.Minute), "vaults": out,
 		"without_account": []string{},
 	})
 }
 
 func (s *Server) vaultAction(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Action string               `json:"action"`
-		Vault  string               `json:"vault"`
-		ID     string               `json:"id"`
-		Entry  workbench.VaultEntry `json:"entry"`
+		Action        string               `json:"action"`
+		Vault         string               `json:"vault"`
+		ID            string               `json:"id"`
+		Entry         workbench.VaultEntry `json:"entry"`
+		Passphrase    string               `json:"passphrase"`
+		NewPassphrase string               `json:"new_passphrase"`
 	}
 	if !readJSON(w, r, &in, 32<<10) {
+		return
+	}
+	switch in.Action {
+	case "unlock":
+		if err := s.vaultUnlock(in.Passphrase); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		jsonReply(w, map[string]any{"ok": true, "unlocked": true})
+		return
+	case "lock":
+		s.vaultRelock()
+		jsonReply(w, map[string]any{"ok": true, "unlocked": false})
+		return
+	case "set-passphrase":
+		if err := s.vaultSetPassphrase(in.Passphrase, in.NewPassphrase); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		jsonReply(w, map[string]any{"ok": true, "has_passphrase": true})
+		return
+	case "remove-passphrase":
+		if err := s.vaultRemovePassphrase(in.Passphrase); err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		jsonReply(w, map[string]any{"ok": true, "has_passphrase": false})
+		return
+	}
+	// Everything below reads or changes the records themselves.
+	if !s.vaultOpen() {
+		http.Error(w, errVaultLocked.Error(), http.StatusForbidden)
 		return
 	}
 	places, err := s.vaultPlaces()

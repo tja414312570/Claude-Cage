@@ -307,25 +307,32 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		return jsonResult(inst)
 	})
 	for _, op := range []struct {
-		name, description string
-		run               func(context.Context, string, io.Writer, io.Writer) error
+		name, kind, description string
+		run                     func(context.Context, string, io.Writer, io.Writer) error
 	}{
-		{"instance_start", "Start an instance and wait until its environment is ready. The first start of a new instance can take many minutes.", func(ctx context.Context, sel string, out, e io.Writer) error {
+		{"instance_start", "start", "Start an instance and wait until its environment is ready. The first start of a new instance can take many minutes.", func(ctx context.Context, sel string, out, e io.Writer) error {
 			return s.Instances.Start(ctx, sel, out, e)
 		}},
-		{"instance_stop", "Stop an instance's environment and background service.", func(ctx context.Context, sel string, out, e io.Writer) error {
+		{"instance_stop", "stop", "Stop an instance's environment and background service.", func(ctx context.Context, sel string, out, e io.Writer) error {
 			return s.Instances.Stop(ctx, sel, out, e)
 		}},
-		{"instance_restart", "Restart an instance's environment. Interrupts running work inside that instance.", func(ctx context.Context, sel string, out, e io.Writer) error {
+		{"instance_restart", "restart", "Restart an instance's environment. Interrupts running work inside that instance.", func(ctx context.Context, sel string, out, e io.Writer) error {
 			return s.Instances.Restart(ctx, sel, out, e)
 		}},
 	} {
 		op := op
 		mcp.AddTool(server, &mcp.Tool{Name: op.name, Description: op.description},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in selectorInput) (*mcp.CallToolResult, any, error) {
+				inst, err := s.resolve(in.Instance)
+				if err != nil {
+					return nil, nil, err
+				}
 				var out strings.Builder
-				if err := op.run(ctx, in.Instance, &out, &out); err != nil {
-					return nil, nil, fmt.Errorf("%w\n%s", err, tail(out.String(), 1500))
+				finish := s.beginRecord(op.kind, inst)
+				runErr := op.run(ctx, inst.ID, &out, &out)
+				endRecord(finish, runErr, out.String())
+				if runErr != nil {
+					return nil, nil, fmt.Errorf("%w\n%s", runErr, tail(out.String(), 1500))
 				}
 				return text("ok\n%s", tail(out.String(), 1500)), nil, nil
 			})
@@ -336,12 +343,18 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		Description: "Rebuild a broken instance as a clean environment while keeping its instance id, name and proxy. Its virtual disk, logins and profile settings are replaced. The instance stays stopped afterward.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &reinitializeDestructive},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in selectorInput) (*mcp.CallToolResult, any, error) {
-		var out strings.Builder
-		inst, err := s.Instances.Reinitialize(ctx, in.Instance, &out, &out)
+		inst, err := s.resolve(in.Instance)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%w\n%s", err, tail(out.String(), 1500))
+			return nil, nil, err
 		}
-		return jsonResult(inst)
+		var out strings.Builder
+		finish := s.beginRecord("reinitialize", inst)
+		rebuilt, runErr := s.Instances.Reinitialize(ctx, inst.ID, &out, &out)
+		endRecord(finish, runErr, out.String())
+		if runErr != nil {
+			return nil, nil, fmt.Errorf("%w\n%s", runErr, tail(out.String(), 1500))
+		}
+		return jsonResult(rebuilt)
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "instance_open",
@@ -370,11 +383,18 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		Name:        "instance_clone",
 		Description: "Copy a stopped instance's virtual machine into a new instance bound to the given proxy, with a new machine identity.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cloneInput) (*mcp.CallToolResult, any, error) {
-		inst, err := s.Instances.Clone(ctx, in.Instance, in.Name, in.Proxy)
+		inst, err := s.resolve(in.Instance)
 		if err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(inst)
+		var out strings.Builder
+		finish := s.beginRecord("clone", inst)
+		cloned, runErr := s.Instances.Clone(ctx, inst.ID, in.Name, in.Proxy)
+		endRecord(finish, runErr, out.String())
+		if runErr != nil {
+			return nil, nil, runErr
+		}
+		return jsonResult(cloned)
 	})
 	mcp.AddTool(server, &mcp.Tool{Name: "instance_rename", Description: "Change an instance's name."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in renameInput) (*mcp.CallToolResult, any, error) {
@@ -397,8 +417,11 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		if in.ConfirmName != inst.Name {
 			return nil, nil, fmt.Errorf("confirm_name must equal the instance name %q", inst.Name)
 		}
-		if err = s.Instances.Delete(ctx, inst.ID); err != nil {
-			return nil, nil, err
+		finish := s.beginRecord("delete", inst)
+		runErr := s.Instances.Delete(ctx, inst.ID)
+		endRecord(finish, runErr, "")
+		if runErr != nil {
+			return nil, nil, runErr
 		}
 		return text("deleted %s (%s)", inst.Name, inst.ID), nil, nil
 	})

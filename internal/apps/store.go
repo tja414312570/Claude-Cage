@@ -28,7 +28,10 @@ type appState struct {
 	Network  []string          `json:"granted_network"`
 	Settings map[string]string `json:"settings,omitempty"`
 	Source   string            `json:"source,omitempty"`
-	Updated  time.Time         `json:"updated"`
+	// Fingerprint pins the files the user granted. Files edited afterwards
+	// no longer match, and the grant stops applying.
+	Fingerprint string    `json:"fingerprint,omitempty"`
+	Updated     time.Time `json:"updated"`
 }
 
 type stateFile struct {
@@ -147,7 +150,9 @@ type AppView struct {
 	Source      string        `json:"source,omitempty"`
 	// Linked is the folder a linked app runs from (hot reload).
 	Linked string `json:"linked,omitempty"`
-	Error  string `json:"error,omitempty"`
+	// Integrity is set when the files no longer match the granted ones.
+	Integrity string `json:"integrity,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // SettingView never carries a secret's value.
@@ -187,6 +192,14 @@ func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
 		v.Source = st.Source
 	}
 	v.Granted = granted(m, st)
+	// A grant covers the files the user saw, so edited files end it. A linked
+	// app is edited on purpose and reloads on every run; it is not pinned.
+	if v.Granted && st.Fingerprint != "" && v.Linked == "" {
+		if current, err := fingerprint(e.appDir(name)); err == nil && current != st.Fingerprint {
+			v.Granted = false
+			v.Integrity = "应用文件在授权后被修改，请重新确认权限"
+		}
+	}
 	return v
 }
 
@@ -272,14 +285,55 @@ func (e *Engine) changeState(name string, change func(m Manifest, st *appState) 
 }
 
 // Grant records that the user agreed to the app's current permissions and
-// network hosts, and enables it.
+// network hosts, and to the files as they are now, and enables it.
 func (e *Engine) Grant(name string) (AppView, error) {
+	current, err := fingerprint(e.appDir(name))
+	if err != nil {
+		return AppView{}, err
+	}
 	return e.changeState(name, func(m Manifest, st *appState) error {
 		st.Granted = append([]string{}, m.Permissions...)
 		st.Network = append([]string{}, m.Network...)
+		st.Fingerprint = current
 		st.Enabled = true
 		return nil
 	})
+}
+
+// Revoke takes the grant back: the app is disabled and has to be granted
+// again, with its current files, before it can run.
+func (e *Engine) Revoke(name string) (AppView, error) {
+	if !appName.MatchString(name) {
+		return AppView{}, errors.New("应用名称无效")
+	}
+	if _, err := os.Stat(e.dir("installed", name)); err != nil {
+		return AppView{}, fmt.Errorf("没有安装应用“%s”", name)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.load()
+	if e.appBusyLocked(name) {
+		return AppView{}, errors.New("应用正在运行，请先停止")
+	}
+	s, err := e.loadState()
+	if err != nil {
+		return AppView{}, err
+	}
+	st := s.Apps[name]
+	if st == nil {
+		st = &appState{}
+		s.Apps[name] = st
+	}
+	st.Granted, st.Network, st.Fingerprint, st.Enabled = nil, nil, "", false
+	st.Updated = time.Now().UTC()
+	if err = e.saveState(s); err != nil {
+		return AppView{}, err
+	}
+	secrets, err := e.loadSecrets()
+	if err != nil {
+		return AppView{}, err
+	}
+	return e.view(name, st, secrets), nil
 }
 
 // SetEnabled turns an app on or off. Turning on needs a current grant.

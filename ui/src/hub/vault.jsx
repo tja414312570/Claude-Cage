@@ -11,6 +11,8 @@ export function VaultPage() {
   const [shown, setShown] = useState({}); // entry id -> password
   const [form, setForm] = useState(null); // { vault, id, origin, username, password }
   const [query, setQuery] = useState("");
+  const [passphrase, setPassphrase] = useState(""), [newPassphrase, setNewPassphrase] = useState("");
+  const [lockForm, setLockForm] = useState(""); // "", "set" or "remove"
   const mounted = useRef(true);
 
   const load = useCallback(async () => {
@@ -79,15 +81,73 @@ export function VaultPage() {
       <section className="hub-section">
         <p className="hub-callout">{tr("密码保险箱以明文保存在本机 password-vault.json，不需要账户或解锁。任何能读取这台电脑数据目录的人都可能看到密码，请自行保护操作系统账户和磁盘。")}</p>
         <div className="hub-row-form">
-          <input aria-label={tr("搜索网站或账号")} placeholder={tr("搜索网站或账号")} value={query} onChange={e => setQuery(e.target.value)} />
+          {!data.unlocked && (
+            <form className="hub-row-form" onSubmit={event => {
+              event.preventDefault();
+              act("unlock", { action: "unlock", passphrase }, () => {
+                setPassphrase("");
+                setNotice(tr("已解锁，{0} 分钟后自动锁定。", data.unlock_minutes));
+              });
+            }}>
+              <input type="password" aria-label={tr("当前口令")} placeholder={tr("当前口令")} autoComplete="off" value={passphrase} onChange={e => setPassphrase(e.target.value)} />
+              <button className="primary" type="submit" disabled={!!busy || !passphrase}>{tr("解锁")}</button>
+            </form>
+          )}
+          {data.unlocked && !data.has_passphrase && (
+            <button className="quiet-button" onClick={() => setLockForm(lockForm === "set" ? "" : "set")}>{tr("设置口令")}</button>
+          )}
+          {data.unlocked && data.has_passphrase && (
+            <>
+              <button className="quiet-button" disabled={!!busy} onClick={() => act("lock", { action: "lock" }, () => setNotice(""))}>{tr("锁定")}</button>
+              <button className="quiet-button" onClick={() => setLockForm(lockForm === "set" ? "" : "set")}>{tr("设置口令")}</button>
+              <button className="quiet-button" onClick={() => setLockForm(lockForm === "remove" ? "" : "remove")}>{tr("移除口令")}</button>
+            </>
+          )}
         </div>
+        {data.unlocked && lockForm === "set" && (
+          <form className="hub-item-form" onSubmit={event => {
+            event.preventDefault();
+            act("set-passphrase", { action: "set-passphrase", passphrase, new_passphrase: newPassphrase }, () => {
+              setPassphrase(""); setNewPassphrase(""); setLockForm("");
+              setNotice(tr("已设置口令。"));
+            });
+          }}>
+            {data.has_passphrase && <input type="password" aria-label={tr("当前口令")} placeholder={tr("当前口令")} autoComplete="off" value={passphrase} onChange={e => setPassphrase(e.target.value)} />}
+            <input type="password" aria-label={tr("新口令")} placeholder={tr("新口令")} autoComplete="new-password" value={newPassphrase} onChange={e => setNewPassphrase(e.target.value)} />
+            <div className="hub-form-actions">
+              <button className="quiet-button" type="button" onClick={() => setLockForm("")}>{tr("取消")}</button>
+              <button className="primary" type="submit" disabled={!!busy || newPassphrase.length < 6 || (data.has_passphrase && !passphrase)}>{tr("保存")}</button>
+            </div>
+          </form>
+        )}
+        {data.unlocked && lockForm === "remove" && (
+          <form className="hub-item-form" onSubmit={event => {
+            event.preventDefault();
+            act("remove-passphrase", { action: "remove-passphrase", passphrase }, () => {
+              setPassphrase(""); setLockForm("");
+              setNotice(tr("已移除口令。"));
+            });
+          }}>
+            <input type="password" aria-label={tr("当前口令")} placeholder={tr("当前口令")} autoComplete="off" value={passphrase} onChange={e => setPassphrase(e.target.value)} />
+            <div className="hub-form-actions">
+              <button className="quiet-button" type="button" onClick={() => setLockForm("")}>{tr("取消")}</button>
+              <button className="primary danger" type="submit" disabled={!!busy || !passphrase}>{tr("移除口令")}</button>
+            </div>
+          </form>
+        )}
+        <p className="field-help">{tr("口令保护：设置后，查看、复制、修改和删除密码都要先解锁。")}</p>
+        {data.unlocked && (
+          <div className="hub-row-form">
+            <input aria-label={tr("搜索网站或账号")} placeholder={tr("搜索网站或账号")} value={query} onChange={e => setQuery(e.target.value)} />
+          </div>
+        )}
       </section>
 
       {notice && <p className="hub-notice" role="status">{notice}</p>}
       {readError && <p className="hub-error" role="alert">{localizeBackendMessage(readError, tr)}</p>}
       {error && <p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
 
-      {vaults.map(v => (
+      {data.unlocked && vaults.map(v => (
         <section className="hub-section" key={v.id} data-vault={v.id}>
           <div className="hub-section-heading">
             <div>

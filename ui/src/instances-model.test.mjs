@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceState, instanceStatus, nextInstanceName, pollDelay, suggestedProxy, waitOperation } from "./instances-model.mjs";
+import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceState, instanceStatus, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "./instances-model.mjs";
 
 test("byte sizes use compact binary units", () => {
   assert.equal(formatBytes(0), "0 B");
@@ -178,4 +178,19 @@ test("instance filters include stable status while lifecycle work stays busy", (
   assert.deepEqual(filterInstances(items, "", "", "busy"), [items[3]]);
   assert.deepEqual(filterInstances(items, "", "", "unknown"), [items[4]]);
   assert.deepEqual(filterInstances(items, "stop", "jp", "stopped"), [items[1]]);
+});
+
+test("the list can be ordered by name, state, proxy or age without changing it", () => {
+  const list = [
+    { id: "1", name: "日本-03", proxy_name: "Tokyo", created: "2026-12-05T08:00:00Z", state: { service: false, vm: false } },
+    { id: "2", name: "日本-01", proxy_name: "Osaka", created: "2026-12-06T08:00:00Z", state: { service: true, vm: true } },
+    { id: "3", name: "日本-02", proxy_name: "Tokyo", created: "2026-12-04T08:00:00Z", state: { service: true, vm: false } },
+  ];
+  assert.deepEqual(sortInstances(list, "").map(i => i.id), ["1", "2", "3"]);
+  assert.deepEqual(sortInstances(list, "name").map(i => i.id), ["2", "3", "1"]);
+  assert.deepEqual(sortInstances(list, "state").map(i => i.id), ["2", "3", "1"]);
+  assert.deepEqual(sortInstances(list, "proxy").map(i => i.id), ["2", "3", "1"]);
+  assert.deepEqual(sortInstances(list, "created").map(i => i.id), ["2", "1", "3"]);
+  assert.deepEqual(list.map(i => i.id), ["1", "2", "3"], "the caller's list must stay as it was");
+  assert.deepEqual(sortInstances(null, "name"), []);
 });

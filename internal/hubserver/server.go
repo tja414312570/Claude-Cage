@@ -117,6 +117,9 @@ type Server struct {
 
 	settingsMu    sync.Mutex
 	settingsLease *settingsLeaseRecord
+
+	vaultMu            sync.Mutex
+	vaultUnlockedUntil time.Time
 }
 
 // ticketLife is how long an entry address works. It is spent on first use,

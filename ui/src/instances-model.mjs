@@ -160,3 +160,28 @@ export function filterInstances(items, nameQuery, proxy, status = "") {
     return matchesName && matchesProxy && matchesStatus;
   });
 }
+
+// How the list is ordered. An empty order keeps the registry's own order.
+const stateOrder = { running: 0, service: 1, stopped: 2, busy: 3, unknown: 4 };
+
+// sortInstances orders a copy of the list: by name, by what runs, by the
+// proxy it is bound to, or newest first. Ties fall back to the name, so the
+// order does not jump around between refreshes.
+export function sortInstances(items, order = "") {
+  const list = [...(items || [])];
+  const byName = (a, b) => String(a.name || "").localeCompare(String(b.name || ""));
+  switch (order) {
+    case "name":
+      return list.sort(byName);
+    case "state":
+      return list.sort((a, b) =>
+        (stateOrder[instanceStatus(a)] ?? 4) - (stateOrder[instanceStatus(b)] ?? 4) || byName(a, b));
+    case "proxy":
+      return list.sort((a, b) =>
+        String(a.proxy_name || "").localeCompare(String(b.proxy_name || "")) || byName(a, b));
+    case "created":
+      return list.sort((a, b) => String(b.created || "").localeCompare(String(a.created || "")) || byName(a, b));
+    default:
+      return list;
+  }
+}

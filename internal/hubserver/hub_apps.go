@@ -211,6 +211,8 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request) {
 		v, err = e.InstallLink(in.Path)
 	case "grant":
 		v, err = e.Grant(in.Name)
+	case "revoke":
+		v, err = e.Revoke(in.Name)
 	case "enable", "disable":
 		v, err = e.SetEnabled(in.Name, in.Action == "enable")
 	case "settings":

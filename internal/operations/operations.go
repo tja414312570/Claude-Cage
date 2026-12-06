@@ -5,6 +5,7 @@
 package operations
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/version"
 )
 
 // State is the lifecycle of one operation.
@@ -37,6 +39,14 @@ const Keep = 100
 
 const maxRecord = 1 << 20
 
+// Origins name the process that started a job. The Hub is the only one that
+// keeps a job in memory and can cancel it; the others only leave a record.
+const (
+	OriginHub = "hub"
+	OriginMCP = "mcp"
+	OriginCLI = "cli"
+)
+
 // Operation is one platform job.
 type Operation struct {
 	ID              string     `json:"id"`
@@ -49,9 +59,52 @@ type Operation struct {
 	Error           string     `json:"error,omitempty"`
 	Output          string     `json:"output,omitempty"`
 	CancelRequested bool       `json:"cancel_requested,omitempty"`
+	Origin          string     `json:"origin,omitempty"`
+	PID             int        `json:"pid,omitempty"`
+	Exe             string     `json:"exe,omitempty"`
+	Version         string     `json:"version,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
 	StartedAt       *time.Time `json:"started_at,omitempty"`
 	FinishedAt      *time.Time `json:"finished_at,omitempty"`
+}
+
+// KindMessage is the progress text of a job kind.
+func KindMessage(kind string) string {
+	switch kind {
+	case "start":
+		return "正在启动实例…"
+	case "stop":
+		return "正在停止实例…"
+	case "restart":
+		return "正在重启实例…"
+	case "clone":
+		return "正在复制实例…"
+	case "delete":
+		return "正在删除实例…"
+	case "reinitialize":
+		return "正在重新初始化实例…"
+	}
+	return "正在处理…"
+}
+
+// Tail bounds what is saved as a job's output.
+func Tail(s string) string {
+	const max = 64 << 10
+	if len(s) <= max {
+		return s
+	}
+	return s[len(s)-max:]
+}
+
+// Provenance fills in who runs a job: the origin, this process and the
+// executable it runs, so a record says which build started it.
+func (o *Operation) Provenance(origin string) {
+	o.Origin = origin
+	o.PID = os.Getpid()
+	if exe, err := os.Executable(); err == nil {
+		o.Exe = exe
+	}
+	o.Version = version.Version
 }
 
 // Running reports whether the job is queued or executing.
@@ -67,6 +120,74 @@ type Store struct {
 }
 
 func New(root string) *Store { return &Store{dir: Dir(root)} }
+
+// Recorder writes the same durable records as the Hub from a process that is
+// not the Hub, so an MCP or command-line job shows up in the Hub's operations
+// page and a Hub restart can tell it was interrupted.
+type Recorder struct{ store *Store }
+
+func NewRecorder(root string) *Recorder { return &Recorder{store: New(root)} }
+
+// Begin records a running job and returns its id and the function that ends
+// it. A record that cannot be written is not fatal: the job still runs, it
+// just stays invisible to the Hub.
+func (r *Recorder) Begin(kind, instanceID, instanceName, origin string) (string, func(error, string), error) {
+	id, err := NewID()
+	if err != nil {
+		return "", nil, err
+	}
+	now := time.Now().UTC()
+	op := Operation{
+		ID: id, Kind: kind, InstanceID: instanceID, InstanceName: instanceName,
+		State: Running, Phase: "running", Message: KindMessage(kind),
+		CreatedAt: now, StartedAt: &now,
+	}
+	op.Provenance(origin)
+	if err := r.store.Create(op); err != nil {
+		return "", nil, err
+	}
+	finish := func(runErr error, output string) {
+		_, _ = r.store.Update(id, func(saved *Operation) error {
+			ended := time.Now().UTC()
+			saved.FinishedAt = &ended
+			saved.Output = Tail(output)
+			switch {
+			case runErr == nil:
+				saved.State, saved.Phase, saved.Message, saved.Error = Succeeded, "done", "完成", ""
+			case errors.Is(runErr, context.Canceled):
+				saved.State, saved.Phase, saved.Message = Cancelled, "cancelled", "已取消"
+				saved.Error = "操作已取消；请核对实例状态"
+			default:
+				saved.State, saved.Phase, saved.Message, saved.Error = Failed, "failed", "失败", runErr.Error()
+			}
+			return nil
+		})
+		_ = r.store.Prune(Keep)
+	}
+	return id, finish, nil
+}
+
+// ForeignRunning reports a job of another live process on the instance, so
+// the Hub can refuse to start a second one. A record of a process that is
+// gone is stale and never blocks.
+func (s *Store) ForeignRunning(instanceID, origin string) (Operation, bool, error) {
+	if instanceID == "" {
+		return Operation{}, false, nil
+	}
+	list, err := s.List()
+	if err != nil {
+		return Operation{}, false, err
+	}
+	for _, op := range list {
+		if !op.Running() || op.InstanceID != instanceID || op.Origin == origin {
+			continue
+		}
+		if op.PID > 0 && processAlive(op.PID) {
+			return op, true, nil
+		}
+	}
+	return Operation{}, false, nil
+}
 
 // NewID makes an operation id.
 func NewID() (string, error) {
@@ -160,7 +281,9 @@ func (s *Store) List() ([]Operation, error) {
 }
 
 // InterruptUnfinished marks jobs left queued or running by a previous Hub
-// process. They cannot be resumed: the child command died with it.
+// process. They cannot be resumed: the child command died with it. A job of
+// another process that is still alive is left alone: it is not this Hub's to
+// interrupt, and its own process will finish it.
 func (s *Store) InterruptUnfinished(reason string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -183,6 +306,9 @@ func (s *Store) InterruptUnfinished(reason string) (int, error) {
 			return changed, err
 		}
 		if !op.Running() {
+			continue
+		}
+		if op.Origin != "" && op.Origin != OriginHub && op.PID > 0 && processAlive(op.PID) {
 			continue
 		}
 		op.State = Interrupted

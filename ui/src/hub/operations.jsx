@@ -3,6 +3,7 @@ import { Ban, CheckCircle2, CircleAlert, Clock3, LoaderCircle, RefreshCw, XCircl
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
+import { canRetry, filterOperations, instanceNames } from "./operations-filter.mjs";
 
 const stateMeta = {
   queued: { icon: Clock3, className: "queued" },
@@ -33,9 +34,19 @@ function duration(op) {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+const stateLabels = {
+  queued: "排队中",
+  running: "进行中",
+  succeeded: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  interrupted: "已中断",
+};
+
 export function OperationsPage() {
   const tr = useTranslation();
   const [operations, setOperations] = useState(null), [error, setError] = useState(""), [busy, setBusy] = useState("");
+  const [stateFilter, setStateFilter] = useState(""), [instanceFilter, setInstanceFilter] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -70,19 +81,48 @@ export function OperationsPage() {
     }
   };
 
+  // retry starts the same action again on the same instance. The Hub refuses
+  // it while another operation runs there.
+  const retry = async op => {
+    setBusy(op.id);
+    try {
+      await hubApi("/instances", { action: op.kind, instance: op.instance_id });
+      await load();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const instances = instanceNames(operations);
+  const visible = filterOperations(operations, stateFilter, instanceFilter);
+
   return (
     <div className="hub-panel">
       <section className="hub-intro">
         <p className="field-help">{tr("启动、停止、重启、复制和删除都会生成一个持久化操作。管理中心重启后，未完成的操作会标记为“已中断”。")}</p>
-        <button className="icon-button" aria-label={tr("刷新")} title={tr("刷新")} onClick={load}><RefreshCw size={16} /></button>
+        <div className="hub-intro-actions">
+          <select value={stateFilter} aria-label={tr("状态")} onChange={e => setStateFilter(e.target.value)}>
+            <option value="">{tr("全部")}</option>
+            {Object.entries(stateLabels).map(([state, label]) => <option key={state} value={state}>{tr(label)}</option>)}
+          </select>
+          <select value={instanceFilter} aria-label={tr("实例")} onChange={e => setInstanceFilter(e.target.value)}>
+            <option value="">{tr("全部")}</option>
+            {instances.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>
+          <button className="icon-button" aria-label={tr("刷新")} title={tr("刷新")} onClick={load}><RefreshCw size={16} /></button>
+        </div>
       </section>
       {error && <p className="hub-error" role="alert">{error}</p>}
       {operations === null && !error && <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取操作…")}</p>}
       {operations?.length === 0 && <p className="field-help">{tr("还没有操作。启动、停止或复制实例后会出现在这里。")}</p>}
-      {operations && operations.length > 0 && (
+      {operations && operations.length > 0 && visible.length === 0 && <p className="field-help">{tr("没有符合筛选条件的操作。")}</p>}
+      {visible.length > 0 && (
         <ul className="hub-list">
-          {operations.map(op => {
+          {visible.map(op => {
             const meta = stateMeta[op.state] || stateMeta.failed, Icon = meta.icon;
+            const canRetryOp = canRetry(op);
             return (
               <li className="hub-item hub-operation" key={op.id}>
                 <div className="hub-item-main">
@@ -94,11 +134,12 @@ export function OperationsPage() {
                       {op.message ? ` · ${localizeBackendMessage(op.message, tr)}` : ""}
                       {op.started_at ? ` · ${moment(op.started_at)} · ${duration(op)}` : ""}
                     </span>
-                    <span className="hub-op-id">{op.id}</span>
+                    <span className="hub-op-id">{op.id}{op.origin ? ` · ${op.origin}` : ""}</span>
                     {op.error && <span className="hub-warning">{localizeBackendMessage(op.error, tr)}</span>}
                   </div>
                   <div className="hub-actions">
                     {op.running && <button className="quiet-button" disabled={busy === op.id || op.cancel_requested} onClick={() => cancel(op.id)}><Ban size={14} />{tr(op.cancel_requested ? "正在取消…" : "取消")}</button>}
+                    {canRetryOp && <button className="quiet-button" disabled={busy === op.id} onClick={() => retry(op)}><RefreshCw size={14} />{tr("重试")}</button>}
                   </div>
                 </div>
                 {op.output && (

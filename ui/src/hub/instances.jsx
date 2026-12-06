@@ -4,7 +4,7 @@ import RFB from "../../.generated/novnc/core/rfb.js";
 import { runtimeSocketURL } from "../client-context.mjs";
 import { useTranslation } from "../interface-language.mjs";
 import { useWindowVisibility } from "../window-visibility";
-import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceState, nextInstanceName, pollDelay, suggestedProxy, waitOperation } from "../instances-model.mjs";
+import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceState, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "../instances-model.mjs";
 import { cloneInstanceConfig as clone, estimateFeatures, presetFeatures } from "../instance-config.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi, hubUpload } from "./api.mjs";
@@ -312,6 +312,7 @@ export function InstancesPage({ onProxies }) {
   const [openingId, setOpeningId] = useState("");
   const [openReady, setOpenReady] = useState(null);
   const [filterName, setFilterName] = useState(""), [filterProxy, setFilterProxy] = useState(""), [filterStatus, setFilterStatus] = useState("");
+  const [sortOrder, setSortOrder] = useState("");
   const [viewMode, setViewMode] = useState(storedViewMode);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState(""), [newProxy, setNewProxy] = useState("");
@@ -954,7 +955,7 @@ export function InstancesPage({ onProxies }) {
   const configEstimate = configDraft ? estimateFeatures(configDraft.features) : 0;
   const configPresetLabel = configDraft?.features.preset === "browser" ? tr("轻量浏览器")
     : configDraft?.features.preset === "workbench" ? tr("完整工作台") : tr("自定义");
-  const filtered = filterInstances(items || [], filterName, filterProxy, filterStatus);
+  const filtered = sortInstances(filterInstances(items || [], filterName, filterProxy, filterStatus), sortOrder);
   const selectableInstances = filtered.filter(canBatchSelect);
   const allSelected = selectableInstances.length > 0 && selectableInstances.every(item => selectedInstances.has(item.id));
   const someSelected = selectedInstances.size > 0;
@@ -1036,6 +1037,13 @@ export function InstancesPage({ onProxies }) {
           <option value="service">{stateLabels.service}</option>
           <option value="busy">{tr("处理中")}</option>
           <option value="unknown">{stateLabels.unknown}</option>
+        </select>
+        <select aria-label={tr("排序")} value={sortOrder} onChange={e => setSortOrder(e.target.value)}>
+          <option value="">{tr("默认")}</option>
+          <option value="name">{tr("按名称")}</option>
+          <option value="state">{tr("按状态")}</option>
+          <option value="proxy">{tr("按代理")}</option>
+          <option value="created">{tr("按创建时间")}</option>
         </select>
         {filtering && <button className="icon-button" type="button" aria-label={tr("清除筛选")} title={tr("清除筛选")} onClick={() => { setFilterName(""); setFilterProxy(""); setFilterStatus(""); }}><X size={15} /></button>}
         <div className="hub-view-toggle" role="group" aria-label="View">

@@ -606,6 +606,7 @@ export function AppsPage({ initialTab }) {
                       {app.linked && <span className="hub-badge ok" title={app.linked}>{tr("热加载")}</span>}
                     </strong>
                     <span className="hub-meta">{app.description}</span>
+                    {app.integrity && <span className="hub-warning">{localizeBackendMessage(app.integrity, tr)}</span>}
                     {app.error && <span className="hub-warning">{app.error}</span>}
                   </div>
                   <div className="hub-actions">
@@ -616,6 +617,8 @@ export function AppsPage({ initialTab }) {
                     {!app.granted && !app.error && <button className="primary" onClick={() => setPanel({ kind: "grant", name: app.name })}>{tr("确认权限")}</button>}
                     {app.settings.length > 0 && <button className="quiet-button" onClick={() => setPanel({ kind: "settings", name: app.name })}>{tr("设置")}</button>}
                     {app.granted && <button className="quiet-button" disabled={!!busy} onClick={() => act(app.name, app.enabled ? "disable" : "enable")}>{tr(app.enabled ? "停用" : "启用")}</button>}
+                    {app.granted && <button className="quiet-button" disabled={!!busy}
+                      onClick={() => { if (confirm(tr("撤销“{0}”的权限？它会停用，重新确认权限后才能再次运行。", app.title))) act(app.name, "revoke", tr("已撤销权限。")); }}>{tr("撤销权限")}</button>}
                     <button className="icon-button" aria-label={tr("删除")} title={tr("删除")} disabled={!!busy}
                       onClick={() => { if (confirm(tr("删除应用“{0}”？它的设置和存储会一并删除，运行记录保留。", app.title))) act(app.name, "remove", tr("已删除。")); }}><Trash2 size={15} /></button>
                   </div>

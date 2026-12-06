@@ -331,6 +331,11 @@ func (e *Engine) commit(m Manifest, staging, source string) (AppView, error) {
 		st.Updated = time.Now().UTC()
 		if !granted(m, st) {
 			st.Enabled = false
+			st.Fingerprint = ""
+		} else if current, ferr := fingerprint(e.dir("installed", m.Name)); ferr == nil {
+			// The user installed this version on purpose, so the grant
+			// follows the files they just chose.
+			st.Fingerprint = current
 		}
 		err = e.saveState(s)
 	}

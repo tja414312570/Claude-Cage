@@ -336,6 +336,8 @@ export function MailPage() {
         </div>
       </section>
 
+      <p className="field-help hub-mail-readonly">{tr("邮箱为只读：Cage 只读取邮件，不会发送、回复或修改任何邮件。")}</p>
+
       {helpOpen && (
         <section className="hub-mail-help">
           <p className="field-help">{tr("邮箱账户属于整台电脑，实例共用。当前支持 Gmail 收件箱查看。")}</p>

@@ -153,7 +153,13 @@ button.primary.danger:disabled { opacity: 0.45; }
 .hub-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: var(--hover); color: var(--muted); }
 .hub-badge.passed { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
 .hub-badge.failed { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.hub-mail-readonly { margin: 0; }
 .hub-badge.unknown, .hub-badge.unbound { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
+.hub-log-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 420px; overflow: auto; }
+.hub-log-list li { display: grid; grid-template-columns: max-content max-content 1fr; align-items: baseline; gap: 4px 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); }
+.hub-log-list code { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.hub-log-list strong { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.hub-log-list p { grid-column: 1 / -1; margin: 0; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .hub-policy { display: flex; flex-direction: column; gap: 10px; width: 100%; font-size: 13px; }
 .hub-policy .section-title h3 { margin: 0 0 2px; font-size: 14px; }
 .hub-policy .section-title p, .hub-policy .footnote { margin: 0; font-size: 12px; color: var(--muted); }

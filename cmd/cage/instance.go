@@ -18,6 +18,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/hubserver"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
+	"github.com/Lee-xeo/Claude-Cage/internal/operations"
 )
 
 const instanceHelp = `cage instance COMMAND   Run several independent Cage environments at once.
@@ -69,6 +70,29 @@ func takeFlag(args []string, name string) (rest []string, value string, ok bool)
 	return rest, value, true
 }
 
+// runInstanceAction runs one long instance action and writes the same durable
+// operation record the Hub writes, so a command-line start, stop or delete
+// shows up in the Hub's operations page. The output still goes to the
+// terminal; a record that cannot be written never fails the action.
+func runInstanceAction(ctx context.Context, root, kind, selector string, m *instances.Manager, stdout, stderr io.Writer,
+	run func(context.Context, string, io.Writer, io.Writer) error) error {
+	inst, err := m.Resolve(selector)
+	if err != nil {
+		return err
+	}
+	var captured strings.Builder
+	out, errOut := io.MultiWriter(stdout, &captured), io.MultiWriter(stderr, &captured)
+	var finish func(error, string)
+	if _, done, beginErr := operations.NewRecorder(root).Begin(kind, inst.ID, inst.Name, operations.OriginCLI); beginErr == nil {
+		finish = done
+	}
+	runErr := run(ctx, inst.ID, out, errOut)
+	if finish != nil {
+		finish(runErr, captured.String())
+	}
+	return runErr
+}
+
 func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprint(stdout, instanceHelp)
@@ -110,25 +134,36 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 		if len(rest) != 1 {
 			return usage("start SELECTOR")
 		}
-		runErr = m.Start(ctx, rest[0], stdout, stderr)
+		runErr = runInstanceAction(ctx, root, "start", rest[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) error {
+			return m.Start(ctx, id, out, errOut)
+		})
 	case "stop":
 		if len(rest) != 1 {
 			return usage("stop SELECTOR")
 		}
-		runErr = m.Stop(ctx, rest[0], stdout, stderr)
+		runErr = runInstanceAction(ctx, root, "stop", rest[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) error {
+			return m.Stop(ctx, id, out, errOut)
+		})
 	case "restart":
 		if len(rest) != 1 {
 			return usage("restart SELECTOR")
 		}
-		if runErr = m.Stop(ctx, rest[0], stdout, stderr); runErr == nil {
-			runErr = m.Start(ctx, rest[0], stdout, stderr)
-		}
+		runErr = runInstanceAction(ctx, root, "restart", rest[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) error {
+			if err := m.Stop(ctx, id, out, errOut); err != nil {
+				return err
+			}
+			return m.Start(ctx, id, out, errOut)
+		})
 	case "reinitialize":
 		if len(rest) != 1 {
 			return usage("reinitialize SELECTOR")
 		}
 		var inst instances.Instance
-		if inst, runErr = m.Reinitialize(ctx, rest[0], stdout, stderr); runErr == nil {
+		runErr = runInstanceAction(ctx, root, "reinitialize", rest[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) (err error) {
+			inst, err = m.Reinitialize(ctx, id, out, errOut)
+			return err
+		})
+		if runErr == nil {
 			fmt.Fprintf(stdout, "实例“%s”（%s）已重新初始化，代理保持不变；启动后使用当前基础环境。\n", inst.Name, inst.ID)
 		}
 	case "open":
@@ -150,7 +185,11 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 			return usage("clone SELECTOR NAME --proxy PROXY")
 		}
 		var inst instances.Instance
-		if inst, runErr = m.Clone(ctx, names[0], names[1], proxy); runErr == nil {
+		runErr = runInstanceAction(ctx, root, "clone", names[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) (err error) {
+			inst, err = m.Clone(ctx, id, names[1], proxy)
+			return err
+		})
+		if runErr == nil {
 			fmt.Fprintf(stdout, "已复制为实例“%s”（%s），它有新的机器标识，经所选代理联网。\n", inst.Name, inst.ID)
 		}
 	case "clone-vm":
@@ -169,7 +208,7 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "实例 %s 现在叫“%s”。\n", inst.ID, inst.Name)
 		}
 	case "delete", "rm":
-		runErr = deleteInstance(ctx, m, rest, in, stdout, stderr)
+		runErr = deleteInstance(ctx, root, m, rest, in, stdout, stderr)
 		if errors.Is(runErr, errInstanceUsage) {
 			return usage("delete SELECTOR [--yes]")
 		}
@@ -233,7 +272,7 @@ func listInstances(ctx context.Context, m *instances.Manager, out io.Writer, asJ
 
 // deleteInstance asks for the instance's name on a terminal; elsewhere it
 // needs --yes, since the disk and its logins cannot be recovered.
-func deleteInstance(ctx context.Context, m *instances.Manager, args []string, in *os.File, out, errOut io.Writer) error {
+func deleteInstance(ctx context.Context, root string, m *instances.Manager, args []string, in *os.File, out, errOut io.Writer) error {
 	yes := false
 	var selectors []string
 	for _, arg := range args {
@@ -260,8 +299,17 @@ func deleteInstance(ctx context.Context, m *instances.Manager, args []string, in
 			return errors.New("名称不符，已取消")
 		}
 	}
-	if err = m.Delete(ctx, inst.ID); err != nil {
-		return err
+	var captured strings.Builder
+	var finish func(error, string)
+	if _, done, beginErr := operations.NewRecorder(root).Begin("delete", inst.ID, inst.Name, operations.OriginCLI); beginErr == nil {
+		finish = done
+	}
+	deleteErr := m.Delete(ctx, inst.ID)
+	if finish != nil {
+		finish(deleteErr, captured.String())
+	}
+	if deleteErr != nil {
+		return deleteErr
 	}
 	fmt.Fprintf(out, "已删除实例“%s”。\n", inst.Name)
 	return nil

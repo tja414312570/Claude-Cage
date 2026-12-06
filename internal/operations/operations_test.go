@@ -2,6 +2,8 @@ package operations
 
 import (
 	"errors"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 )
@@ -82,5 +84,116 @@ func TestPruneKeepsRunningAndTheNewestFinished(t *testing.T) {
 		if op.ID == first.ID {
 			t.Error("the oldest finished record was not pruned")
 		}
+	}
+}
+
+// deadPID is a process that has already exited.
+func deadPID(t *testing.T) int {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=TestNoSuchTest")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	return pid
+}
+
+func TestRecorderWritesWhatTheHubLists(t *testing.T) {
+	root := t.TempDir()
+	id, finish, err := NewRecorder(root).Begin("start", "inst-1", "日本-01", OriginMCP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, _ := New(root).List()
+	if len(list) != 1 || list[0].ID != id || !list[0].Running() {
+		t.Fatalf("running record: %+v", list)
+	}
+	if list[0].Origin != OriginMCP || list[0].PID != os.Getpid() || list[0].Exe == "" || list[0].Version == "" {
+		t.Errorf("provenance: %+v", list[0])
+	}
+	finish(nil, "started")
+	got, err := New(root).Get(id)
+	if err != nil || got.State != Succeeded || got.Output != "started" || got.FinishedAt == nil {
+		t.Fatalf("finished record: %+v %v", got, err)
+	}
+}
+
+func TestRecorderRecordsAFailure(t *testing.T) {
+	root := t.TempDir()
+	id, finish, err := NewRecorder(root).Begin("stop", "inst-1", "日本-01", OriginCLI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(errors.New("boom"), "output")
+	got, _ := New(root).Get(id)
+	if got.State != Failed || got.Error != "boom" || got.Phase != "failed" {
+		t.Fatalf("failed record: %+v", got)
+	}
+}
+
+func TestForeignRunningOnlyBlocksForALiveProcess(t *testing.T) {
+	store := New(t.TempDir())
+	live := newOperation(t, Running, time.Now())
+	live.InstanceID, live.Origin, live.PID = "inst-1", OriginMCP, os.Getpid()
+	gone := newOperation(t, Running, time.Now())
+	gone.InstanceID, gone.Origin, gone.PID = "inst-1", OriginCLI, deadPID(t)
+	own := newOperation(t, Running, time.Now())
+	own.InstanceID, own.Origin, own.PID = "inst-1", OriginHub, os.Getpid()
+	for _, op := range []Operation{live, gone, own} {
+		if err := store.Create(op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	op, blocked, err := store.ForeignRunning("inst-1", OriginHub)
+	if err != nil || !blocked || op.ID != live.ID {
+		t.Fatalf("live foreign job: %+v %v %v", op, blocked, err)
+	}
+	// From MCP's side the live Hub job is the foreign one; its own job is not.
+	op, blocked, err = store.ForeignRunning("inst-1", OriginMCP)
+	if err != nil || !blocked || op.ID != own.ID {
+		t.Fatalf("live Hub job seen from MCP: %+v %v %v", op, blocked, err)
+	}
+	if _, blocked, _ := store.ForeignRunning("inst-2", OriginHub); blocked {
+		t.Error("another instance must not block")
+	}
+	alone := New(t.TempDir())
+	only := newOperation(t, Running, time.Now())
+	only.InstanceID, only.Origin, only.PID = "inst-3", OriginMCP, os.Getpid()
+	if err := alone.Create(only); err != nil {
+		t.Fatal(err)
+	}
+	if _, blocked, _ := alone.ForeignRunning("inst-3", OriginMCP); blocked {
+		t.Error("the origin's own job must not block it")
+	}
+}
+
+func TestInterruptUnfinishedLeavesALiveForeignJobAlone(t *testing.T) {
+	store := New(t.TempDir())
+	live := newOperation(t, Running, time.Now())
+	live.Origin, live.PID = OriginMCP, os.Getpid()
+	gone := newOperation(t, Running, time.Now())
+	gone.Origin, gone.PID = OriginCLI, deadPID(t)
+	hubJob := newOperation(t, Running, time.Now())
+	hubJob.Origin, hubJob.PID = OriginHub, os.Getpid()
+	for _, op := range []Operation{live, gone, hubJob} {
+		if err := store.Create(op); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := store.InterruptUnfinished("hub restarted")
+	if err != nil || n != 2 {
+		t.Fatalf("interrupted %d records: %v", n, err)
+	}
+	if got, _ := store.Get(live.ID); got.State != Running {
+		t.Errorf("a live MCP job was interrupted: %+v", got)
+	}
+	if got, _ := store.Get(gone.ID); got.State != Interrupted {
+		t.Errorf("a dead CLI job was kept: %+v", got)
+	}
+	if got, _ := store.Get(hubJob.ID); got.State != Interrupted {
+		t.Errorf("the Hub's own job was kept: %+v", got)
 	}
 }

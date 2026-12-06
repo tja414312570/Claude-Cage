@@ -127,8 +127,11 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 					continue
 				}
 			}
-			if err := s.Instances.Delete(ctx, inst.ID); err != nil {
-				failed = append(failed, batchDeleteFailure{Instance: inst.ID, Name: inst.Name, Error: err.Error()})
+			finish := s.beginRecord("delete", inst)
+			deleteErr := s.Instances.Delete(ctx, inst.ID)
+			endRecord(finish, deleteErr, out.String())
+			if deleteErr != nil {
+				failed = append(failed, batchDeleteFailure{Instance: inst.ID, Name: inst.Name, Error: deleteErr.Error()})
 				continue
 			}
 			deleted = append(deleted, batchDeleted{ID: inst.ID, Name: inst.Name})
@@ -136,16 +139,16 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 		return jsonResult(map[string]any{"deleted": deleted, "failed": failed})
 	})
 	for _, action := range []struct {
-		name, description string
-		run               func(context.Context, string, io.Writer, io.Writer) error
+		name, kind, description string
+		run                     func(context.Context, string, io.Writer, io.Writer) error
 	}{
-		{"instance_batch_start", "Start several instances, waiting for each environment to become ready. A failure does not stop the others.", func(ctx context.Context, sel string, out, errOut io.Writer) error {
+		{"instance_batch_start", "start", "Start several instances, waiting for each environment to become ready. A failure does not stop the others.", func(ctx context.Context, sel string, out, errOut io.Writer) error {
 			return s.Instances.Start(ctx, sel, out, errOut)
 		}},
-		{"instance_batch_stop", "Stop several instances. A failure does not stop the others.", func(ctx context.Context, sel string, out, errOut io.Writer) error {
+		{"instance_batch_stop", "stop", "Stop several instances. A failure does not stop the others.", func(ctx context.Context, sel string, out, errOut io.Writer) error {
 			return s.Instances.Stop(ctx, sel, out, errOut)
 		}},
-		{"instance_batch_restart", "Restart several instances. A failure does not stop the others.", func(ctx context.Context, sel string, out, errOut io.Writer) error {
+		{"instance_batch_restart", "restart", "Restart several instances. A failure does not stop the others.", func(ctx context.Context, sel string, out, errOut io.Writer) error {
 			return s.Instances.Restart(ctx, sel, out, errOut)
 		}},
 	} {
@@ -164,8 +167,11 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 						continue
 					}
 					var output strings.Builder
-					if err = action.run(ctx, inst.ID, &output, &output); err != nil {
-						failed = append(failed, batchDeleteFailure{Instance: inst.ID, Name: inst.Name, Error: fmt.Sprintf("%v\n%s", err, tail(output.String(), 500))})
+					finish := s.beginRecord(action.kind, inst)
+					runErr := action.run(ctx, inst.ID, &output, &output)
+					endRecord(finish, runErr, output.String())
+					if runErr != nil {
+						failed = append(failed, batchDeleteFailure{Instance: inst.ID, Name: inst.Name, Error: fmt.Sprintf("%v\n%s", runErr, tail(output.String(), 500))})
 						continue
 					}
 					completed = append(completed, map[string]string{"instance": inst.ID, "name": inst.Name})

@@ -61,26 +61,11 @@ func (s *Server) operations() *operationRunner {
 	return s.ops
 }
 
-func operationMessage(kind string) string {
-	switch kind {
-	case "start":
-		return "正在启动实例…"
-	case "stop":
-		return "正在停止实例…"
-	case "restart":
-		return "正在重启实例…"
-	case "clone":
-		return "正在复制实例…"
-	case "delete":
-		return "正在删除实例…"
-	case "reinitialize":
-		return "正在重新初始化实例…"
-	}
-	return "正在处理…"
-}
+func operationMessage(kind string) string { return operations.KindMessage(kind) }
 
 // begin records and starts one operation. It refuses a second job on the
-// same instance; the per-instance file lock in instances also protects
+// same instance, whether this Hub or another Cage process (MCP, the command
+// line) started it; the per-instance file lock in instances also protects
 // other Cage processes.
 func (r *operationRunner) begin(parent context.Context, inst instances.Instance, kind string) (*instanceOp, context.Context, func(error, string), error) {
 	id, err := operations.NewID()
@@ -95,12 +80,17 @@ func (r *operationRunner) begin(parent context.Context, inst instances.Instance,
 		}
 		delete(r.instance, inst.ID)
 	}
+	if foreign, live, err := r.store.ForeignRunning(inst.ID, operations.OriginHub); err == nil && live {
+		_ = foreign
+		return nil, nil, nil, errOperationRunning
+	}
 	now := time.Now().UTC()
 	record := operations.Operation{
 		ID: id, Kind: kind, InstanceID: inst.ID, InstanceName: inst.Name,
 		State: operations.Running, Phase: "running", Message: operationMessage(kind),
 		CreatedAt: now, StartedAt: &now,
 	}
+	record.Provenance(operations.OriginHub)
 	if err := r.store.Create(record); err != nil {
 		return nil, nil, nil, err
 	}

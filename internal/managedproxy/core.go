@@ -354,12 +354,25 @@ func launchdStartArgs(uid int, label, plist string) (bootstrap, kickstart []stri
 	return []string{"bootstrap", domain, plist}, []string{"kickstart", domain + "/" + label}
 }
 func servicePath(profile string) string { return filepath.Join(Dir(profile), "managed-service.plist") }
+
+// Stop shuts this profile's own core down. A bound instance leaves the shared
+// core and its ports alone: other instances use them, and the port stays open
+// for this one.
 func Stop(profile string) error {
-	// Stopping a bound instance leaves the shared core and its ports alone:
-	// other instances use them, and the port stays open for this one.
 	if _, bound, err := ReadBinding(profile); err != nil || bound {
 		return err
 	}
+	release, err := lockCore(profile)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return stopCore(profile)
+}
+
+// stopCore is Stop without the cross-process lock, for callers that already
+// hold it.
+func stopCore(profile string) error {
 	if runtime.GOOS == "windows" {
 		return stopWindowsCore(profile)
 	}
@@ -381,6 +394,8 @@ func Stop(profile string) error {
 	}
 	return nil
 }
+// Start runs this profile's core. A bound instance only checks that the
+// shared core of proxy management runs; it never starts one of its own.
 func Start(ctx context.Context, profile string, s Store) error {
 	if p, ok := s.Bound(); ok {
 		// The shared core belongs to proxy management; an instance only uses it.
@@ -392,6 +407,17 @@ func Start(ctx context.Context, profile string, s Store) error {
 		}
 		return nil
 	}
+	release, err := lockCore(profile)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return startCore(ctx, profile, s)
+}
+
+// startCore is Start without the cross-process lock, for callers that already
+// hold it.
+func startCore(ctx context.Context, profile string, s Store) error {
 	if s.Hub {
 		// The shared core has no route of its own: its listeners are.
 		if err := s.validateHub(); err != nil {
@@ -423,7 +449,7 @@ func Start(ctx context.Context, profile string, s Store) error {
 	if err := Validate(ctx, profile, s); err != nil {
 		return err
 	}
-	if err := Stop(profile); err != nil {
+	if err := stopCore(profile); err != nil {
 		return err
 	}
 	// Never attach to or kill an unknown listener, even if it uses our port.
@@ -483,15 +509,15 @@ func Start(ctx context.Context, profile string, s Store) error {
 	for {
 		select {
 		case <-ctx.Done():
-			_ = Stop(profile)
+			_ = stopCore(profile)
 			return ctx.Err()
 		case <-deadline.C:
-			_ = Stop(profile)
+			_ = stopCore(profile)
 			return errors.New("代理核心启动超时，请查看私有代理日志")
 		case <-ticker.C:
 			if Running(ctx, profile, s) {
 				if err = os.Chmod(Socket(profile), 0600); err != nil {
-					_ = Stop(profile)
+					_ = stopCore(profile)
 					return err
 				}
 				return nil
