@@ -4,6 +4,7 @@ import { activeInterfaceLanguage, useTranslation } from "../interface-language.m
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { formatBytes } from "../instances-model.mjs";
 import { hubApi } from "./api.mjs";
+import { usePageShown } from "./page-cache.mjs";
 
 const CJK = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
 const LIST_LINE = /^\s*([-*•·+>]|\d{1,3}[.)、]|[a-zA-Z][.)])\s/;
@@ -96,7 +97,7 @@ function renderMailBody(text) {
   });
 }
 
-export function MailPage() {
+export function MailPage({ active = true }) {
   const tr = useTranslation();
   const [data, setData] = useState(null);
   const [account, setAccount] = useState("");
@@ -129,6 +130,12 @@ export function MailPage() {
     }
   }, []);
 
+  const fetchMessages = useCallback(async (accountID, search) => {
+    const params = new URLSearchParams({ account: accountID, limit: "30" });
+    if (search.trim()) params.set("q", search.trim());
+    return hubApi(`/mail/messages?${params}`);
+  }, []);
+
   const loadMessages = useCallback(async (accountID = account, search = query) => {
     if (!accountID) {
       setMessages([]);
@@ -139,9 +146,7 @@ export function MailPage() {
     setError("");
     setSelected(null);
     try {
-      const params = new URLSearchParams({ account: accountID, limit: "30" });
-      if (search.trim()) params.set("q", search.trim());
-      const reply = await hubApi(`/mail/messages?${params}`);
+      const reply = await fetchMessages(accountID, search);
       if (!mounted.current) return;
       setMessages(reply.messages || []);
       setMailbox({ total: reply.total || 0, unseen: reply.unseen || 0 });
@@ -150,7 +155,23 @@ export function MailPage() {
     } finally {
       if (mounted.current) setLoading("");
     }
-  }, [account, query]);
+  }, [account, query, fetchMessages]);
+
+  // Coming back to the page reloads the accounts and the open list without the
+  // loading state, so the messages and the open message stay where they were.
+  usePageShown(active, async () => {
+    const reply = await loadAccounts();
+    const id = reply?.accounts.some(item => item.id === account) ? account : reply?.accounts[0]?.id || "";
+    if (!id) return;
+    try {
+      const list = await fetchMessages(id, query);
+      if (!mounted.current) return;
+      setMessages(list.messages || []);
+      setMailbox({ total: list.total || 0, unseen: list.unseen || 0 });
+    } catch (e) {
+      if (mounted.current) setError(e.message);
+    }
+  });
 
   useEffect(() => {
     mounted.current = true;

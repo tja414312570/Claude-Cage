@@ -4,6 +4,7 @@ import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { translate } from "../message-catalog.mjs";
 import { hubApi } from "./api.mjs";
+import { usePageShown } from "./page-cache.mjs";
 import "./apps.css";
 
 const tabs = [["installed", "已安装"], ["catalog", "离线市场"], ["runs", "运行记录"], ["ai", "AI 服务"]];
@@ -478,7 +479,7 @@ function ProvidersTab() {
   );
 }
 
-export function AppsPage({ initialTab }) {
+export function AppsPage({ initialTab, active = true }) {
   const tr = useTranslation();
   const [tab, setTab] = useState(tabs.some(([id]) => id === initialTab) ? initialTab : "installed");
   const [data, setData] = useState(null), [error, setError] = useState(""), [notice, setNotice] = useState("");
@@ -503,6 +504,7 @@ export function AppsPage({ initialTab }) {
     }
   }, []);
   useEffect(() => { load(); }, [load]);
+  usePageShown(active, load);
   const go = next => {
     setTab(next);
     setRunId("");

@@ -18,6 +18,9 @@ body { background: var(--chrome); color: var(--ink); font-family: system-ui, -ap
 .hub-header { flex: 0 0 48px; height: 48px; display: flex; align-items: center; padding: 0 24px; border-bottom: 1px solid var(--line); }
 .hub-header h1 { margin: 0; font-size: 16px; }
 .hub-content { flex: 1 1 auto; min-height: 0; padding: 0 24px 24px; overflow: auto; }
+/* Every opened page stays mounted so switching back needs no loading; only the
+   active one is shown. */
+.hub-page[hidden] { display: none; }
 .hub-panel { width: 100%; max-width: none; margin-inline: auto; container-type: inline-size; display: flex; flex-direction: column; gap: 16px; }
 .hub-panel > :first-child { margin-top: 24px; }
 .hub-intro, .hub-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }

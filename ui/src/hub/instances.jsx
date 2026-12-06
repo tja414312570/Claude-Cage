@@ -303,7 +303,7 @@ function AppsPanel({ item, apps, loading, error, onLoad, onOpenDesktop }) {
   );
 }
 
-export function InstancesPage({ onProxies }) {
+export function InstancesPage({ onProxies, active = true }) {
   const tr = useTranslation();
   const visible = useWindowVisibility();
   const [items, setItems] = useState(null), [proxies, setProxies] = useState([]);
@@ -379,7 +379,8 @@ export function InstancesPage({ onProxies }) {
 
   useEffect(() => () => { mounted.current = false; }, []);
   useEffect(() => {
-    if (!visible) return undefined;
+    // A hidden page does not poll; coming back to it reads the list at once.
+    if (!visible || !active) return undefined;
     let stopped = false, timer;
     const run = async () => {
       await load();
@@ -387,7 +388,7 @@ export function InstancesPage({ onProxies }) {
     };
     run();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [visible, load]);
+  }, [visible, active, load]);
   useEffect(() => {
     const available = proxies.some(proxy => proxy.id === newProxy && !proxy.problem);
     if (creating && !available && proxies.length) setNewProxy(suggestedProxy(proxies));

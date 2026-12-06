@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Copy, LoaderCircle, Play, Square } from "lucide-react";
 import { languages, useTranslation } from "../interface-language.mjs";
 import { hubApi } from "./api.mjs";
+import { usePageShown } from "./page-cache.mjs";
 import { BaseProgress, useBase } from "./base-setup";
 
 // BaseSection is the base environment every instance is copied from: its
@@ -49,7 +50,7 @@ function BaseSection() {
   );
 }
 
-function MCPSection() {
+function MCPSection({ active = true }) {
   const tr = useTranslation();
   const [mcp, setMcp] = useState(null);
   const [busy, setBusy] = useState("");
@@ -57,6 +58,8 @@ function MCPSection() {
   const [copied, setCopied] = useState("");
   const config = mcp ? JSON.stringify(mcp.config, null, 2) : "";
   useEffect(() => {
+    // A hidden page does not poll; coming back to it reads the state at once.
+    if (!active) return undefined;
     let alive = true;
     const pull = () => hubApi("/mcp")
       .then(value => { if (alive) { setMcp(value); setError(""); } })
@@ -64,7 +67,7 @@ function MCPSection() {
     pull();
     const timer = setInterval(pull, 5000);
     return () => { alive = false; clearInterval(timer); };
-  }, []);
+  }, [active]);
   const act = async action => {
     setBusy(action);
     setError("");
@@ -184,27 +187,32 @@ function DoctorSection() {
 
 // LogsSection shows the Hub's own diagnostic records. They are redacted
 // before they are written, so they are safe to read here.
-function LogsSection() {
+function LogsSection({ active = true }) {
   const tr = useTranslation();
   const [events, setEvents] = useState([]);
   const [level, setLevel] = useState("");
   const [retention, setRetention] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const load = async (nextLevel = level) => {
-    setLoading(true);
-    setError("");
+  const load = async (nextLevel = level, quiet = false) => {
+    if (!quiet) {
+      setLoading(true);
+      setError("");
+    }
     try {
       const data = await hubApi(nextLevel ? `/logs?level=${nextLevel}` : "/logs");
       setEvents(data.events || []);
       setRetention(data.retention_days || 0);
+      if (quiet) setError("");
     } catch (e) {
       setError(e.message);
     } finally {
-      setLoading(false);
+      if (!quiet) setLoading(false);
     }
   };
   useEffect(() => { load(""); }, []);
+  // Coming back to the page reads the records again behind what is shown.
+  usePageShown(active, () => { load(level, true); });
   return (
     <section className="hub-section">
       <div className="hub-section-heading">
@@ -240,7 +248,7 @@ function LogsSection() {
   );
 }
 
-export function SystemPage({ hub, onLanguage }) {
+export function SystemPage({ hub, onLanguage, active = true }) {
   const tr = useTranslation();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -285,9 +293,9 @@ export function SystemPage({ hub, onLanguage }) {
         <p className="field-help">Hub global paths and default compute resources.</p>
       </section>
       <BaseSection />
-      <MCPSection />
+      <MCPSection active={active} />
       <DoctorSection />
-      <LogsSection />
+      <LogsSection active={active} />
       <section className="hub-section">
         <h2>{tr("关于")}</h2>
         <dl className="hub-facts">

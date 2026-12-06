@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity, Blocks, KeyRound, Layers, Mail, Network, Settings } from "lucide-react";
 import { applyInterfaceLanguage, prepareInterfaceLanguage, useTranslation } from "../interface-language.mjs";
@@ -58,17 +58,34 @@ function Hub() {
   const [later, setLater] = useState(() => sessionStorage.getItem("cage-hub-setup-later") === "1");
   const [forceSetup, setForceSetup] = useState(false);
   const { menus, ready: menusReady } = useAppMenus();
+  const activeKey = page === "app-menu" && appMenu ? `app-menu/${appMenu.app}/${appMenu.menu}` : page;
+  const [visited, setVisited] = useState(() => [activeKey]);
+  useEffect(() => {
+    setVisited(list => (list.includes(activeKey) ? list : [...list, activeKey]));
+  }, [activeKey]);
+  // The content area scrolls as a whole, so each page's position is kept and
+  // put back when it becomes visible again.
+  const contentRef = useRef(null);
+  const scrollRef = useRef({});
+  const saveScroll = () => {
+    if (contentRef.current) scrollRef.current[activeKey] = contentRef.current.scrollTop;
+  };
+  useEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = scrollRef.current[activeKey] || 0;
+  }, [activeKey]);
   const menuLabel = useMemo(
     () => appMenu ? menus.find(m => m.app === appMenu.app && m.id === appMenu.menu)?.title || appMenu.menu : "",
     [appMenu, menus],
   );
   const navigate = (nextPage, nextSubpage = "") => {
+    saveScroll();
     setPage(nextPage);
     setSubpage(nextSubpage);
     setAppMenu(null);
     history.pushState(null, "", `#${nextPage}${nextSubpage ? `/${nextSubpage}` : ""}`);
   };
   const navigateToMenu = (app, menu) => {
+    saveScroll();
     setPage("app-menu");
     setAppMenu({ app, menu });
     history.pushState(null, "", `#app-menu/${encodeURIComponent(app)}/${encodeURIComponent(menu)}`);
@@ -103,6 +120,7 @@ function Hub() {
   useEffect(() => {
     const sync = () => {
       const route = routeFromLocation();
+      saveScroll();
       setPage(route.page);
       setSubpage(route.subpage);
       setAppMenu(route.page === "app-menu" ? { app: route.app, menu: route.menu } : null);
@@ -133,6 +151,24 @@ function Hub() {
       onLater={() => { sessionStorage.setItem("cage-hub-setup-later", "1"); setLater(true); setForceSetup(false); }}
     />;
   }
+  // Every page that has been opened stays mounted; only the active one is
+  // shown, and it is told when it becomes visible again so it can refresh.
+  const renderPage = (key, active) => {
+    if (key.startsWith("app-menu/")) {
+      const [, app, menu] = key.split("/");
+      return <AppMenuPage app={app} menu={menu} active={active} />;
+    }
+    switch (key) {
+      case "instances": return <InstancesPage active={active} onProxies={() => navigate("proxies")} />;
+      case "mail": return <MailPage active={active} />;
+      case "apps": return <AppsPage active={active} initialTab={subpage} />;
+      case "operations": return <OperationsPage active={active} />;
+      case "proxies": return <ProxiesPage active={active} initialTab={subpage} storageRoot={hub?.root || ""} />;
+      case "vault": return <VaultPage active={active} />;
+      case "system": return <SystemPage active={active} hub={hub} onLanguage={async info => { await applyLanguage(info); setHub(info); }} />;
+      default: return null;
+    }
+  };
   return (
     <div className="hub">
       <div className="hub-frame">
@@ -159,21 +195,16 @@ function Hub() {
       <div className="hub-body">
       <main className="hub-main" aria-labelledby="hub-title">
         <header className="hub-header"><h1 id="hub-title">{page === "app-menu" ? tr(menuLabel) : labels[page]}</h1></header>
-        <div className="hub-content">
-          {page === "app-menu" && appMenu && <AppMenuPage app={appMenu.app} menu={appMenu.menu} />}
+        <div className="hub-content" ref={contentRef}>
           {page === "instances" && !hub?.base_ready && (
             <div className="hub-panel"><div className="hub-callout">
               <span>{tr("基础环境尚未准备好。实例要从基础环境复制系统和软件，请先完成首次设置。")}</span>
               <button className="primary" onClick={() => { sessionStorage.removeItem("cage-hub-setup-later"); setLater(false); setForceSetup(true); }}>{tr("继续首次设置")}</button>
             </div></div>
           )}
-          {page === "instances" && <InstancesPage onProxies={() => navigate("proxies")} />}
-          {page === "mail" && <MailPage />}
-          {page === "apps" && <AppsPage initialTab={subpage} />}
-          {page === "operations" && <OperationsPage />}
-          {page === "proxies" && <ProxiesPage initialTab={subpage} storageRoot={hub?.root || ""} />}
-          {page === "vault" && <VaultPage />}
-          {page === "system" && <SystemPage hub={hub} onLanguage={async info => { await applyLanguage(info); setHub(info); }} />}
+          {visited.map(key => (
+            <div key={key} className="hub-page" hidden={key !== activeKey}>{renderPage(key, key === activeKey)}</div>
+          ))}
         </div>
       </main>
       </div>

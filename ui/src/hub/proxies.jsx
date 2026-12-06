@@ -21,7 +21,7 @@ function storedNodeDelays(root) {
   }
 }
 
-export function ProxiesPage({ initialTab = "", storageRoot = "" }) {
+export function ProxiesPage({ initialTab = "", storageRoot = "", active = true }) {
   const tr = useTranslation();
   const visible = useWindowVisibility();
   const [status, setStatus] = useState(null);
@@ -45,11 +45,12 @@ export function ProxiesPage({ initialTab = "", storageRoot = "" }) {
   }, [tr]);
   useEffect(() => () => { mounted.current = false; }, []);
   useEffect(() => {
-    if (!visible) return undefined;
+    // A hidden page does not poll; coming back to it reads the status at once.
+    if (!visible || !active) return undefined;
     load();
     const timer = setInterval(load, 8000);
     return () => clearInterval(timer);
-  }, [visible, load]);
+  }, [visible, active, load]);
   useEffect(() => {
     if (tabs.some(([id]) => id === initialTab)) setTab(initialTab);
   }, [initialTab]);

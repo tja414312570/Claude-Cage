@@ -43,7 +43,7 @@ const stateLabels = {
   interrupted: "已中断",
 };
 
-export function OperationsPage() {
+export function OperationsPage({ active = true }) {
   const tr = useTranslation();
   const [operations, setOperations] = useState(null), [error, setError] = useState(""), [busy, setBusy] = useState("");
   const [stateFilter, setStateFilter] = useState(""), [instanceFilter, setInstanceFilter] = useState("");
@@ -59,6 +59,8 @@ export function OperationsPage() {
   }, []);
 
   useEffect(() => {
+    // A hidden page does not poll; coming back to it reads the list at once.
+    if (!active) return undefined;
     let live = true, timer;
     const run = async () => {
       if (!live) return;
@@ -67,7 +69,7 @@ export function OperationsPage() {
     };
     run();
     return () => { live = false; clearTimeout(timer); };
-  }, [load]);
+  }, [active, load]);
 
   const cancel = async id => {
     setBusy(id);

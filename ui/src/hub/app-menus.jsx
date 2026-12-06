@@ -3,6 +3,7 @@ import { Check, Copy, Database, Eye, EyeOff, FileText, KeyRound, Mail, Pencil, P
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
+import { usePageShown } from "./page-cache.mjs";
 import "./app-menus.css";
 
 // Menus an app adds to the Hub (contributes.menus in app.json). The Hub polls
@@ -198,7 +199,7 @@ function RecordForm({ columns, form, setForm, title, onSubmit, onCancel, busy })
 
 // AppMenuPage shows one menu's records from the app's own store and lets the
 // person add, change and remove them; the app's code never runs here.
-export function AppMenuPage({ app, menu }) {
+export function AppMenuPage({ app, menu, active = true }) {
   const tr = useTranslation();
   const [state, setState] = useState({ loading: true, data: null, error: "" });
   const [query, setQuery] = useState("");
@@ -219,14 +220,16 @@ export function AppMenuPage({ app, menu }) {
   }, [app, menu]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { setQuery(""); setForm(null); setDetail(null); setError(""); setNotice(""); }, [app, menu]);
+  // Coming back to the menu shows what is already there and refreshes behind it.
+  usePageShown(active, load);
   // A menu may be bringing its records up to date; keep reading until the run
   // it started is over.
   const refreshing = state.data?.refreshing || "";
   useEffect(() => {
-    if (!refreshing) return;
+    if (!active || !refreshing) return;
     const timer = setInterval(load, 2000);
     return () => clearInterval(timer);
-  }, [refreshing, load]);
+  }, [active, refreshing, load]);
 
   const columns = state.data?.view.columns || [];
   const visible = useMemo(() => columns.filter(c => !c.hidden), [columns]);

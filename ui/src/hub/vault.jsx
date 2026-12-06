@@ -3,8 +3,9 @@ import { Copy, Eye, EyeOff, Pencil, Plus, Trash2 } from "lucide-react";
 import { activeInterfaceLanguage, useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
+import { usePageShown } from "./page-cache.mjs";
 
-export function VaultPage() {
+export function VaultPage({ active = true }) {
   const tr = useTranslation();
   const [data, setData] = useState(null), [error, setError] = useState(""), [readError, setReadError] = useState(""), [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
@@ -26,6 +27,7 @@ export function VaultPage() {
     }
   }, []);
   useEffect(() => { load(); return () => { mounted.current = false; }; }, [load]);
+  usePageShown(active, load);
 
   const act = async (key, body, done) => {
     setBusy(key); setError(""); setNotice("");
