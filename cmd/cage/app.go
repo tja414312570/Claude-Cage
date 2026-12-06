@@ -23,6 +23,8 @@ const appHelp = `cage app   Hub applications: scripts that drive instances and t
       --action ID         The action to run (needed when the app has several)
       --input KEY=VALUE   An input; VALUE is JSON when it parses, text otherwise.
                           Repeat for more, e.g. --input targets='["cage-01"]'
+  cage app schedule COMMAND             Automations of the running Hub; see
+                          cage app schedule help
   An installed app runs only after its permissions are confirmed in the Hub.
   A folder runs straight from disk for development, with the permissions its
   app.json declares. Runs appear in the Hub's run list after it restarts.
@@ -45,6 +47,8 @@ func runApp(args []string, stdout, stderr io.Writer) int {
 	m, _ := hubserver.Managers(root, "")
 	e := hubserver.NewApps(ctx, root, "", m)
 	switch args[0] {
+	case "schedule":
+		return runAppSchedule(ctx, root, args[1:], stdout, stderr)
 	case "link":
 		if len(args) != 2 {
 			fmt.Fprintln(stderr, "Usage: cage app link <folder>")

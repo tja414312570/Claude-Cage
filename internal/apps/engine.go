@@ -105,6 +105,12 @@ type Engine struct {
 	refreshing    map[string]string
 	refreshedAt   map[string]time.Time
 	refreshErrors map[string]string
+
+	// done holds one channel per running run, closed when the run ends.
+	// OnRunFinished is called with a copy of the finished run, outside the
+	// lock; automation uses it instead of polling.
+	done         map[string]chan struct{}
+	OnRunFinished func(Run)
 }
 
 // New makes an engine. base ends every run when it is done.
@@ -205,12 +211,23 @@ type Run struct {
 	// Status is what a running app says it is doing or waiting for
 	// (cage.status); the app window shows it prominently.
 	Status string `json:"status,omitempty"`
+	// Trigger names the automation that started this run; a run the person
+	// started has none.
+	Trigger *TriggerRef `json:"trigger,omitempty"`
 
 	cancel   context.CancelFunc
 	logs     []LogEntry
 	secrets  []string
 	logFile  *os.File
 	logBytes int64
+}
+
+// TriggerRef says which automation started a run.
+type TriggerRef struct {
+	Type    string `json:"type"`
+	ID      string `json:"id"`
+	Name    string `json:"name,omitempty"`
+	Attempt int    `json:"attempt,omitempty"`
 }
 
 // RunSummary is a run without its logs.
@@ -443,6 +460,16 @@ func (e *Engine) appBusyLocked(name string) bool {
 
 // StartRun starts an installed, enabled and granted app's action.
 func (e *Engine) StartRun(name, actionID string, inputs map[string]any) (Run, error) {
+	return e.startRun(name, actionID, inputs, nil)
+}
+
+// StartTriggeredRun starts an action on behalf of an automation trigger, so
+// the run records what started it.
+func (e *Engine) StartTriggeredRun(name, actionID string, inputs map[string]any, trigger TriggerRef) (Run, error) {
+	return e.startRun(name, actionID, inputs, &trigger)
+}
+
+func (e *Engine) startRun(name, actionID string, inputs map[string]any, trigger *TriggerRef) (Run, error) {
 	if err := e.reserveStart(name); err != nil {
 		return Run{}, err
 	}
@@ -475,7 +502,7 @@ func (e *Engine) StartRun(name, actionID string, inputs map[string]any) (Run, er
 			}
 		}
 	}
-	return e.start(m, dir, actionID, inputs)
+	return e.start(m, dir, actionID, inputs, trigger)
 }
 
 // RunFolder runs an action straight from a folder, for `cage app run`
@@ -489,10 +516,10 @@ func (e *Engine) RunFolder(dir, actionID string, inputs map[string]any) (Run, er
 		return Run{}, err
 	}
 	defer e.releaseStart(m.Name)
-	return e.start(m, dir, actionID, inputs)
+	return e.start(m, dir, actionID, inputs, nil)
 }
 
-func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any) (Run, error) {
+func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, trigger *TriggerRef) (Run, error) {
 	action, err := m.Action(actionID)
 	if err != nil {
 		return Run{}, err
@@ -530,7 +557,7 @@ func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any) (
 	r := &Run{
 		ID: newID(), App: m.Name, AppTitle: m.Title(), Version: m.Version, Action: action.ID, ActionTitle: action.Title,
 		Inputs: inputs, State: StateRunning, Started: time.Now().UTC(), Steps: []Step{}, Artifacts: []Artifact{},
-		Instances: []string{}, cancel: cancel, logs: []LogEntry{},
+		Instances: []string{}, cancel: cancel, logs: []LogEntry{}, Trigger: trigger,
 	}
 	for _, v := range secrets {
 		addSecret(r, v)
@@ -559,6 +586,10 @@ func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any) (
 		return Run{}, fmt.Errorf("无法保存运行记录：%w", err)
 	}
 	e.runs[r.ID] = r
+	if e.done == nil {
+		e.done = map[string]chan struct{}{}
+	}
+	e.done[r.ID] = make(chan struct{})
 	snapshot := *r
 	e.mu.Unlock()
 
@@ -787,38 +818,67 @@ func (e *Engine) step(r *Run, m message) {
 
 func (e *Engine) finish(r *Run, result json.RawMessage, errText, stack, state string) {
 	e.mu.Lock()
+	ended := r.State == StateRunning
+	if ended {
+		r.State = state
+		r.Ended = time.Now().UTC()
+		r.Status = ""
+		r.Error = limitText(e.redactRun(r, errText), 16<<10)
+		r.Stack = limitText(e.redactRun(r, stack), 64<<10)
+		if result != nil {
+			r.Result = json.RawMessage(e.redactRun(r, string(result)))
+		}
+		for i := range r.Steps {
+			if r.Steps[i].State == StateRunning {
+				r.Steps[i].State = StateFailed
+				r.Steps[i].Ended = r.Ended
+			}
+		}
+		for inst, owner := range e.locks {
+			if owner == r.ID {
+				delete(e.locks, inst)
+			}
+		}
+		if r.logFile != nil {
+			_ = r.logFile.Close()
+			r.logFile = nil
+		}
+		_ = writeJSONFile(e.dir("runs", r.ID, "run.json"), r)
+		r.logs = nil
+		r.secrets = nil
+		r.cancel = nil
+		e.prune()
+	}
+	done := e.done[r.ID]
+	delete(e.done, r.ID)
+	snapshot := *r
+	hook := e.OnRunFinished
+	e.mu.Unlock()
+	// Waiters and automation are told after the lock is gone, so a hook may
+	// start another run.
+	if done != nil {
+		close(done)
+	}
+	if ended && hook != nil {
+		hook(snapshot)
+	}
+}
+
+// Done returns a channel that is closed when the run ends. A run that has
+// already ended gives a closed channel; an id that is not a run is an error.
+func (e *Engine) Done(id string) (<-chan struct{}, error) {
+	e.mu.Lock()
 	defer e.mu.Unlock()
-	if r.State != StateRunning {
-		return
+	e.load()
+	if ch, ok := e.done[id]; ok {
+		return ch, nil
 	}
-	r.State = state
-	r.Ended = time.Now().UTC()
-	r.Status = ""
-	r.Error = limitText(e.redactRun(r, errText), 16<<10)
-	r.Stack = limitText(e.redactRun(r, stack), 64<<10)
-	if result != nil {
-		r.Result = json.RawMessage(e.redactRun(r, string(result)))
+	if r, ok := e.runs[id]; ok && r.State != StateRunning {
+		closed := make(chan struct{})
+		close(closed)
+		return closed, nil
 	}
-	for i := range r.Steps {
-		if r.Steps[i].State == StateRunning {
-			r.Steps[i].State = StateFailed
-			r.Steps[i].Ended = r.Ended
-		}
-	}
-	for inst, owner := range e.locks {
-		if owner == r.ID {
-			delete(e.locks, inst)
-		}
-	}
-	if r.logFile != nil {
-		_ = r.logFile.Close()
-		r.logFile = nil
-	}
-	_ = writeJSONFile(e.dir("runs", r.ID, "run.json"), r)
-	r.logs = nil
-	r.secrets = nil
-	r.cancel = nil
-	e.prune()
+	return nil, fmt.Errorf("没有运行“%s”", id)
 }
 
 // Wait blocks until a run ends and returns it. `cage app run` uses it.

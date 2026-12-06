@@ -4282,5 +4282,19 @@
   "分组名称": "Nombre del grupo",
   "设分组": "Definir grupo",
   "标签，用逗号分隔": "Etiquetas separadas por comas",
-  "设标签": "Definir etiquetas"
+  "设标签": "Definir etiquetas",
+  "自动化": "Automatización",
+  "定时任务": "Tareas programadas",
+  "事件订阅": "Suscripciones a eventos",
+  "还没有自动化。": "Todavía no hay automatizaciones.",
+  "新建定时任务": "Nueva tarea programada",
+  "应用": "Aplicación",
+  "间隔（分钟）": "Intervalo (minutos)",
+  "每天时间（HH:MM）": "Hora diaria (HH:MM)",
+  "重试次数": "Reintentos",
+  "立即运行": "Ejecutar ahora",
+  "创建": "Crear",
+  "由自动化触发": "Iniciada por automatización",
+  "触发方式": "Modo de activación",
+  "定时运行应用的操作，或在实例与应用运行结束时运行。": "Ejecuta acciones de aplicaciones con un temporizador o cuando termina una instancia o una ejecución."
 }

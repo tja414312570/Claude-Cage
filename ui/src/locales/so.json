@@ -4282,5 +4282,19 @@
   "分组名称": "Magaca kooxda",
   "设分组": "Deji kooxda",
   "标签，用逗号分隔": "Calaamadood oo kooma kala soocan",
-  "设标签": "Deji calaamadaha"
+  "设标签": "Deji calaamadaha",
+  "自动化": "Tooska",
+  "定时任务": "Hawlaha jadwalka",
+  "事件订阅": "Is-diiwaangelinta dhacdooyinka",
+  "还没有自动化。": "Weli toos ma jiro.",
+  "新建定时任务": "Hawl jadwalka cusub",
+  "应用": "Barnaamij",
+  "间隔（分钟）": "Interval (daqiiqado)",
+  "每天时间（HH:MM）": "Waqtiga maalinlaha (HH:MM)",
+  "重试次数": "Tirada isku-dayga",
+  "立即运行": "Hadda ordaji",
+  "创建": "Abuur",
+  "由自动化触发": "Toos ayaa bilaabay",
+  "触发方式": "Habka bilaabista",
+  "定时运行应用的操作，或在实例与应用运行结束时运行。": "Ku ordaji hawlaha barnaamijyada jadwalka ama marka tusaale ama barnaamij dhammaado."
 }

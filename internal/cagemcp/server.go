@@ -177,6 +177,7 @@ func (s *Server) build() *mcp.Server {
 	s.registerWindowTools(server)
 	if s.Root != "" || s.Hub != nil {
 		s.registerHubAppTools(server)
+		s.registerHubAutomationTools(server)
 	}
 	return server
 }

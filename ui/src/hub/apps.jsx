@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { AppWindow as AppWindowIcon, Ban, CheckCircle2, CircleAlert, LoaderCircle, Play, RefreshCw, Trash2, Upload, XCircle } from "lucide-react";
+import { AppWindow as AppWindowIcon, Ban, CheckCircle2, CircleAlert, LoaderCircle, Play, Plus, RefreshCw, Trash2, Upload, XCircle } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { translate } from "../message-catalog.mjs";
@@ -7,7 +7,7 @@ import { hubApi } from "./api.mjs";
 import { usePageShown } from "./page-cache.mjs";
 import "./apps.css";
 
-const tabs = [["installed", "已安装"], ["catalog", "离线市场"], ["runs", "运行记录"], ["ai", "AI 服务"]];
+const tabs = [["installed", "已安装"], ["catalog", "离线市场"], ["runs", "运行记录"], ["automation", "自动化"], ["ai", "AI 服务"]];
 
 const permissionText = {
   "instances.read": "读取实例列表和状态",
@@ -406,12 +406,126 @@ function RunsTab({ openRun }) {
               <span className="hub-item-info">
                 <strong>{r.app_title} · {r.action_title}</strong>
                 <span className="hub-meta">{tr(stateText[r.state] || r.state)} · {new Date(r.started).toLocaleString()} · {seconds(r)}s{r.error ? ` · ${localizeBackendMessage(r.error, tr)}` : ""}</span>
+                {r.trigger && <span className="hub-meta">{tr("由自动化触发")}：{r.trigger.name || r.trigger.id}</span>}
               </span>
             </button>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+// AutomationTab lists what runs an app action without a person: timers and
+// event subscriptions, both kept by the Hub.
+function AutomationTab() {
+  const tr = useTranslation();
+  const [data, setData] = useState(null), [apps, setApps] = useState([]);
+  const [error, setError] = useState(""), [notice, setNotice] = useState("");
+  // form: { name, app, action, type, minutes, at, retries }
+  const [form, setForm] = useState(null);
+  const load = useCallback(async () => {
+    try {
+      const [auto, list] = await Promise.all([hubApi("/automation"), hubApi("/apps")]);
+      setData(auto);
+      setApps((list.apps || []).filter(a => a.enabled && a.granted));
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+  const act = async body => {
+    setError(""); setNotice("");
+    try {
+      await hubApi("/automation", body);
+      await load();
+      setNotice(tr("已保存"));
+      return true;
+    } catch (e) {
+      setError(localizeBackendMessage(e.message, tr));
+      return false;
+    }
+  };
+  const create = async event => {
+    event.preventDefault();
+    if (!form) return;
+    const schedule = {
+      name: form.name.trim(), enabled: true, app: form.app, action: form.action.trim(),
+      trigger: form.type === "daily" ? { type: "daily", at: form.at } : { type: "interval", minutes: Number(form.minutes) || 0 },
+      retry: { max_attempts: Number(form.retries) || 0, backoff_seconds: 60 },
+    };
+    if (await act({ action: "save", kind: "schedule", schedule })) setForm(null);
+  };
+  if (!data) return error
+    ? <p className="hub-error" role="alert">{error}</p>
+    : <p className="field-help"><LoaderCircle size={15} className="spin" /> {tr("正在读取…")}</p>;
+  const schedules = data.schedules || [], subscriptions = data.subscriptions || [];
+  const when = item => item.trigger?.type === "daily"
+    ? `${tr("每天时间（HH:MM）")} ${item.trigger.at}`
+    : `${tr("间隔（分钟）")} ${item.trigger?.minutes}`;
+  const row = (kind, item) => (
+    <li key={`${kind}-${item.id}`} className="hub-item">
+      <div className="hub-item-info">
+        <strong>{item.name}</strong>
+        <span className="hub-meta">
+          {item.app} · {item.action} · {kind === "schedule" ? when(item) : item.event}
+          {item.last_state ? ` · ${tr(stateText[item.last_state] || item.last_state)}` : ""}
+          {item.last_error ? ` · ${localizeBackendMessage(item.last_error, tr)}` : ""}
+        </span>
+      </div>
+      <div className="hub-actions">
+        <button className="quiet-button" onClick={() => act({ action: "run-now", kind, id: item.id })}>{tr("立即运行")}</button>
+        <button className="quiet-button" onClick={() => act({ action: item.enabled ? "disable" : "enable", kind, id: item.id })}>
+          {item.enabled ? tr("停用") : tr("启用")}
+        </button>
+        <button className="icon-button hub-delete" aria-label={tr("删除")} title={tr("删除")} onClick={() => act({ action: "delete", kind, id: item.id })}><Trash2 size={15} /></button>
+      </div>
+    </li>
+  );
+  return (
+    <div className="hub-section">
+      <p className="field-help">{tr("定时运行应用的操作，或在实例与应用运行结束时运行。")}</p>
+      {notice && <p className="hub-notice" role="status">{notice}</p>}
+      {error && <p className="hub-error" role="alert">{error}</p>}
+      <div className="hub-intro-actions">
+        <button className="quiet-button" onClick={() => setForm({ name: "", app: apps[0]?.name || "", action: "", type: "interval", minutes: "60", at: "09:00", retries: "0" })}>
+          <Plus size={14} />{tr("新建定时任务")}
+        </button>
+      </div>
+      {form && (
+        <form className="hub-row-form" onSubmit={create}>
+          <input aria-label={tr("名称")} placeholder={tr("名称")} value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+          <select aria-label={tr("应用")} value={form.app} onChange={e => setForm({ ...form, app: e.target.value })}>
+            {apps.map(a => <option key={a.name} value={a.name}>{a.title || a.name}</option>)}
+          </select>
+          <input aria-label={tr("操作")} placeholder={tr("操作")} value={form.action} onChange={e => setForm({ ...form, action: e.target.value })} />
+          <select aria-label={tr("触发方式")} value={form.type} onChange={e => setForm({ ...form, type: e.target.value })}>
+            <option value="interval">{tr("间隔（分钟）")}</option>
+            <option value="daily">{tr("每天时间（HH:MM）")}</option>
+          </select>
+          {form.type === "daily"
+            ? <input aria-label={tr("每天时间（HH:MM）")} placeholder="09:00" value={form.at} onChange={e => setForm({ ...form, at: e.target.value })} />
+            : <input aria-label={tr("间隔（分钟）")} type="number" min="1" value={form.minutes} onChange={e => setForm({ ...form, minutes: e.target.value })} />}
+          <input aria-label={tr("重试次数")} type="number" min="0" max="10" value={form.retries} onChange={e => setForm({ ...form, retries: e.target.value })} />
+          <button className="primary" type="submit" disabled={!form.name.trim() || !form.app || !form.action.trim()}>{tr("创建")}</button>
+          <button className="quiet-button" type="button" onClick={() => setForm(null)}>{tr("取消")}</button>
+        </form>
+      )}
+      {schedules.length === 0 && subscriptions.length === 0 && <p className="field-help">{tr("还没有自动化。")}</p>}
+      {schedules.length > 0 && (
+        <>
+          <h2>{tr("定时任务")}</h2>
+          <ul className="hub-list">{schedules.map(item => row("schedule", item))}</ul>
+        </>
+      )}
+      {subscriptions.length > 0 && (
+        <>
+          <h2>{tr("事件订阅")}</h2>
+          <ul className="hub-list">{subscriptions.map(item => row("subscription", item))}</ul>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -660,6 +774,7 @@ export function AppsPage({ initialTab, active = true }) {
       )}
 
       {tab === "runs" && (runId ? <RunDetail id={runId} onBack={() => setRunId("")} /> : <RunsTab openRun={setRunId} />)}
+      {tab === "automation" && <AutomationTab />}
       {tab === "ai" && <ProvidersTab />}
     </div>
   );

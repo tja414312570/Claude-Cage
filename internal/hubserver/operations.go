@@ -40,6 +40,9 @@ type operationRunner struct {
 	mu       sync.Mutex
 	active   map[string]context.CancelFunc
 	instance map[string]string // instance id -> the operation running on it
+	// onFinish is told when an operation ends, outside the lock: automation
+	// reacts to it.
+	onFinish func(kind, instanceID string, failed bool)
 }
 
 func newOperationRunner(root string) *operationRunner {
@@ -112,10 +115,12 @@ func (r *operationRunner) finish(id string, runErr error, output string) {
 			delete(r.instance, instance)
 		}
 	}
+	hook := r.onFinish
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
+	var finished operations.Operation
 	_, err := r.store.Update(id, func(op *operations.Operation) error {
 		now := time.Now().UTC()
 		op.FinishedAt = &now
@@ -129,10 +134,14 @@ func (r *operationRunner) finish(id string, runErr error, output string) {
 		default:
 			op.State, op.Phase, op.Message, op.Error = operations.Failed, "failed", "失败", runErr.Error()
 		}
+		finished = *op
 		return nil
 	})
 	if err == nil {
 		_ = r.store.Prune(operations.Keep)
+		if hook != nil {
+			hook(finished.Kind, finished.InstanceID, finished.State == operations.Failed)
+		}
 	}
 }
 

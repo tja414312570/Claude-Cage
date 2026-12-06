@@ -154,6 +154,8 @@ func (s *Server) appRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/menus", s.appMenus)
 	mux.HandleFunc("GET /api/apps/menus/{app}/{menu}", s.appMenuData)
 	mux.HandleFunc("POST /api/apps/menus/{app}/{menu}", s.appMenuWrite)
+	mux.HandleFunc("GET /api/automation", s.appAutomationList)
+	mux.HandleFunc("POST /api/automation", s.appAutomationAction)
 	mux.HandleFunc("POST /api/apps/providers", s.appProviderAction)
 }
 

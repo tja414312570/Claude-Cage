@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/apps"
+	"github.com/Lee-xeo/Claude-Cage/internal/automation"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
@@ -98,9 +99,11 @@ type Server struct {
 	ticketMu sync.Mutex
 	tickets  map[string]time.Time
 
-	ops     *operationRunner
-	opsOnce sync.Once
-	base    baseBuild
+	ops      *operationRunner
+	opsOnce  sync.Once
+	auto     *automation.Scheduler
+	autoOnce sync.Once
+	base     baseBuild
 	// baseVersionMu serializes template snapshots and removals.
 	baseVersionMu sync.Mutex
 	lifetime      context.Context
@@ -360,6 +363,7 @@ func Serve(root, exe string) error {
 	}
 	m.BaseSource = s.activeBasePath
 	s.Apps = NewApps(ctx, root, exe, m)
+	go s.automation().Run(ctx)
 	s.ensureInitialBaseRevision()
 	// Recover jobs a previous Hub process left running before serving.
 	s.operations()
