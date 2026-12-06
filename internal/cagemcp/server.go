@@ -41,8 +41,11 @@ type Instances interface {
 	List(ctx context.Context) ([]instances.Info, error)
 	Registered() ([]instances.Instance, error)
 	Resolve(selector string) (instances.Instance, error)
+	Select(selector string) ([]instances.Instance, error)
 	Create(name, proxy string) (instances.Instance, error)
 	Rename(selector, name string) (instances.Instance, error)
+	SetTags(selector string, tags []string) (instances.Instance, error)
+	SetGroup(selector, group string) (instances.Instance, error)
 	Start(ctx context.Context, selector string, out, errOut io.Writer) error
 	Stop(ctx context.Context, selector string, out, errOut io.Writer) error
 	Restart(ctx context.Context, selector string, out, errOut io.Writer) error
@@ -257,6 +260,14 @@ type setProxyInput struct {
 	Instance string `json:"instance" jsonschema:"stopped instance"`
 	Proxy    string `json:"proxy" jsonschema:"id or name of its new proxy"`
 }
+type setTagsInput struct {
+	Instance string   `json:"instance" jsonschema:"instance id, name, or a unique start of its id"`
+	Tags     []string `json:"tags" jsonschema:"the tags it gets; an empty list clears them. At most 20 tags of 32 characters"`
+}
+type setGroupInput struct {
+	Instance string `json:"instance" jsonschema:"instance id, name, or a unique start of its id"`
+	Group    string `json:"group" jsonschema:"the group it joins; empty takes it out of its group"`
+}
 type selectorInput struct {
 	Instance string `json:"instance" jsonschema:"instance id, name, or a unique start of its id"`
 }
@@ -301,6 +312,26 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		Description: "Bind a stopped instance to another proxy. Its next start checks the network again.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in setProxyInput) (*mcp.CallToolResult, any, error) {
 		inst, err := s.Instances.SetProxy(ctx, in.Instance, in.Proxy)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(inst)
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "instance_set_tags",
+		Description: "Replace an instance's tags. Tags are labels for batch work; nothing about its environment depends on them.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in setTagsInput) (*mcp.CallToolResult, any, error) {
+		inst, err := s.Instances.SetTags(in.Instance, in.Tags)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(inst)
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "instance_set_group",
+		Description: "Put an instance in a group, or take it out with an empty group. A group names a set of instances for batch work.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in setGroupInput) (*mcp.CallToolResult, any, error) {
+		inst, err := s.Instances.SetGroup(in.Instance, in.Group)
 		if err != nil {
 			return nil, nil, err
 		}

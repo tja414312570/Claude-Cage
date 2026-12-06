@@ -4,7 +4,7 @@ import RFB from "../../.generated/novnc/core/rfb.js";
 import { runtimeSocketURL } from "../client-context.mjs";
 import { useTranslation } from "../interface-language.mjs";
 import { useWindowVisibility } from "../window-visibility";
-import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceState, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "../instances-model.mjs";
+import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceLabels, instanceState, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "../instances-model.mjs";
 import { cloneInstanceConfig as clone, estimateFeatures, presetFeatures } from "../instance-config.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi, hubUpload } from "./api.mjs";
@@ -312,6 +312,8 @@ export function InstancesPage({ onProxies, active = true }) {
   const [openingId, setOpeningId] = useState("");
   const [openReady, setOpenReady] = useState(null);
   const [filterName, setFilterName] = useState(""), [filterProxy, setFilterProxy] = useState(""), [filterStatus, setFilterStatus] = useState("");
+  const [filterGroup, setFilterGroup] = useState(""), [filterTag, setFilterTag] = useState("");
+  const [batchGroup, setBatchGroup] = useState(""), [batchTags, setBatchTags] = useState("");
   const [sortOrder, setSortOrder] = useState("");
   const [viewMode, setViewMode] = useState(storedViewMode);
   const [creating, setCreating] = useState(false);
@@ -956,7 +958,8 @@ export function InstancesPage({ onProxies, active = true }) {
   const configEstimate = configDraft ? estimateFeatures(configDraft.features) : 0;
   const configPresetLabel = configDraft?.features.preset === "browser" ? tr("轻量浏览器")
     : configDraft?.features.preset === "workbench" ? tr("完整工作台") : tr("自定义");
-  const filtered = sortInstances(filterInstances(items || [], filterName, filterProxy, filterStatus), sortOrder);
+  const filtered = sortInstances(filterInstances(items || [], filterName, filterProxy, filterStatus, filterGroup, filterTag), sortOrder);
+  const labels = instanceLabels(items || []);
   const selectableInstances = filtered.filter(canBatchSelect);
   const allSelected = selectableInstances.length > 0 && selectableInstances.every(item => selectedInstances.has(item.id));
   const someSelected = selectedInstances.size > 0;
@@ -964,7 +967,24 @@ export function InstancesPage({ onProxies, active = true }) {
     const item = (items || []).find(other => other.id === id);
     return item && canDeleteInstance(item);
   });
-  const filtering = Boolean(filterName.trim() || filterProxy || filterStatus);
+  const filtering = Boolean(filterName.trim() || filterProxy || filterStatus || filterGroup || filterTag);
+  const clearFilters = () => { setFilterName(""); setFilterProxy(""); setFilterStatus(""); setFilterGroup(""); setFilterTag(""); };
+  const setLabels = async (action, extra) => {
+    const ids = [...selectedInstances];
+    if (!ids.length || sending) return;
+    setSending(true); setError(""); setNotice("");
+    try {
+      const reply = await hubApi("/instances", { action, instances: ids, ...extra });
+      const failed = reply.failed || [];
+      if (failed.length) setError(failed.map(item => `${item.name || item.instance}: ${localizeBackendMessage(item.error, tr)}`).join("\n"));
+      await load();
+      setNotice(tr("已保存"));
+    } catch (e) {
+      if (mounted.current) setError(e.message);
+    } finally {
+      if (mounted.current) setSending(false);
+    }
+  };
   const toggleAll = () => setSelectedInstances(allSelected ? new Set() : new Set(selectableInstances.map(item => item.id)));
   const toggleProxy = id => setBatchProxies(current => current.includes(id) ? current.filter(value => value !== id) : [...current, id]);
   const toggleFilteredProxies = () => {
@@ -1046,7 +1066,15 @@ export function InstancesPage({ onProxies, active = true }) {
           <option value="proxy">{tr("按代理")}</option>
           <option value="created">{tr("按创建时间")}</option>
         </select>
-        {filtering && <button className="icon-button" type="button" aria-label={tr("清除筛选")} title={tr("清除筛选")} onClick={() => { setFilterName(""); setFilterProxy(""); setFilterStatus(""); }}><X size={15} /></button>}
+        <select aria-label={tr("按分组筛选")} value={filterGroup} onChange={e => setFilterGroup(e.target.value)}>
+          <option value="">{tr("全部分组")}</option>
+          {labels.groups.map(group => <option key={group} value={group}>{group}</option>)}
+        </select>
+        <select aria-label={tr("按标签筛选")} value={filterTag} onChange={e => setFilterTag(e.target.value)}>
+          <option value="">{tr("全部标签")}</option>
+          {labels.tags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+        </select>
+        {filtering && <button className="icon-button" type="button" aria-label={tr("清除筛选")} title={tr("清除筛选")} onClick={clearFilters}><X size={15} /></button>}
         <div className="hub-view-toggle" role="group" aria-label="View">
           <button className="icon-button" type="button" title="List" aria-label="List" aria-pressed={viewMode === "list"} onClick={() => setViewMode("list")}><List size={16} /></button>
           <button className="icon-button" type="button" title="Grid" aria-label="Grid" aria-pressed={viewMode === "grid"} onClick={() => setViewMode("grid")}><LayoutGrid size={16} /></button>
@@ -1196,7 +1224,7 @@ export function InstancesPage({ onProxies, active = true }) {
         <div className="instances-empty compact">
           <div className="instances-empty-icon"><Search size={22} /></div>
           <h3>{tr("没有匹配的实例")}</h3>
-          <button className="quiet-button" onClick={() => { setFilterName(""); setFilterProxy(""); setFilterStatus(""); }}>{tr("清除筛选")}</button>
+          <button className="quiet-button" onClick={clearFilters}>{tr("清除筛选")}</button>
         </div>
       )}
       {someSelected && (
@@ -1211,6 +1239,12 @@ export function InstancesPage({ onProxies, active = true }) {
             <button type="button" disabled={sending} onClick={() => runBatch("start")}><Play size={14} />{tr("启动")}</button>
             <button type="button" disabled={sending} onClick={() => runBatch("stop")}><Square size={14} />{tr("停止")}</button>
             <button type="button" disabled={sending} onClick={() => runBatch("restart")}><RotateCw size={14} />{tr("重启")}</button>
+          </div>
+          <div className="instances-batch-labels">
+            <input aria-label={tr("分组名称")} placeholder={tr("分组名称")} value={batchGroup} onChange={e => setBatchGroup(e.target.value)} />
+            <button type="button" disabled={sending} onClick={() => setLabels("batch-set-group", { group: batchGroup })}>{tr("设分组")}</button>
+            <input aria-label={tr("标签，用逗号分隔")} placeholder={tr("标签，用逗号分隔")} value={batchTags} onChange={e => setBatchTags(e.target.value)} />
+            <button type="button" disabled={sending} onClick={() => setLabels("batch-set-tags", { tags: batchTags.split(",").map(tag => tag.trim()).filter(Boolean) })}>{tr("设标签")}</button>
           </div>
           <button className="instances-batch-clear" type="button" aria-label={tr("清空选择")} title={tr("清空选择")} onClick={() => setSelectedInstances(new Set())}><X size={15} /></button>
         </div>
@@ -1326,6 +1360,12 @@ export function InstancesPage({ onProxies, active = true }) {
                   <span className={`hub-dot ${op?.running || openingId === item.id ? "busy" : state}`} aria-hidden="true" />
                   <div className="hub-item-info">
                     <strong>{item.name}</strong>
+                    {(item.group || (item.tags || []).length > 0) && (
+                      <span className="hub-meta instance-labels">
+                        {item.group && <span className="hub-badge">{item.group}</span>}
+                        {(item.tags || []).map(tag => <span key={tag} className="hub-badge">{tag}</span>)}
+                      </span>
+                    )}
                     <span className="hub-meta">
                       {stateLabel}
                       {item.proxy_name ? ` · ${tr("代理 {0}", item.proxy_name)}` : ""}

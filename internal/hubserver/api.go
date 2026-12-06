@@ -202,6 +202,9 @@ type instanceRequest struct {
 	Count     int      `json:"count,omitempty"`
 	Prefix    string   `json:"prefix,omitempty"`
 	Base      string   `json:"base,omitempty"`
+	// Group and Tags label instances; an empty Group or Tags list clears them.
+	Group string   `json:"group,omitempty"`
+	Tags  []string `json:"tags,omitempty"`
 }
 
 func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +258,30 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		jsonReply(w, map[string]any{"updated": updated, "failed": failed})
+		return
+	case "batch-set-tags", "batch-set-group":
+		updated, failed, err := s.batchSetLabels(in)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		jsonReply(w, map[string]any{"updated": updated, "failed": failed})
+		return
+	case "set-tags":
+		inst, err := m.SetTags(in.Instance, in.Tags)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		jsonReply(w, inst)
+		return
+	case "set-group":
+		inst, err := m.SetGroup(in.Instance, in.Group)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		jsonReply(w, inst)
 		return
 	case "rename":
 		inst, err := m.Rename(in.Instance, in.Name)

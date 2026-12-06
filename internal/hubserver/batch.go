@@ -155,14 +155,50 @@ func cleanInstanceSelectors(in instanceRequest) ([]string, error) {
 	return out, nil
 }
 
-func (s *Server) batchInstanceOperations(in instanceRequest) ([]BatchInstanceOperation, []BatchInstanceFailure, error) {
+// resolveBatchSelectors cleans the requested selectors and turns "group:<name>"
+// and "tag:<name>" into the instances they name. An unknown group or tag is
+// reported as a failure instead of ending the whole request.
+func (s *Server) resolveBatchSelectors(in instanceRequest) ([]string, []BatchInstanceFailure, error) {
 	selectors, err := cleanInstanceSelectors(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := make([]string, 0, len(selectors))
+	failed := []BatchInstanceFailure{}
+	seen := map[string]bool{}
+	add := func(id string) {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, selector := range selectors {
+		if !strings.HasPrefix(selector, "group:") && !strings.HasPrefix(selector, "tag:") {
+			add(selector)
+			continue
+		}
+		list, selectErr := s.Instances.Select(selector)
+		if selectErr != nil {
+			failed = append(failed, BatchInstanceFailure{Name: selector, Error: selectErr.Error()})
+			continue
+		}
+		for _, inst := range list {
+			add(inst.ID)
+		}
+	}
+	if len(out) > 200 {
+		return nil, nil, fmt.Errorf("一次最多处理 200 个实例")
+	}
+	return out, failed, nil
+}
+
+func (s *Server) batchInstanceOperations(in instanceRequest) ([]BatchInstanceOperation, []BatchInstanceFailure, error) {
+	selectors, failed, err := s.resolveBatchSelectors(in)
 	if err != nil {
 		return nil, nil, err
 	}
 	action := strings.TrimPrefix(in.Action, "batch-")
 	operations := []BatchInstanceOperation{}
-	failed := []BatchInstanceFailure{}
 	for _, selector := range selectors {
 		inst, op, runErr := s.startInstanceAction(instanceRequest{Action: action, Instance: selector})
 		if runErr != nil {
@@ -178,16 +214,40 @@ func (s *Server) batchSetProxy(ctx context.Context, in instanceRequest) ([]insta
 	if strings.TrimSpace(in.Proxy) == "" {
 		return nil, nil, fmt.Errorf("请选择目标代理")
 	}
-	selectors, err := cleanInstanceSelectors(in)
+	selectors, failed, err := s.resolveBatchSelectors(in)
 	if err != nil {
 		return nil, nil, err
 	}
 	updated := []instances.Instance{}
-	failed := []BatchInstanceFailure{}
 	for _, selector := range selectors {
 		inst, setErr := s.Instances.SetProxy(ctx, selector, in.Proxy)
 		if setErr != nil {
 			failed = append(failed, BatchInstanceFailure{Proxy: in.Proxy, Name: selector, Error: setErr.Error()})
+			continue
+		}
+		updated = append(updated, inst)
+	}
+	return updated, failed, nil
+}
+
+// batchSetLabels puts every selected instance in one group or gives them all
+// the same tags.
+func (s *Server) batchSetLabels(in instanceRequest) ([]instances.Instance, []BatchInstanceFailure, error) {
+	selectors, failed, err := s.resolveBatchSelectors(in)
+	if err != nil {
+		return nil, nil, err
+	}
+	updated := []instances.Instance{}
+	for _, selector := range selectors {
+		var inst instances.Instance
+		var setErr error
+		if in.Action == "batch-set-group" {
+			inst, setErr = s.Instances.SetGroup(selector, in.Group)
+		} else {
+			inst, setErr = s.Instances.SetTags(selector, in.Tags)
+		}
+		if setErr != nil {
+			failed = append(failed, BatchInstanceFailure{Name: selector, Error: setErr.Error()})
 			continue
 		}
 		updated = append(updated, inst)

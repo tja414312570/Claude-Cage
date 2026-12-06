@@ -63,6 +63,10 @@ type Instance struct {
 	// Proxy is the id of the shared proxy the instance is bound to. All of
 	// its traffic leaves through it.
 	Proxy string `json:"proxy,omitempty"`
+	// Group and Tags organize instances for batch work. They are labels only:
+	// nothing about the instance's environment depends on them.
+	Group string   `json:"group,omitempty"`
+	Tags  []string `json:"tags,omitempty"`
 }
 
 type registry struct {
@@ -812,6 +816,9 @@ func (m *Manager) Clone(ctx context.Context, selector, name, proxy string) (Inst
 			if reg.Instances[i].ID == dst.ID {
 				reg.Instances[i].ClonedFrom = src.ID
 				reg.Instances[i].Cloning = false
+				// A copy keeps the source's tags but starts outside its group,
+				// so a group stays a deliberate choice.
+				reg.Instances[i].Tags = append([]string(nil), src.Tags...)
 				dst = reg.Instances[i]
 			}
 		}

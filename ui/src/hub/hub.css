@@ -1331,6 +1331,41 @@ button.primary.danger:disabled { opacity: 0.45; }
 .instances-batch-actions button:disabled { opacity: .35; cursor: default; }
 .instances-batch-actions button:first-child:not(:disabled) { color: #b3362c; }
 
+/* The label controls of the batch bar: one group and one tag list. */
+.instances-batch-labels {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid var(--line-subtle);
+}
+
+.instances-batch-labels input {
+  width: 120px;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--input);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.instances-batch-labels button {
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  min-height: 30px;
+}
+
+.instances-batch-labels button:disabled { opacity: .35; cursor: default; }
+
+.instance-labels { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+
 .instances-batch-clear {
   width: 30px;
   height: 30px;

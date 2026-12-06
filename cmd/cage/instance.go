@@ -38,10 +38,14 @@ leaves through it, and instances may share a proxy.
                                                 Copy a stopped instance's virtual machine, with a
                                                 new machine identity, bound to PROXY
   cage instance rename SELECTOR NAME            Change its name
+  cage instance tag SELECTOR --set a,b | --clear  Replace its tags (labels for batch work)
+  cage instance group SELECTOR NAME | --clear    Put it in a group, or take it out
   cage instance delete SELECTOR [--yes]         Delete a stopped instance with its disk and data
 
 SELECTOR is an instance's id, name, or a unique start of its id; PROXY a
 proxy's id or name. CLAUDE_CAGE_INSTANCES overrides the data folder.
+` + "`cage instance list --json`" + ` and every batch command of the Hub and MCP
+also accept "group:<name>" and "tag:<name>" where a list of instances is taken.
 `
 
 // instanceRoot is the folder of global management, which holds the instance
@@ -206,6 +210,42 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 		var inst instances.Instance
 		if inst, runErr = m.Rename(rest[0], rest[1]); runErr == nil {
 			fmt.Fprintf(stdout, "实例 %s 现在叫“%s”。\n", inst.ID, inst.Name)
+		}
+	case "tag":
+		// cage instance tag SELECTOR --set a,b | --clear
+		if len(rest) < 1 {
+			return usage("tag SELECTOR --set a,b | --clear")
+		}
+		if len(rest) == 2 && rest[1] == "--clear" {
+			var inst instances.Instance
+			if inst, runErr = m.SetTags(rest[0], nil); runErr == nil {
+				fmt.Fprintf(stdout, "实例“%s”已没有标签。\n", inst.Name)
+			}
+			break
+		}
+		args, value, ok := takeFlag(rest[1:], "--set")
+		if !ok || len(args) != 0 || value == "" {
+			return usage("tag SELECTOR --set a,b | --clear")
+		}
+		var inst instances.Instance
+		if inst, runErr = m.SetTags(rest[0], strings.Split(value, ",")); runErr == nil {
+			fmt.Fprintf(stdout, "实例“%s”的标签：%s\n", inst.Name, strings.Join(inst.Tags, "、"))
+		}
+	case "group":
+		if len(rest) != 2 {
+			return usage("group SELECTOR NAME | --clear")
+		}
+		group := rest[1]
+		if group == "--clear" {
+			group = ""
+		}
+		var inst instances.Instance
+		if inst, runErr = m.SetGroup(rest[0], group); runErr == nil {
+			if inst.Group == "" {
+				fmt.Fprintf(stdout, "实例“%s”已不在任何分组。\n", inst.Name)
+			} else {
+				fmt.Fprintf(stdout, "实例“%s”已加入分组“%s”。\n", inst.Name, inst.Group)
+			}
 		}
 	case "delete", "rm":
 		runErr = deleteInstance(ctx, root, m, rest, in, stdout, stderr)

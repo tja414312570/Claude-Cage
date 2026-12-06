@@ -139,7 +139,11 @@ func TestCreateBindsTheInstanceToItsProxy(t *testing.T) {
 	if a.Name != "工作" || !validID(a.ID) || a.ID == b.ID || a.Proxy != "0000000a" || b.Proxy != "0000000b" {
 		t.Fatalf("instances: %+v %+v", a, b)
 	}
-	for inst, proxy := range map[Instance]managedproxy.Listener{a: testProxies["Tokyo"], b: testProxies["Osaka"]} {
+	for _, pair := range []struct {
+		inst  Instance
+		proxy managedproxy.Listener
+	}{{a, testProxies["Tokyo"]}, {b, testProxies["Osaka"]}} {
+		inst, proxy := pair.inst, pair.proxy
 		cfg, err := cage.Load(m.ConfigPath(inst))
 		if err != nil {
 			t.Fatalf("%s config: %v", inst.Name, err)

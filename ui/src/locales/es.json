@@ -4274,5 +4274,13 @@
   "未完成的操作": "Operaciones sin terminar",
   "MCP 服务": "Servicio MCP",
   "查看": "Ver",
-  "详情": "Detalles"
+  "详情": "Detalles",
+  "按分组筛选": "Filtrar por grupo",
+  "全部分组": "Todos los grupos",
+  "按标签筛选": "Filtrar por etiqueta",
+  "全部标签": "Todas las etiquetas",
+  "分组名称": "Nombre del grupo",
+  "设分组": "Definir grupo",
+  "标签，用逗号分隔": "Etiquetas separadas por comas",
+  "设标签": "Definir etiquetas"
 }

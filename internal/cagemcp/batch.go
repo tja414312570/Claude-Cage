@@ -26,7 +26,7 @@ type instanceBatchCreateInput struct {
 }
 
 type instanceBatchDeleteInput struct {
-	Instances    []string `json:"instances" jsonschema:"instance ids, names or unique id prefixes"`
+	Instances    []string `json:"instances" jsonschema:"instance ids, names, unique id prefixes, \"group:<name>\" or \"tag:<name>\""`
 	ConfirmNames []string `json:"confirm_names" jsonschema:"the exact names of every selected instance, in any order; deleting removes their virtual disks and logins for good"`
 }
 
@@ -41,11 +41,11 @@ type proxyBatchDeleteInput struct {
 }
 
 type instanceBatchOperationInput struct {
-	Instances []string `json:"instances" jsonschema:"instance ids, names or unique id prefixes"`
+	Instances []string `json:"instances" jsonschema:"instance ids, names, unique id prefixes, \"group:<name>\" or \"tag:<name>\""`
 }
 
 type instanceBatchSetProxyInput struct {
-	Instances []string `json:"instances"`
+	Instances []string `json:"instances" jsonschema:"instance ids, names, unique id prefixes, \"group:<name>\" or \"tag:<name>\""`
 	Proxy     string   `json:"proxy" jsonschema:"target proxy id or name; every selected instance must be stopped"`
 }
 
@@ -66,6 +66,37 @@ func sameNames(names, confirm []string) bool {
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(a, b)
+}
+
+// expandInstanceSelectors turns "group:<name>" and "tag:<name>" into the
+// instance ids they name; every other selector is kept as it is.
+func (s *Server) expandInstanceSelectors(selectors []string) ([]string, error) {
+	out := make([]string, 0, len(selectors))
+	seen := map[string]bool{}
+	for _, selector := range selectors {
+		selector = strings.TrimSpace(selector)
+		if selector == "" {
+			continue
+		}
+		if !strings.HasPrefix(selector, "group:") && !strings.HasPrefix(selector, "tag:") {
+			if !seen[selector] {
+				seen[selector] = true
+				out = append(out, selector)
+			}
+			continue
+		}
+		list, err := s.Instances.Select(selector)
+		if err != nil {
+			return nil, err
+		}
+		for _, inst := range list {
+			if !seen[inst.ID] {
+				seen[inst.ID] = true
+				out = append(out, inst.ID)
+			}
+		}
+	}
+	return out, nil
 }
 
 func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
@@ -90,10 +121,14 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 		if len(in.Instances) == 0 {
 			return nil, nil, errors.New("instances is required: use instance_list to find them")
 		}
+		selectors, err := s.expandInstanceSelectors(in.Instances)
+		if err != nil {
+			return nil, nil, err
+		}
 		var selected []instances.Instance
 		var names []string
 		seen := map[string]bool{}
-		for _, sel := range in.Instances {
+		for _, sel := range selectors {
 			inst, err := s.resolve(sel)
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", sel, err)
@@ -158,9 +193,13 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 				if len(in.Instances) == 0 {
 					return nil, nil, errors.New("instances is required: use instance_list to find them")
 				}
+				selectors, err := s.expandInstanceSelectors(in.Instances)
+				if err != nil {
+					return nil, nil, err
+				}
 				completed := []map[string]string{}
 				failed := []batchDeleteFailure{}
-				for _, selector := range in.Instances {
+				for _, selector := range selectors {
 					inst, err := s.resolve(selector)
 					if err != nil {
 						failed = append(failed, batchDeleteFailure{Instance: selector, Error: err.Error()})
@@ -186,9 +225,13 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 		if len(in.Instances) == 0 || strings.TrimSpace(in.Proxy) == "" {
 			return nil, nil, errors.New("instances and proxy are required")
 		}
+		selectors, err := s.expandInstanceSelectors(in.Instances)
+		if err != nil {
+			return nil, nil, err
+		}
 		updated := []instances.Instance{}
 		failed := []batchDeleteFailure{}
-		for _, selector := range in.Instances {
+		for _, selector := range selectors {
 			inst, err := s.Instances.SetProxy(ctx, selector, in.Proxy)
 			if err != nil {
 				failed = append(failed, batchDeleteFailure{Instance: selector, Error: err.Error()})

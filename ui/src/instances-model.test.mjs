@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceState, instanceStatus, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "./instances-model.mjs";
+import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceLabels, instanceState, instanceStatus, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "./instances-model.mjs";
 
 test("byte sizes use compact binary units", () => {
   assert.equal(formatBytes(0), "0 B");
@@ -161,6 +161,20 @@ test("instance filters search existing names and proxies", () => {
   assert.deepEqual(filterInstances(items, "", "jp"), [items[0], items[2]]);
   assert.deepEqual(filterInstances(items, "staging", "jp"), [items[2]]);
   assert.deepEqual(filterInstances(items, "removed", ""), []);
+});
+
+test("instance filters narrow by group and tag, and the labels in use are listed", () => {
+  const items = [
+    { id: "1", name: "甲", group: "日本", tags: ["prod", "东京"] },
+    { id: "2", name: "乙", group: "日本", tags: ["dev"] },
+    { id: "3", name: "丙", tags: ["prod"] },
+  ];
+  assert.deepEqual(filterInstances(items, "", "", "", "日本"), [items[0], items[1]]);
+  assert.deepEqual(filterInstances(items, "", "", "", "", "prod"), [items[0], items[2]]);
+  assert.deepEqual(filterInstances(items, "", "", "", "日本", "prod"), [items[0]]);
+  assert.deepEqual(filterInstances(items, "", "", "", "没有"), []);
+  assert.deepEqual(instanceLabels(items), { groups: ["日本"], tags: ["dev", "prod", "东京"] });
+  assert.deepEqual(instanceLabels([]), { groups: [], tags: [] });
 });
 
 test("instance filters include stable status while lifecycle work stays busy", () => {

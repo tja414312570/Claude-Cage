@@ -4274,5 +4274,13 @@
   "未完成的操作": "Opérations non terminées",
   "MCP 服务": "Service MCP",
   "查看": "Voir",
-  "详情": "Détails"
+  "详情": "Détails",
+  "按分组筛选": "Filtrer par groupe",
+  "全部分组": "Tous les groupes",
+  "按标签筛选": "Filtrer par étiquette",
+  "全部标签": "Toutes les étiquettes",
+  "分组名称": "Nom du groupe",
+  "设分组": "Définir le groupe",
+  "标签，用逗号分隔": "Étiquettes séparées par des virgules",
+  "设标签": "Définir les étiquettes"
 }

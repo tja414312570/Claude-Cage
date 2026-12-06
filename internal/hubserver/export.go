@@ -34,6 +34,9 @@ type instanceArchiveFormat struct {
 	ID      string `json:"id"`
 	VM      string `json:"vm"`
 	Created string `json:"created,omitempty"`
+	// Group and Tags travel with the instance; an older package has neither.
+	Group string   `json:"group,omitempty"`
+	Tags  []string `json:"tags,omitempty"`
 }
 
 var instanceExportFiles = map[string]bool{
@@ -78,6 +81,7 @@ func (s *Server) instanceExport(w http.ResponseWriter, r *http.Request) {
 	if err := writeArchiveJSON(tw, "format.json", instanceArchiveFormat{
 		Format: instanceArchiveKind, Version: instanceArchiveVersion,
 		Name: inst.Name, ID: inst.ID, VM: vmName, Created: inst.Created,
+		Group: inst.Group, Tags: inst.Tags,
 	}); err != nil {
 		diagnostics.Log("error", "hub", "导出实例清单失败："+err.Error())
 		return
@@ -369,6 +373,20 @@ func (s *Server) instanceImport(w http.ResponseWriter, r *http.Request) {
 	if err := s.Instances.ReidentifyVM(r.Context(), inst.ID); err != nil {
 		cleanup(err)
 		return
+	}
+	// The labels of the exported instance come back with it; an older package
+	// has none and the new instance simply stays unlabelled.
+	if format.Group != "" {
+		if _, err = s.Instances.SetGroup(inst.ID, format.Group); err != nil {
+			cleanup(err)
+			return
+		}
+	}
+	if len(format.Tags) > 0 {
+		if _, err = s.Instances.SetTags(inst.ID, format.Tags); err != nil {
+			cleanup(err)
+			return
+		}
 	}
 	imported, err := s.Instances.Resolve(inst.ID)
 	if err != nil {

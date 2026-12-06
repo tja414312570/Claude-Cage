@@ -148,17 +148,30 @@ export function instanceStatus(item) {
   return instanceState(item);
 }
 
-// The instance list is filtered by an already-created instance's name, proxy
-// and stable status. These controls never participate in creating an instance.
-export function filterInstances(items, nameQuery, proxy, status = "") {
+// The instance list is filtered by an already-created instance's name, proxy,
+// stable status and labels. These controls never participate in creating an
+// instance.
+export function filterInstances(items, nameQuery, proxy, status = "", group = "", tag = "") {
   const query = String(nameQuery || "").trim().toLocaleLowerCase();
   return items.filter(item => {
     const haystack = `${item.name || ""} ${item.proxy_name || ""} ${item.proxy || ""}`.toLocaleLowerCase();
     const matchesName = !query || haystack.includes(query);
     const matchesProxy = !proxy || item.proxy === proxy;
     const matchesStatus = !status || instanceStatus(item) === status;
-    return matchesName && matchesProxy && matchesStatus;
+    const matchesGroup = !group || (item.group || "") === group;
+    const matchesTag = !tag || (item.tags || []).includes(tag);
+    return matchesName && matchesProxy && matchesStatus && matchesGroup && matchesTag;
   });
+}
+
+// The groups and tags in use, ordered, for the filter selects.
+export function instanceLabels(items) {
+  const groups = new Set(), tags = new Set();
+  for (const item of items || []) {
+    if (item.group) groups.add(item.group);
+    for (const tag of item.tags || []) tags.add(tag);
+  }
+  return { groups: [...groups].sort(), tags: [...tags].sort() };
 }
 
 // How the list is ordered. An empty order keeps the registry's own order.

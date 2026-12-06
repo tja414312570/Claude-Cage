@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,45 @@ func (f *fakeInstances) Resolve(selector string) (instances.Instance, error) {
 		}
 	}
 	return instances.Instance{}, errors.New("no such instance")
+}
+func (f *fakeInstances) Select(selector string) ([]instances.Instance, error) {
+	if !strings.HasPrefix(selector, "group:") && !strings.HasPrefix(selector, "tag:") {
+		inst, err := f.Resolve(selector)
+		if err != nil {
+			return nil, err
+		}
+		return []instances.Instance{inst}, nil
+	}
+	kind, value, _ := strings.Cut(selector, ":")
+	var out []instances.Instance
+	for _, inst := range f.list {
+		if kind == "group" && inst.Group == value {
+			out = append(out, inst)
+		}
+		if kind == "tag" && slices.Contains(inst.Tags, value) {
+			out = append(out, inst)
+		}
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no such group or tag")
+	}
+	return out, nil
+}
+func (f *fakeInstances) SetTags(selector string, tags []string) (instances.Instance, error) {
+	inst, err := f.Resolve(selector)
+	if err != nil {
+		return instances.Instance{}, err
+	}
+	inst.Tags = tags
+	return inst, nil
+}
+func (f *fakeInstances) SetGroup(selector, group string) (instances.Instance, error) {
+	inst, err := f.Resolve(selector)
+	if err != nil {
+		return instances.Instance{}, err
+	}
+	inst.Group = group
+	return inst, nil
 }
 func (f *fakeInstances) Create(name, proxy string) (instances.Instance, error) {
 	inst := instances.Instance{ID: "n1", Name: name, Proxy: proxy}
