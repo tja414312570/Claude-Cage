@@ -77,3 +77,26 @@
   .app-menu-actions { flex: 1 1 100%; }
   .app-menu-detail-row { grid-template-columns: 1fr; gap: 2px; }
 }
+
+/* A toolbar action's dialog: a heading that explains the action, one column
+   of full-width fields, and the buttons in a footer of their own. */
+.app-action-dialog { width: min(560px, 100%); }
+.app-action-dialog .app-menu-dialog-header { align-items: flex-start; padding: 18px 22px 14px; }
+.app-action-heading { min-width: 0; }
+.app-action-heading h2 { font-size: 17px; }
+.app-action-description { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.app-action-error { margin: 0; padding: 12px 22px 0; }
+.app-action-form { display: flex; flex-direction: column; min-height: 0; }
+.app-action-body { display: flex; flex-direction: column; gap: 16px; padding: 18px 22px; overflow: auto; }
+.app-action-form .hub-field { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+.app-action-form .hub-field > label { color: var(--ink); font-size: 13px; font-weight: 600; }
+.app-action-form .hub-field > input,
+.app-action-form .hub-field > select,
+.app-action-form .hub-field > textarea { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--input); color: var(--ink); font-size: 14px; }
+.app-action-form .hub-field > input:focus,
+.app-action-form .hub-field > select:focus,
+.app-action-form .hub-field > textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.app-action-form .hub-field .field-help { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; }
+.app-action-form .app-instances { width: 100%; }
+.app-action-form .app-instance-list { max-height: 220px; }
+.app-action-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 1.5%, transparent); }

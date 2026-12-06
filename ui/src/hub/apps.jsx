@@ -119,7 +119,7 @@ export function InputField({ input, value, onChange, instances }) {
   }
   return (
     <div className="hub-field">
-      <label htmlFor={id}>{input.title}</label>
+      <label htmlFor={id}>{input.title}{input.required && <span className="app-required" aria-hidden="true"> *</span>}</label>
       {control}
       {input.description && <p className="field-help">{input.description}</p>}
     </div>

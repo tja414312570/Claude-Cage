@@ -205,11 +205,19 @@ function MenuActionDialog({ app, action, onClose, onFinished }) {
   const tr = useTranslation();
   const [values, setValues] = useState(() => Object.fromEntries((action.inputs || []).filter(i => i.default !== undefined).map(i => [i.id, i.default])));
   const [instances, setInstances] = useState(null);
+  const [description, setDescription] = useState("");
   const [runId, setRunId] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState("");
   useEffect(() => {
     if (!(action.inputs || []).some(i => i.type === "instances")) return;
     hubApi("/instances").then(r => setInstances(r.instances || r || [])).catch(() => setInstances([]));
   }, [action]);
+  // What the action itself says it does, so the dialog explains itself.
+  useEffect(() => {
+    hubApi("/apps").then(d => {
+      const found = (d.apps || []).find(a => a.name === app);
+      setDescription(found?.actions?.find(a => a.id === action.action)?.description || "");
+    }).catch(() => setDescription(""));
+  }, [app, action]);
   const start = async event => {
     event.preventDefault();
     setBusy(true);
@@ -226,24 +234,29 @@ function MenuActionDialog({ app, action, onClose, onFinished }) {
     <div className="app-menu-dialog-backdrop" onMouseDown={event => {
       if (event.target === event.currentTarget) onClose();
     }}>
-      <section className="app-menu-dialog" role="dialog" aria-modal="true" aria-label={tr(action.title)}>
+      <section className="app-menu-dialog app-action-dialog" role="dialog" aria-modal="true" aria-label={tr(action.title)}>
         <header className="app-menu-dialog-header">
-          <h2>{tr(action.title)}</h2>
+          <div className="app-action-heading">
+            <h2>{tr(action.title)}</h2>
+            {description && <p className="app-action-description">{tr(description)}</p>}
+          </div>
           <button type="button" className="icon-button" aria-label={tr("关闭")} title={tr("关闭")} onClick={onClose}><X size={18} /></button>
         </header>
-        {error && <p className="hub-error" role="alert">{error}</p>}
+        {error && <p className="hub-error app-action-error" role="alert">{error}</p>}
         {runId
-          ? <RunDetail id={runId} onBack={() => setRunId("")} onFinished={onFinished} />
+          ? <div className="app-action-body"><RunDetail id={runId} onBack={() => setRunId("")} onFinished={onFinished} /></div>
           : (
-            <form className="app-panel" onSubmit={start}>
-              {(action.inputs || []).map(input => (
-                <InputField key={input.id} input={input} value={values[input.id]} instances={instances}
-                  onChange={v => setValues(current => ({ ...current, [input.id]: v }))} />
-              ))}
-              <div className="hub-actions">
-                <button className="primary" type="submit" disabled={busy}><Play size={14} />{tr("开始运行")}</button>
-                <button className="quiet-button" type="button" onClick={onClose}>{tr("取消")}</button>
+            <form className="app-action-form" onSubmit={start}>
+              <div className="app-action-body">
+                {(action.inputs || []).map(input => (
+                  <InputField key={input.id} input={input} value={values[input.id]} instances={instances}
+                    onChange={v => setValues(current => ({ ...current, [input.id]: v }))} />
+                ))}
               </div>
+              <footer className="app-action-footer">
+                <button className="quiet-button" type="button" onClick={onClose}>{tr("取消")}</button>
+                <button className="primary" type="submit" disabled={busy}><Play size={14} />{tr("开始运行")}</button>
+              </footer>
             </form>
           )}
       </section>
