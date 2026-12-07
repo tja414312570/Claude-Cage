@@ -1,88 +1,121 @@
 /* An app menu shows a wide, sparse record set, so it uses the full content
    width instead of the reading-width panel the other Hub pages use. */
-.hub-panel.app-menu-panel { max-width: none; gap: 14px; }
+.hub-panel.app-menu-panel { max-width: none; gap: 12px; }
 
 .app-menu-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
 .app-menu-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .app-menu-source { color: var(--muted); font-size: 12px; }
-.app-menu-source code { padding: 1px 6px; border-radius: 5px; background: var(--hover); font-family: var(--code-font-family); font-size: 11px; }
-.app-menu-actions { display: flex; align-items: center; gap: 6px; }
+.app-menu-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+.app-menu-stat-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--chrome); color: var(--muted); font-size: 12px; cursor: pointer; }
+.app-menu-stat-chip strong { color: var(--ink); font-weight: 600; }
+.app-menu-stat-chip:hover { border-color: color-mix(in srgb, var(--ink) 28%, transparent); }
+.app-menu-stat-chip.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--ink); }
+.app-menu-stat-chip.danger { border-color: color-mix(in srgb, var(--danger, #c6463d) 40%, transparent); color: var(--danger, #c6463d); }
+.app-menu-stat-chip.danger strong { color: inherit; }
+.app-menu-stat-chip.danger.active { background: color-mix(in srgb, var(--danger, #c6463d) 14%, transparent); border-color: var(--danger, #c6463d); }
 
 .app-menu-search { position: relative; display: flex; align-items: center; }
 .app-menu-search > svg { position: absolute; inset-inline-start: 10px; color: var(--muted); pointer-events: none; }
 .app-menu-search input { width: 220px; min-width: 0; padding: 7px 10px 7px 30px; border: 1px solid var(--line); border-radius: 9px; background: var(--input); color: var(--ink); font-size: 13px; }
 .app-menu-search input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
+.app-menu-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 12px; border: 1px solid var(--line-subtle); border-radius: 12px; background: color-mix(in srgb, var(--ink) 1.5%, transparent); }
+.app-menu-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+.app-menu-filter select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--input); color: var(--ink); font-size: 12px; }
+.app-menu-filter select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+
 .app-menu-status { margin: 0; color: var(--muted); }
 .app-menu-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 44px 20px; border: 1px dashed var(--line); border-radius: 14px; background: color-mix(in srgb, var(--ink) 1.2%, transparent); color: var(--muted); text-align: center; }
 .app-menu-empty p { margin: 0; font-size: 13px; }
 
-/* The table scrolls inside its own card, so the header stays while the rows
-   and the columns move. */
-.app-menu-table-wrap { max-height: min(64vh, 640px); overflow: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); box-shadow: 0 1px 2px rgb(0 0 0 / 2.5%); }
+/* The table scrolls inside its own card, keeping header, left selection+name
+   columns, and right action column fixed while panning. */
+.app-menu-table-wrap { min-height: 280px; max-height: calc(100vh - 250px); overflow: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); box-shadow: 0 1px 2px rgb(0 0 0 / 2.5%); }
 .app-menu-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 .app-menu-table th, .app-menu-table td { text-align: start; padding: 9px 12px; border-bottom: 1px solid var(--line-subtle); white-space: nowrap; vertical-align: middle; }
 .app-menu-table thead th { position: sticky; top: 0; z-index: 2; background: color-mix(in srgb, var(--paper) 94%, var(--ink) 2%); color: var(--muted); font-size: 12px; font-weight: 600; }
-/* The first column keeps the record's name in view while scrolling sideways. */
-.app-menu-table th:first-child, .app-menu-table td:first-child { position: sticky; left: 0; }
-.app-menu-table thead th:first-child { z-index: 3; }
-.app-menu-table tbody tr { background: var(--paper); }
-.app-menu-table tbody tr:hover { background: color-mix(in srgb, var(--ink) 2%, transparent); }
-.app-menu-table tbody td:first-child { z-index: 1; background: inherit; box-shadow: 1px 0 0 var(--line-subtle); }
+
+.app-menu-check-col { width: 38px; min-width: 38px; text-align: center !important; padding: 9px 8px !important; }
+.app-menu-check-col input { accent-color: var(--accent); cursor: pointer; }
+.app-menu-table th:first-child, .app-menu-table td:first-child { position: sticky; left: 0; z-index: 2; background: inherit; }
+.app-menu-table thead th:first-child { z-index: 4; background: color-mix(in srgb, var(--paper) 94%, var(--ink) 2%); }
+.app-menu-table th:nth-child(2), .app-menu-table td:nth-child(2) { position: sticky; left: 38px; z-index: 2; background: inherit; box-shadow: 1px 0 0 var(--line-subtle); }
+.app-menu-table thead th:nth-child(2) { z-index: 4; background: color-mix(in srgb, var(--paper) 94%, var(--ink) 2%); }
+.app-menu-actions-col { position: sticky; right: 0; z-index: 2; background: inherit; width: 92px; text-align: end !important; box-shadow: -1px 0 0 var(--line-subtle); }
+.app-menu-table thead th.app-menu-actions-col { z-index: 4; background: color-mix(in srgb, var(--paper) 94%, var(--ink) 2%); }
+
+.app-menu-table tbody tr { background: var(--paper); cursor: pointer; }
+.app-menu-table tbody tr:hover { background: color-mix(in srgb, var(--ink) 2.5%, transparent); }
+.app-menu-table tbody tr.is-selected { background: color-mix(in srgb, var(--accent) 6%, var(--paper)); }
 .app-menu-table tbody tr:last-child td { border-bottom: 0; }
+
+.app-menu-sort-btn { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 600; cursor: pointer; }
+.app-menu-sort-btn svg { opacity: 0.35; }
+.app-menu-sort-btn:hover svg, .app-menu-sort-btn.active svg { opacity: 1; color: var(--accent); }
+.app-menu-sort-btn.active { color: var(--ink); }
+
+.app-menu-cell-wrap { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.app-menu-copy-btn { width: 22px; height: 22px; min-height: 22px; color: var(--muted); opacity: 0.25; transition: opacity 0.12s; }
+.app-menu-table tbody tr:hover .app-menu-copy-btn,
+.app-menu-drawer .app-menu-copy-btn,
+.app-menu-copy-btn:focus-visible { opacity: 1; }
 
 .app-menu-text { display: inline-block; max-width: 260px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .app-menu-time { font-variant-numeric: tabular-nums; }
 .app-menu-link { color: var(--link); }
-.app-menu-dash { color: var(--inactive); }
-.app-menu-bool { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 999px; background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
-.app-menu-bool.off { background: color-mix(in srgb, var(--inactive) 16%, transparent); color: var(--inactive); }
+.app-menu-dash, .app-menu-muted { color: var(--inactive); }
+.app-menu-bool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 999px; background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); font-size: 12px; }
+.app-menu-bool.off { background: color-mix(in srgb, var(--inactive) 14%, transparent); color: var(--inactive); }
+.app-menu-bool.danger { background: color-mix(in srgb, var(--danger, #c6463d) 16%, transparent); color: var(--danger, #c6463d); }
 
 .app-menu-secret { display: inline-flex; align-items: center; gap: 2px; }
 .app-menu-secret code { font-family: var(--code-font-family); font-size: 12px; }
-/* A shown secret wraps inside its own fixed box instead of widening the table. */
 .app-menu-secret.shown code { flex: none; width: 220px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .app-menu-secret .icon-button { width: 26px; height: 26px; min-height: 26px; color: var(--muted); }
 
-.app-menu-actions-col { width: 72px; text-align: end; }
-.app-menu-check-col { width: 34px; text-align: center !important; }
-.app-menu-check-col input { accent-color: var(--accent); cursor: pointer; }
-.app-menu-batch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--chrome); font-size: 13px; }
+.app-menu-batch { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 6%, var(--chrome)); font-size: 13px; }
 .app-menu-row-actions { display: flex; justify-content: flex-end; gap: 2px; }
 .app-menu-row-actions .icon-button { width: 26px; height: 26px; min-height: 26px; color: var(--muted); }
 
-/* The form and the delete confirmation open as a row under the record. */
-.app-menu-table tbody tr.app-menu-form-row td { position: static; padding: 12px 14px; background: color-mix(in srgb, var(--ink) 2%, transparent); box-shadow: none; white-space: normal; }
-.app-menu-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
-.app-menu-form-title { flex-basis: 100%; margin: 0; font-size: 13px; font-weight: 600; }
-.app-menu-field { display: flex; flex: 1 1 200px; flex-direction: column; gap: 4px; min-width: 0; color: var(--muted); font-size: 12px; }
-.app-menu-field input[type="text"], .app-menu-field input[type="password"] { min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--input); color: var(--ink); font-size: 13px; }
+/* Right-side slide-over drawer for detail inspection and editing/creation. */
+.app-menu-drawer-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; justify-content: flex-end; background: rgba(20, 20, 20, .38); backdrop-filter: blur(3px); }
+.app-menu-drawer { width: min(520px, 100vw); height: 100vh; display: flex; flex-direction: column; border-inline-start: 1px solid var(--line); background: var(--paper); box-shadow: -12px 0 40px rgba(0, 0, 0, .2); }
+.app-menu-drawer-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.app-menu-drawer-title { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.app-menu-drawer-title h2 { margin: 0; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-menu-drawer-head-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.app-menu-drawer-confirm { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--danger, #c6463d) 8%, transparent); font-size: 13px; }
+.app-menu-drawer-body { flex: 1; overflow: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 18px; }
+.app-menu-drawer-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.app-menu-drawer-group h3 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.app-menu-drawer-fields { display: flex; flex-direction: column; gap: 12px; }
+.app-menu-drawer-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 1.5%, transparent); }
+
+.app-menu-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; color: var(--ink); font-size: 12px; font-weight: 500; }
+.app-menu-field.inline { flex-direction: row; align-items: center; justify-content: space-between; padding: 6px 0; }
+.app-menu-field input[type="text"], .app-menu-field input[type="password"] { min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--input); color: var(--ink); font-size: 13px; }
 .app-menu-field input:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .app-menu-field input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
-.app-menu-form .hub-form-actions, .app-menu-confirm .hub-form-actions { margin-inline-start: auto; }
-.app-menu-confirm { align-items: center; justify-content: space-between; gap: 12px; padding: 0; }
-.app-menu-confirm .field-help { margin: 0; }
+.app-menu-input-suffix-wrap { display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: 8px; background: var(--input); overflow: hidden; }
+.app-menu-input-suffix-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.app-menu-input-suffix-wrap input { flex: 1; min-width: 0; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; }
+.app-menu-input-suffix { display: inline-flex; align-items: center; padding: 0 10px; border-inline-start: 1px solid var(--line-subtle); background: color-mix(in srgb, var(--ink) 3%, transparent); color: var(--muted); font-size: 12px; }
 
-/* The details dialog lists every field of one record. */
+.app-menu-detail { margin: 0; padding: 0; border: 1px solid var(--line-subtle); border-radius: 10px; overflow: hidden; }
+.app-menu-detail-row { display: grid; grid-template-columns: minmax(110px, 160px) 1fr; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line-subtle); font-size: 13px; }
+.app-menu-detail-row:last-child { border-bottom: 0; }
+.app-menu-detail dt { color: var(--muted); }
+.app-menu-detail dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.app-menu-empty-fields summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 6px 2px; }
+.app-menu-empty-fields[open] summary { margin-bottom: 8px; }
+.app-menu-json { font-family: var(--code-font-family); font-size: 12px; }
+
+/* Action dialogs */
 .app-menu-dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(20, 20, 20, .44); backdrop-filter: blur(4px); }
 .app-menu-dialog { width: min(640px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); box-shadow: 0 24px 70px rgba(0, 0, 0, .28); }
 .app-menu-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
 .app-menu-dialog-header h2 { margin: 0; font-size: 16px; }
-.app-menu-detail { margin: 0; padding: 6px 20px 18px; overflow: auto; }
-.app-menu-detail-row { display: grid; grid-template-columns: minmax(120px, 200px) 1fr; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line-subtle); font-size: 13px; }
-.app-menu-detail-row:last-child { border-bottom: 0; }
-.app-menu-detail dt { color: var(--muted); }
-.app-menu-detail dd { margin: 0; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.app-menu-json { font-family: var(--code-font-family); font-size: 12px; }
-
-@media (max-width: 720px) {
-  .app-menu-search, .app-menu-search input { width: 100%; }
-  .app-menu-actions { flex: 1 1 100%; }
-  .app-menu-detail-row { grid-template-columns: 1fr; gap: 2px; }
-}
-
-/* A toolbar action's dialog: a heading that explains the action, one column
-   of full-width fields, and the buttons in a footer of their own. */
 .app-action-dialog { width: min(560px, 100%); }
 .app-action-dialog .app-menu-dialog-header { align-items: flex-start; padding: 18px 22px 14px; }
 .app-action-heading { min-width: 0; }
@@ -103,9 +136,14 @@
 .app-action-form .app-instances { width: 100%; }
 .app-action-form .app-instance-list { max-height: 220px; }
 .app-action-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid var(--line); background: color-mix(in srgb, var(--ink) 1.5%, transparent); }
-/* While the app window shows the process, the dialog only waits for the outcome. */
 .app-action-waiting .app-status { margin: 0; }
 .app-action-waiting .field-help { margin: 0; }
 .app-action-success { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--success); font-size: 15px; font-weight: 600; }
 .app-action-result .hub-error { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
 .app-action-result .hub-error svg { flex-shrink: 0; margin-top: 1px; }
+
+@media (max-width: 720px) {
+  .app-menu-search, .app-menu-search input { width: 100%; }
+  .app-menu-actions { flex: 1 1 100%; }
+  .app-menu-detail-row { grid-template-columns: 1fr; gap: 2px; }
+}
