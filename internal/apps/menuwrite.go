@@ -16,13 +16,15 @@ var ErrMenuStale = errors.New("记录已变化，请刷新后重试")
 // 1 MB like an app's own cage.store.set.
 const maxMenuValueBytes = 4096
 
-// MenuWrite changes one record of a menu's store from the Hub.
+// MenuWrite changes one or more records of a menu's store from the Hub.
 type MenuWrite struct {
-	// Action is "insert", "update" or "delete".
+	// Action is "insert", "update", "delete", or "delete-many".
 	Action string `json:"action"`
 	// Index is the record's position in the app's stored array, as
-	// MenuData.Indexes gives it. Insert ignores it.
+	// MenuData.Indexes gives it. Insert and delete-many ignore it.
 	Index int `json:"index"`
+	// Indexes lists record positions in the stored array for "delete-many".
+	Indexes []int `json:"indexes,omitempty"`
 	// Revision is the MenuData.Revision the change was made from.
 	Revision string `json:"revision"`
 	// Values holds the declared columns to set; null or "" clears a column.
@@ -84,6 +86,24 @@ func (e *Engine) WriteMenuRecords(app, id string, w MenuWrite) (MenuData, error)
 			return MenuData{}, errors.New("记录不存在，请刷新后重试")
 		}
 		records = append(records[:w.Index], records[w.Index+1:]...)
+	case "delete-many":
+		if len(w.Indexes) == 0 {
+			return MenuData{}, errors.New("请选择要删除的记录")
+		}
+		remove := make(map[int]bool, len(w.Indexes))
+		for _, idx := range w.Indexes {
+			if idx < 0 || idx >= len(records) {
+				return MenuData{}, errors.New("记录不存在，请刷新后重试")
+			}
+			remove[idx] = true
+		}
+		kept := make([]map[string]json.RawMessage, 0, len(records)-len(remove))
+		for i, rec := range records {
+			if !remove[i] {
+				kept = append(kept, rec)
+			}
+		}
+		records = kept
 	default:
 		return MenuData{}, errors.New("未知操作")
 	}
@@ -118,6 +138,9 @@ func applyMenuValues(entry *MenuEntry, record map[string]json.RawMessage, values
 		column, ok := byKey[key]
 		if !ok {
 			return fmt.Errorf("未知列“%s”", key)
+		}
+		if column.ReadOnly {
+			return fmt.Errorf("列“%s”为只读字段", column.Title)
 		}
 		encoded, err := menuValue(column, value)
 		if err != nil {

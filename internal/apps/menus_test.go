@@ -477,3 +477,81 @@ func TestMenuRecordValuesAreValidated(t *testing.T) {
 		t.Fatalf("a store over 1 MB was written: %v", err)
 	}
 }
+
+func TestMenuColumnMetadataAndBatchDelete(t *testing.T) {
+	e, _, _ := newTestEngine(t, fstest.MapFS{})
+	src := filepath.Join(t.TempDir(), "demo")
+	if err := os.MkdirAll(filepath.Join(src, "src"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{
+		"name": "demo", "version": "1.0.0", "description": "menu metadata",
+		"permissions": ["instances.read"],
+		"contributes": {
+			"actions": [{
+				"id": "resume", "title": "Resume", "script": "src/main.ts",
+				"inputs": [{"id": "usernames", "title": "Usernames", "type": "instances"}]
+			}],
+			"menus": [{
+				"id": "accounts", "title": "Accounts",
+				"view": {
+					"type": "records", "store": "items",
+					"actions": [{
+						"id": "batch-resume", "title": "Resume Selected", "action": "resume",
+						"scope": "batch", "icon": "play",
+						"selection_input": "usernames", "selection_field": "name"
+					}],
+					"columns": [
+						{"key": "name", "title": "Name", "copyable": true, "group": "Basic"},
+						{"key": "secret", "title": "Secret", "secret": true, "hidden": true, "editable": true, "group": "Basic"},
+						{"key": "status", "title": "Status", "readonly": true, "tone": "positive", "filterable": true}
+					]
+				}
+			}]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(src, "app.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "src", "main.ts"), []byte("export default async () => 1;"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.InstallLink(src); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Grant("demo"); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := e.MenuData("demo", "accounts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"u1", "u2", "u3"} {
+		d, err = e.WriteMenuRecords("demo", "accounts", MenuWrite{
+			Action: "insert", Revision: d.Revision, Values: map[string]any{"name": name, "secret": "pw-" + name},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.WriteMenuRecords("demo", "accounts", MenuWrite{
+		Action: "update", Index: 0, Revision: d.Revision, Values: map[string]any{"status": "tampered"},
+	}); err == nil || !strings.Contains(err.Error(), "只读") {
+		t.Fatalf("expected readonly error, got %v", err)
+	}
+	if _, err := e.WriteMenuRecords("demo", "accounts", MenuWrite{
+		Action: "delete-many", Indexes: []int{0, 99}, Revision: d.Revision,
+	}); err == nil {
+		t.Fatal("expected out-of-range delete-many error")
+	}
+	d, err = e.WriteMenuRecords("demo", "accounts", MenuWrite{
+		Action: "delete-many", Indexes: []int{0, 2, 0}, Revision: d.Revision,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Records) != 1 || d.Records[0]["name"] != "u2" {
+		t.Fatalf("records after delete-many = %+v", d.Records)
+	}
+}

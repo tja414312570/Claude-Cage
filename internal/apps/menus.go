@@ -62,13 +62,18 @@ type MenuView struct {
 	Actions []MenuAction `json:"actions,omitempty"`
 }
 
-// MenuAction is one toolbar button: an action of the app, and the form the
-// Hub shows before it starts.
+// MenuAction is one toolbar or batch button: an action of the app, and the
+// form the Hub shows before it starts.
 type MenuAction struct {
-	ID     string  `json:"id"`
-	Title  string  `json:"title"`
-	Action string  `json:"action"`
-	Inputs []Input `json:"inputs,omitempty"`
+	ID             string  `json:"id"`
+	Title          string  `json:"title"`
+	Action         string  `json:"action"`
+	Primary        bool    `json:"primary,omitempty"`
+	Icon           string  `json:"icon,omitempty"`
+	Scope          string  `json:"scope,omitempty"`
+	SelectionInput string  `json:"selection_input,omitempty"`
+	SelectionField string  `json:"selection_field,omitempty"`
+	Inputs         []Input `json:"inputs,omitempty"`
 }
 
 // MenuRefresh is the action that brings a menu's records up to date. The Hub
@@ -84,14 +89,20 @@ type MenuRefresh struct {
 // MenuColumn is one field of a record. Secret fields are hidden until the
 // person asks to see them. Suffix is appended to the shown value (a user name
 // plus "@proton.me" is the address). A hidden column is left out of the table
-// but still describes its field for the details dialog.
+// but still describes its field for the details drawer.
 type MenuColumn struct {
-	Key    string `json:"key"`
-	Title  string `json:"title"`
-	Kind   string `json:"kind,omitempty"`
-	Secret bool   `json:"secret,omitempty"`
-	Suffix string `json:"suffix,omitempty"`
-	Hidden bool   `json:"hidden,omitempty"`
+	Key        string `json:"key"`
+	Title      string `json:"title"`
+	Kind       string `json:"kind,omitempty"`
+	Secret     bool   `json:"secret,omitempty"`
+	Suffix     string `json:"suffix,omitempty"`
+	Hidden     bool   `json:"hidden,omitempty"`
+	ReadOnly   bool   `json:"readonly,omitempty"`
+	Editable   bool   `json:"editable,omitempty"`
+	Group      string `json:"group,omitempty"`
+	Tone       string `json:"tone,omitempty"`
+	Filterable bool   `json:"filterable,omitempty"`
+	Copyable   bool   `json:"copyable,omitempty"`
 }
 
 // MenuSort orders the records by one field.
@@ -131,6 +142,10 @@ func (m Menu) validate() error {
 			return fmt.Errorf("列“%s”的 kind 只能是 text、datetime、bool 或 url", c.Key)
 		case len([]rune(c.Suffix)) > 40:
 			return fmt.Errorf("列“%s”的 suffix 最多 40 个字符", c.Key)
+		case len([]rune(c.Group)) > 40:
+			return fmt.Errorf("列“%s”的 group 最多 40 个字符", c.Key)
+		case c.Tone != "" && c.Tone != "positive" && c.Tone != "danger":
+			return fmt.Errorf("列“%s”的 tone 只能是 positive 或 danger", c.Key)
 		}
 		seen[c.Key] = true
 		if !c.Hidden {
@@ -193,6 +208,10 @@ func (c Contribute) validateMenus() error {
 		if len(m.View.Actions) > maxMenuActions {
 			return fmt.Errorf("菜单“%s”：view.actions 最多 %d 项", m.ID, maxMenuActions)
 		}
+		cols := map[string]bool{}
+		for _, col := range m.View.Columns {
+			cols[col.Key] = true
+		}
 		toolbar := map[string]bool{}
 		for _, a := range m.View.Actions {
 			switch {
@@ -202,6 +221,14 @@ func (c Contribute) validateMenus() error {
 				return fmt.Errorf("菜单“%s”：view.actions 的“%s”需要 title，最多 40 个字符", m.ID, a.ID)
 			case !actions[a.Action]:
 				return fmt.Errorf("菜单“%s”：view.actions 的 action“%s”不是应用的操作", m.ID, a.Action)
+			case a.Icon != "" && a.Icon != "play" && a.Icon != "upload" && a.Icon != "refresh" && a.Icon != "sparkles" && a.Icon != "download":
+				return fmt.Errorf("菜单“%s”：view.actions 的 icon“%s”无效", m.ID, a.Icon)
+			case a.Scope != "" && a.Scope != "toolbar" && a.Scope != "batch":
+				return fmt.Errorf("菜单“%s”：view.actions 的 scope“%s”无效", m.ID, a.Scope)
+			case a.SelectionInput != "" && !declared[a.Action][a.SelectionInput]:
+				return fmt.Errorf("菜单“%s”的动作“%s”：selection_input“%s”不是操作“%s”的输入", m.ID, a.ID, a.SelectionInput, a.Action)
+			case a.SelectionField != "" && !cols[a.SelectionField]:
+				return fmt.Errorf("菜单“%s”的动作“%s”：selection_field“%s”不在 columns 里", m.ID, a.ID, a.SelectionField)
 			}
 			toolbar[a.ID] = true
 			if err := validateInputs(a.Inputs); err != nil {
