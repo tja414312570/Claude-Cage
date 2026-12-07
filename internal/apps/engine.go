@@ -79,6 +79,9 @@ type Engine struct {
 	Catalog fs.FS
 	// MCP opens an MCP session for apps with the mcp permission.
 	MCP MCPConnector
+	// UseHubApproval routes runtime permission prompts through Hub's file-backed
+	// authz.Broker instead of the per-run Question box.
+	UseHubApproval bool
 
 	mu    sync.Mutex
 	runs  map[string]*Run

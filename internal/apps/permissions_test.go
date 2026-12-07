@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 )
 
 const permManifest = `{
@@ -216,4 +218,83 @@ export default app(async ({ cage }) => {
 	}
 	var dummy any
 	_ = json.Unmarshal([]byte("null"), &dummy)
+}
+
+func TestAppFineGrainedPoliciesTrustAndHubBroker(t *testing.T) {
+	script := `
+import { app } from "cage:app";
+export default app(async ({ cage }) => {
+  const list = await cage.instances.list();
+  return { count: list.length };
+});`
+	e, _, _ := newTestEngine(t, appFiles(permManifest, script))
+	e.UseHubApproval = true
+	if _, err := e.InstallCatalog("demo"); err != nil {
+		t.Fatal(err)
+	}
+	trustNone := authz.TrustConfig{Mode: authz.TrustNone}
+	v, err := e.SetPermissionsPolicy("demo", map[string]string{
+		"instances.read": authz.PolicyDeny,
+		"network.fetch":  authz.PolicyAsk,
+	}, []string{}, &trustNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.PermissionPolicies["instances.read"] != authz.PolicyDeny {
+		t.Fatalf("expected deny policy, got %+v", v.PermissionPolicies)
+	}
+
+	// Deny policy fails immediately without creating a pending request.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	rDeny, err := e.StartRun("demo", "go", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneDeny, err := e.Wait(ctx, rDeny.ID, nil)
+	if err != nil || doneDeny.State != StateFailed || !strings.Contains(doneDeny.Error, "拒绝") {
+		t.Fatalf("expected deny failure, got %+v %v", doneDeny, err)
+	}
+
+	// Ask policy routes through Hub authz.Broker; approving "once" succeeds without persisting.
+	if _, err := e.SetPermissionsPolicy("demo", map[string]string{"instances.read": authz.PolicyAsk}, []string{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	broker := authz.NewBroker(e.Root)
+	go func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			list, _ := broker.ListPending()
+			if len(list) == 1 {
+				_, _ = broker.SubmitDecision(list[0].ID, authz.DecisionOnce)
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+	rAsk, err := e.StartRun("demo", "go", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneAsk, err := e.Wait(ctx, rAsk.ID, nil)
+	if err != nil || doneAsk.State != StateSucceeded {
+		t.Fatalf("expected approved run to succeed, got %+v %v", doneAsk, err)
+	}
+	after, err := e.App("demo")
+	if err != nil || after.PermissionPolicies["instances.read"] != authz.PolicyAsk {
+		t.Fatalf("once leaked into persistent policy: %+v %v", after, err)
+	}
+
+	// Trust 24h auto-allows even when permission policy is ask.
+	if _, err := e.SetAppTrust("demo", authz.TrustConfig{Mode: authz.Trust24h}); err != nil {
+		t.Fatal(err)
+	}
+	rTrust, err := e.StartRun("demo", "go", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doneTrust, err := e.Wait(ctx, rTrust.ID, nil)
+	if err != nil || doneTrust.State != StateSucceeded {
+		t.Fatalf("expected trusted run to succeed, got %+v %v", doneTrust, err)
+	}
 }

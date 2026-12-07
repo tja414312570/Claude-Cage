@@ -16,6 +16,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 )
 
 // ManifestFile is the app's manifest in the app folder.
@@ -219,10 +221,29 @@ func (m Manifest) Action(id string) (Action, error) {
 	return Action{}, fmt.Errorf("应用没有操作“%s”", id)
 }
 
-// Has reports whether the app declares permission p.
+// Has reports whether the app declares permission p (supporting both legacy
+// app permission names and their fine-grained authz equivalents).
 func (m Manifest) Has(p string) bool {
 	for _, have := range m.Permissions {
 		if have == p {
+			return true
+		}
+		if have == "network.fetch" && p == PermNetwork {
+			return true
+		}
+		if have == "ai.invoke" && p == PermAI {
+			return true
+		}
+		if (have == "instances.lifecycle" || have == "instances.write") && p == PermInstancesManage {
+			return true
+		}
+		if have == "browser.read" && p == PermBrowser {
+			return true
+		}
+		if have == "desktop.control" && (p == PermUIWindow || p == PermUITopmost) {
+			return true
+		}
+		if have == "guest.inject" && p == PermInstanceInject {
 			return true
 		}
 	}
@@ -292,7 +313,7 @@ func (m Manifest) validate() error {
 	}
 	seen := map[string]bool{}
 	for _, p := range m.Permissions {
-		if !knownPermissions[p] {
+		if !knownPermissions[p] && !authz.KnownPermission(p) {
 			return fmt.Errorf("未知权限“%s”", p)
 		}
 		if seen[p] {

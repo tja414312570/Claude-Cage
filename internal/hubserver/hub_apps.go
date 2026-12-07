@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/apps"
+	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
@@ -28,6 +29,7 @@ func NewApps(ctx context.Context, root, exe string, m *instances.Manager) *apps.
 		exe, _ = os.Executable()
 	}
 	e := apps.New(ctx, root, m, AgentCall, apps.ExecLauncher(exe))
+	e.UseHubApproval = true
 	e.MCP = apps.StdioMCP(exe, root)
 	e.InstanceLifecycle = func(ctx context.Context, action, instance string) error {
 		_, err := ExecuteCommand(ctx, root, exe, Command{Action: action, Instance: instance, Source: "app"})
@@ -205,6 +207,8 @@ type appRequest struct {
 	Action      string              `json:"action"`
 	Name        string              `json:"name"`
 	Permissions []string            `json:"permissions,omitempty"`
+	Policies    map[string]string   `json:"policies,omitempty"`
+	Trust       *authz.TrustConfig  `json:"trust,omitempty"`
 	Network     []string            `json:"network,omitempty"`
 	Scope       *apps.InstanceScope `json:"scope,omitempty"`
 	Settings    map[string]string   `json:"settings,omitempty"`
@@ -234,7 +238,17 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request) {
 	case "grant":
 		v, err = e.Grant(in.Name)
 	case "permissions":
-		v, err = e.SetPermissions(in.Name, in.Permissions, in.Network)
+		if in.Policies != nil || in.Trust != nil {
+			v, err = e.SetPermissionsPolicy(in.Name, in.Policies, in.Network, in.Trust)
+		} else {
+			v, err = e.SetPermissions(in.Name, in.Permissions, in.Network)
+		}
+	case "trust":
+		if in.Trust == nil {
+			err = errors.New("缺少信任策略参数")
+		} else {
+			v, err = e.SetAppTrust(in.Name, *in.Trust)
+		}
 	case "scope":
 		if in.Scope == nil {
 			err = errors.New("缺少实例范围参数")

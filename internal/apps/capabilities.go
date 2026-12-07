@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 )
 
@@ -102,22 +103,198 @@ func matchingNetworkEntry(list []string, host string) string {
 	return ""
 }
 
-func (rc *runCtx) requestPermission(perm, host string) error {
-	rc.askPermMu.Lock()
-	defer rc.askPermMu.Unlock()
-	if host == "" && rc.hasGranted(perm) {
-		return nil
+func callFinePermission(method, legacyPerm string) string {
+	switch method {
+	case "instances.list", "instances.select", "instances.get":
+		return "instances.read"
+	case "instances.start", "instances.stop", "instances.ensureRunning":
+		return "instances.lifecycle"
+	case "browser.tabs", "browser.snapshot", "browser.screenshot":
+		return "browser.read"
+	case "http.fetch":
+		return "network.fetch"
+	case "ai.chat", "ai.providers":
+		return "ai.invoke"
 	}
-	if host != "" && rc.hasGrantedHost(host) {
-		return nil
+	if strings.HasPrefix(method, "browser.") {
+		return "browser.control"
 	}
+	if fines := authz.LegacyAppPermissionToFine(legacyPerm); len(fines) > 0 {
+		return fines[0]
+	}
+	return legacyPerm
+}
+
+func (rc *runCtx) authorizeFine(ctx context.Context, finePerm, legacyPerm, toolName, host string) error {
+	def := authz.Lookup(finePerm)
+	audit := func(decision string) {
+		_ = authz.AppendAudit(rc.e.Root, authz.AuditEntry{
+			PrincipalType: "app",
+			PrincipalID:   rc.m.Name,
+			PrincipalName: rc.m.Title(),
+			Permission:    finePerm,
+			PermTitle:     def.Title,
+			Tier:          def.Tier,
+			Tool:          toolName,
+			Resource:      host,
+			Decision:      decision,
+		})
+	}
+
+	_, st, installed := rc.e.authzState(rc.m.Name)
+	if !installed || st == nil {
+		// Uninstalled dev runs (`cage app run`) pre-grant manifest permissions in rc.granted/rc.grantedNet.
+		if host != "" {
+			if rc.hasGrantedHost(host) {
+				audit("policy_allow")
+				return nil
+			}
+			return fmt.Errorf("未授予访问网站 %s 的权限", host)
+		}
+		if rc.hasGranted(finePerm) || (legacyPerm != "" && rc.hasGranted(legacyPerm)) {
+			audit("policy_allow")
+			return nil
+		}
+		return fmt.Errorf("未授予权限 %s", finePerm)
+	}
+
+	checkGranted := func(state *appState) (allowed bool, policy string) {
+		if state != nil && state.Trust.IsTrusted(time.Now().UTC()) {
+			return true, "trusted"
+		}
+		if host != "" {
+			if rc.hasGrantedHost(host) {
+				return true, "session"
+			}
+		} else if rc.hasGranted(finePerm) {
+			return true, "session"
+		}
+		policies := effectiveAppPolicies(rc.m, state)
+		pol := policies[finePerm]
+		if pol == "" {
+			pol = authz.PolicyAsk
+		}
+		if pol == authz.PolicyDeny {
+			return false, authz.PolicyDeny
+		}
+		if pol == authz.PolicyAllow {
+			if host == "" || (state != nil && hostAllowed(state.Network, host)) {
+				return true, "policy_allow"
+			}
+		}
+		return false, authz.PolicyAsk
+	}
+
+	if ok, dec := checkGranted(st); ok {
+		audit(dec)
+		return nil
+	} else if dec == authz.PolicyDeny {
+		audit("policy_deny")
+		if host != "" {
+			return fmt.Errorf("访问网站 %s 的权限已被拒绝", host)
+		}
+		return fmt.Errorf("权限 %s 已被拒绝", finePerm)
+	}
+
 	if rc.run.Trigger != nil {
+		audit("policy_deny")
 		if host != "" {
 			return fmt.Errorf("未授予访问网站 %s 的权限，请在应用中心的“权限管理”中开启", host)
 		}
-		return fmt.Errorf("未授予权限 %s，请在应用中心的“权限管理”中开启", perm)
+		return fmt.Errorf("未授予权限 %s，请在应用中心的“权限管理”中开启", finePerm)
 	}
-	msg := fmt.Sprintf("应用“%s”正在请求权限 %s。是否允许？", rc.m.Title(), perm)
+
+	rc.askPermMu.Lock()
+	defer rc.askPermMu.Unlock()
+
+	_, stNow, _ := rc.e.authzState(rc.m.Name)
+	if ok, dec := checkGranted(stNow); ok {
+		audit(dec)
+		return nil
+	} else if dec == authz.PolicyDeny {
+		audit("policy_deny")
+		if host != "" {
+			return fmt.Errorf("访问网站 %s 的权限已被拒绝", host)
+		}
+		return fmt.Errorf("权限 %s 已被拒绝", finePerm)
+	}
+
+	if rc.e.UseHubApproval {
+		summary := fmt.Sprintf("应用“%s”正在请求 %s（%s · %s）", rc.m.Title(), toolName, def.Title, def.Tier)
+		if host != "" {
+			summary = fmt.Sprintf("应用“%s”正在请求访问网站 %s（%s · %s）", rc.m.Title(), host, def.Title, def.Tier)
+		}
+		dec, err := authz.NewBroker(rc.e.Root).RequestApproval(ctx, authz.PendingRequest{
+			PrincipalType: "app",
+			PrincipalID:   rc.m.Name,
+			PrincipalName: rc.m.Title(),
+			Permission:    finePerm,
+			PermTitle:     def.Title,
+			Group:         def.Group,
+			Tier:          def.Tier,
+			Tool:          toolName,
+			Resource:      host,
+			Summary:       summary,
+		}, authz.DefaultApprovalTimeout)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "超时") {
+				audit("timeout")
+			} else {
+				audit("deny")
+			}
+			if host != "" {
+				return fmt.Errorf("未授予访问网站 %s 的权限：%v", host, err)
+			}
+			return fmt.Errorf("未授予权限 %s：%v", finePerm, err)
+		}
+		switch dec.Action {
+		case authz.DecisionOnce:
+			audit("once")
+			return nil
+		case authz.DecisionSession:
+			if host != "" {
+				rc.grantSessionHost(matchingNetworkEntry(rc.m.Network, host))
+			} else {
+				rc.grantSessionPerm(finePerm)
+			}
+			audit("session")
+			return nil
+		case authz.DecisionAlways:
+			entry := ""
+			if host != "" {
+				entry = matchingNetworkEntry(rc.m.Network, host)
+				rc.grantSessionHost(entry)
+			} else {
+				rc.grantSessionPerm(finePerm)
+			}
+			_ = rc.e.setAppOnePolicy(rc.m.Name, finePerm, authz.PolicyAllow, entry)
+			audit("always")
+			return nil
+		case authz.DecisionTrust24h:
+			_, _ = rc.e.SetAppTrust(rc.m.Name, authz.TrustConfig{Mode: authz.Trust24h})
+			audit("trusted")
+			return nil
+		case authz.DecisionTrustAlways:
+			_, _ = rc.e.SetAppTrust(rc.m.Name, authz.TrustConfig{Mode: authz.TrustAlways})
+			audit("trusted")
+			return nil
+		case authz.DecisionDenyAlways:
+			_ = rc.e.setAppOnePolicy(rc.m.Name, finePerm, authz.PolicyDeny, "")
+			audit("deny_always")
+			if host != "" {
+				return fmt.Errorf("用户始终拒绝访问网站 %s", host)
+			}
+			return fmt.Errorf("用户始终拒绝权限 %s", finePerm)
+		default:
+			audit("deny")
+			if host != "" {
+				return fmt.Errorf("用户拒绝了访问网站 %s 的权限", host)
+			}
+			return fmt.Errorf("用户拒绝了权限 %s", finePerm)
+		}
+	}
+
+	msg := fmt.Sprintf("应用“%s”正在请求权限 %s。是否允许？", rc.m.Title(), finePerm)
 	if host != "" {
 		msg = fmt.Sprintf("应用“%s”正在请求访问网站 %s。是否允许？", rc.m.Title(), host)
 	}
@@ -133,55 +310,54 @@ func (rc *runCtx) requestPermission(perm, host string) error {
 		AskedAt: time.Now().UTC(),
 	}, 2*time.Minute)
 	if err != nil {
+		audit("deny")
 		if host != "" {
 			return fmt.Errorf("未授予访问网站 %s 的权限：%v", host, err)
 		}
-		return fmt.Errorf("未授予权限 %s：%v", perm, err)
+		return fmt.Errorf("未授予权限 %s：%v", finePerm, err)
 	}
 	switch answer {
 	case "allow_once":
 		if host != "" {
 			rc.grantSessionHost(matchingNetworkEntry(rc.m.Network, host))
 		} else {
-			rc.grantSessionPerm(perm)
+			rc.grantSessionPerm(finePerm)
 		}
+		audit("once")
 		return nil
 	case "allow_always":
 		if host != "" {
 			entry := matchingNetworkEntry(rc.m.Network, host)
 			rc.grantSessionHost(entry)
-			_ = rc.e.grantOnePermission(rc.m.Name, PermNetwork, entry)
+			_ = rc.e.setAppOnePolicy(rc.m.Name, finePerm, authz.PolicyAllow, entry)
 		} else {
-			rc.grantSessionPerm(perm)
-			_ = rc.e.grantOnePermission(rc.m.Name, perm, "")
+			rc.grantSessionPerm(finePerm)
+			_ = rc.e.setAppOnePolicy(rc.m.Name, finePerm, authz.PolicyAllow, "")
 		}
+		audit("always")
 		return nil
 	default:
+		audit("deny")
 		if host != "" {
 			return fmt.Errorf("用户拒绝了访问网站 %s 的权限", host)
 		}
-		return fmt.Errorf("用户拒绝了权限 %s", perm)
+		return fmt.Errorf("用户拒绝了权限 %s", finePerm)
 	}
 }
 
-func (rc *runCtx) need(p string) error {
-	if !rc.m.Has(p) {
-		return fmt.Errorf("应用没有声明权限 %s", p)
+func (rc *runCtx) needMethod(ctx context.Context, method, legacyPerm string) error {
+	if !rc.m.Has(legacyPerm) {
+		return fmt.Errorf("应用没有声明权限 %s", legacyPerm)
 	}
-	if rc.hasGranted(p) {
-		return nil
-	}
-	return rc.requestPermission(p, "")
+	finePerm := callFinePermission(method, legacyPerm)
+	return rc.authorizeFine(ctx, finePerm, legacyPerm, method, "")
 }
 
-func (rc *runCtx) ensureHost(host string) error {
+func (rc *runCtx) ensureHost(ctx context.Context, host string) error {
 	if !hostAllowed(rc.m.Network, host) {
 		return fmt.Errorf("应用没有在 network 里声明主机 %s", host)
 	}
-	if rc.hasGrantedHost(host) {
-		return nil
-	}
-	return rc.requestPermission(PermNetwork, host)
+	return rc.authorizeFine(ctx, "network.fetch", PermNetwork, "http.fetch", host)
 }
 
 // methodPermission is the permission each call needs; "" needs none.
@@ -201,8 +377,8 @@ func (rc *runCtx) dispatch(ctx context.Context, method string, params json.RawMe
 		perm, known = PermBrowser, true
 	}
 	if method == "mcp.tools" || method == "mcp.call" {
-		if err := rc.need(PermMCP); err != nil {
-			return nil, err
+		if !rc.m.Has(PermMCP) {
+			return nil, fmt.Errorf("应用没有声明权限 %s", PermMCP)
 		}
 		return rc.callMCP(ctx, strings.TrimPrefix(method, "mcp."), params)
 	}
@@ -210,7 +386,7 @@ func (rc *runCtx) dispatch(ctx context.Context, method string, params json.RawMe
 		return nil, fmt.Errorf("没有接口 %s", method)
 	}
 	if perm != "" {
-		if err := rc.need(perm); err != nil {
+		if err := rc.needMethod(ctx, method, perm); err != nil {
 			return nil, err
 		}
 	}
@@ -813,7 +989,7 @@ func (rc *runCtx) fetch(ctx context.Context, params json.RawMessage) (any, error
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return nil, errors.New("url 需要是 http 或 https 地址")
 	}
-	if err := rc.ensureHost(u.Hostname()); err != nil {
+	if err := rc.ensureHost(ctx, u.Hostname()); err != nil {
 		return nil, err
 	}
 	method := strings.ToUpper(in.Method)
@@ -864,7 +1040,7 @@ func (rc *runCtx) fetch(ctx context.Context, params json.RawMessage) (any, error
 		if r.URL.Scheme != "https" && r.URL.Scheme != "http" {
 			return fmt.Errorf("重定向到了不支持的地址 %s", r.URL)
 		}
-		if err := rc.ensureHost(r.URL.Hostname()); err != nil {
+		if err := rc.ensureHost(r.Context(), r.URL.Hostname()); err != nil {
 			return fmt.Errorf("重定向：%w", err)
 		}
 		return nil

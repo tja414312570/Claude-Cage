@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -145,13 +144,14 @@ func authenticatedMCPHTTP(root string, server *cagemcp.Server) http.Handler {
 			http.Error(w, "MCP client credential invalid or revoked", http.StatusUnauthorized)
 			return
 		}
-		slices.Sort(client.Scopes)
-		key := strings.Join(client.Scopes, ",")
+		clientID := client.ID
 		mu.Lock()
-		handler := handlers[key]
+		handler := handlers[clientID]
 		if handler == nil {
-			handler = server.ScopedHTTPHandler(client.Scopes)
-			handlers[key] = handler
+			handler = server.AuthorizedHTTPHandler(root, func() (mcpservice.Client, bool) {
+				return mcpservice.GetClient(root, clientID)
+			})
+			handlers[clientID] = handler
 		}
 		mu.Unlock()
 		handler.ServeHTTP(w, r)

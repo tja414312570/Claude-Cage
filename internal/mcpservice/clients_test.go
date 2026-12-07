@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 )
 
 func TestClientCredentialsAreScopedHashedAndRevocable(t *testing.T) {
@@ -33,3 +35,37 @@ func TestClientCredentialsAreScopedHashedAndRevocable(t *testing.T) {
 		t.Fatal("revoked credential accepted")
 	}
 }
+
+func TestClientFineGrainedPoliciesAndTrustUpdate(t *testing.T) {
+	root, ctx := t.TempDir(), context.Background()
+	client, _, err := IssueClientWithPolicy(ctx, root, "Cursor", nil, map[string]string{
+		"instances.read": authz.PolicyAllow,
+		"mail.read":      authz.PolicyAsk,
+		"vault.write":    authz.PolicyDeny,
+	}, authz.TrustConfig{Mode: authz.TrustNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := EffectivePolicy(client, "instances.read"); got != authz.PolicyAllow {
+		t.Fatalf("instances.read = %s, want allow", got)
+	}
+	if got := EffectivePolicy(client, "mail.read"); got != authz.PolicyAsk {
+		t.Fatalf("mail.read = %s, want ask", got)
+	}
+	if got := EffectivePolicy(client, "vault.write"); got != authz.PolicyDeny {
+		t.Fatalf("vault.write = %s, want deny", got)
+	}
+	trust := authz.TrustConfig{Mode: authz.Trust24h}
+	updated, err := UpdateClientPermissions(ctx, root, client.ID, map[string]string{
+		"instances.read": authz.PolicyAllow,
+		"mail.read":      authz.PolicyAllow,
+	}, &trust)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if EffectivePolicy(updated, "mail.read") != authz.PolicyAllow || !updated.Trust.IsTrusted(updated.Trust.Until.Add(-timeDelta)) {
+		t.Fatalf("updated client unexpected: %+v", updated)
+	}
+}
+
+const timeDelta = 1 * 60 * 1000000000

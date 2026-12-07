@@ -15,6 +15,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 )
@@ -173,6 +174,30 @@ func (rc *runCtx) closeMCP() {
 	}
 }
 
+func summarizeAppMCPArgs(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || len(m) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(m))
+	for _, k := range []string{"instance", "instances", "name", "app", "id", "query", "q", "url", "proxy"} {
+		v, ok := m[k]
+		if !ok || v == nil {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s=%v", k, v))
+	}
+	out := strings.Join(parts, ", ")
+	runes := []rune(out)
+	if len(runes) > 120 {
+		out = string(runes[:120]) + "…"
+	}
+	return out
+}
+
 func (rc *runCtx) callMCP(ctx context.Context, op string, params json.RawMessage) (any, error) {
 	client, err := rc.mcpClient(ctx)
 	if err != nil {
@@ -180,7 +205,22 @@ func (rc *runCtx) callMCP(ctx context.Context, op string, params json.RawMessage
 	}
 	switch op {
 	case "tools":
-		return client.Tools(ctx)
+		tools, err := client.Tools(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, st, installed := rc.e.authzState(rc.m.Name)
+		if !installed || st == nil || st.Trust.IsTrusted(time.Now().UTC()) {
+			return tools, nil
+		}
+		policies := effectiveAppPolicies(rc.m, st)
+		filtered := make([]MCPTool, 0, len(tools))
+		for _, tool := range tools {
+			if policies[authz.ToolPermission(tool.Name)] != authz.PolicyDeny {
+				filtered = append(filtered, tool)
+			}
+		}
+		return filtered, nil
 	case "call":
 		in, err := decode[struct {
 			Name           string          `json:"name"`
@@ -192,6 +232,10 @@ func (rc *runCtx) callMCP(ctx context.Context, op string, params json.RawMessage
 		}
 		if in.Name == "" || len(in.Name) > 120 {
 			return nil, errors.New("需要工具名称")
+		}
+		finePerm := authz.ToolPermission(in.Name)
+		if err := rc.authorizeFine(ctx, finePerm, PermMCP, in.Name, summarizeAppMCPArgs(in.Arguments)); err != nil {
+			return nil, err
 		}
 		timeout := time.Duration(in.TimeoutSeconds) * time.Second
 		if timeout <= 0 {

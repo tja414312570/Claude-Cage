@@ -30,6 +30,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/hubserver"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/mcpservice"
 	"github.com/Lee-xeo/Claude-Cage/internal/proxyhub"
 	"github.com/Lee-xeo/Claude-Cage/internal/proxyimport"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
@@ -156,6 +157,20 @@ func (s *Server) HTTPHandler() http.Handler {
 // ScopedHTTPHandler is used after the HTTP listener authenticates a client.
 func (s *Server) ScopedHTTPHandler(scopes []string) http.Handler {
 	return s.scopedHTTPHandler(append([]string{}, scopes...))
+}
+
+// AuthorizedHTTPHandler enforces live fine-grained permissions, trust mode,
+// runtime JIT approval via authz.Broker, and audit logging for one authenticated MCP client.
+func (s *Server) AuthorizedHTTPHandler(root string, loadClient func() (mcpservice.Client, bool)) http.Handler {
+	server := s.build()
+	server.AddReceivingMiddleware(authorizeMiddleware(root, loadClient))
+	return mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{
+			Stateless:           true,
+			MaxRequestBodyBytes: 16 << 20,
+		},
+	)
 }
 
 func (s *Server) scopedHTTPHandler(scopes []string) http.Handler {

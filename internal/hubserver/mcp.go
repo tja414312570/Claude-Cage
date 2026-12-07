@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 	"github.com/Lee-xeo/Claude-Cage/internal/mcpservice"
 )
 
@@ -99,17 +100,22 @@ func (s *Server) mcpClients(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	for i := range clients {
+		clients[i].Permissions = mcpservice.EffectivePolicies(clients[i])
+	}
 	jsonReply(w, map[string]any{"clients": clients})
 }
 
 func (s *Server) mcpClientAction(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Action string   `json:"action"`
-		ID     string   `json:"id"`
-		Name   string   `json:"name"`
-		Scopes []string `json:"scopes"`
+		Action      string             `json:"action"`
+		ID          string             `json:"id"`
+		Name        string             `json:"name"`
+		Scopes      []string           `json:"scopes"`
+		Permissions map[string]string  `json:"permissions"`
+		Trust       *authz.TrustConfig `json:"trust"`
 	}
-	if !readJSON(w, r, &in, 4096) {
+	if !readJSON(w, r, &in, 32<<10) {
 		return
 	}
 	switch in.Action {
@@ -123,15 +129,45 @@ func (s *Server) mcpClientAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "请重启旧版 MCP 服务后再授权客户端", http.StatusConflict)
 			return
 		}
-		client, credential, err := mcpservice.IssueClient(r.Context(), s.Root, in.Name, in.Scopes)
+		var (
+			client     mcpservice.Client
+			credential string
+			err        error
+		)
+		if len(in.Permissions) > 0 || in.Trust != nil {
+			trust := authz.TrustConfig{}
+			if in.Trust != nil {
+				trust = *in.Trust
+			}
+			perms := in.Permissions
+			if len(perms) == 0 {
+				perms = authz.DefaultMCPPolicies()
+			}
+			client, credential, err = mcpservice.IssueClientWithPolicy(r.Context(), s.Root, in.Name, in.Scopes, perms, trust)
+		} else {
+			client, credential, err = mcpservice.IssueClient(r.Context(), s.Root, in.Name, in.Scopes)
+		}
 		if err != nil {
 			requestError(w, err)
 			return
 		}
+		client.Permissions = mcpservice.EffectivePolicies(client)
 		config := mcpClientConfig{Servers: map[string]mcpClientServer{
 			"Cage": {Type: "streamable_http", URL: record.URL, Headers: map[string]string{"Authorization": "Bearer " + credential}},
 		}}
 		jsonReply(w, map[string]any{"client": client, "config": config})
+	case "update":
+		if in.ID == "" {
+			requestError(w, fmt.Errorf("缺少 MCP 客户端编号"))
+			return
+		}
+		updated, err := mcpservice.UpdateClientPermissions(r.Context(), s.Root, in.ID, in.Permissions, in.Trust)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		updated.Permissions = mcpservice.EffectivePolicies(updated)
+		jsonReply(w, map[string]any{"client": updated})
 	case "revoke":
 		if in.ID == "" {
 			requestError(w, fmt.Errorf("缺少 MCP 客户端编号"))

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/sealed"
 )
@@ -35,6 +36,8 @@ type appState struct {
 	Enabled             bool              `json:"enabled"`
 	Granted             []string          `json:"granted"`
 	Network             []string          `json:"granted_network"`
+	PermissionPolicies  map[string]string `json:"permission_policies,omitempty"`
+	Trust               authz.TrustConfig `json:"trust,omitempty"`
 	Reviewed            bool              `json:"reviewed,omitempty"`
 	ReviewedPermissions []string          `json:"reviewed_permissions,omitempty"`
 	ReviewedNetwork     []string          `json:"reviewed_network,omitempty"`
@@ -246,10 +249,13 @@ type AppView struct {
 	Readme             string          `json:"readme,omitempty"`
 	IconURL            string          `json:"icon_url,omitempty"`
 	WindowIconURL      string          `json:"window_icon_url,omitempty"`
-	Permissions        []string        `json:"permissions"`
-	Network            []string        `json:"network"`
-	GrantedPermissions []string        `json:"granted_permissions"`
-	GrantedNetwork     []string        `json:"granted_network"`
+	Permissions             []string          `json:"permissions"`
+	Network                 []string          `json:"network"`
+	GrantedPermissions      []string          `json:"granted_permissions"`
+	GrantedNetwork          []string          `json:"granted_network"`
+	DeclaredFinePermissions []string          `json:"declared_fine_permissions"`
+	PermissionPolicies      map[string]string `json:"permission_policies"`
+	Trust                   authz.TrustConfig `json:"trust,omitempty"`
 	Entries            *Entries        `json:"entries,omitempty"`
 	HasLaunch          bool            `json:"has_launch"`
 	HasSettings        bool            `json:"has_settings"`
@@ -293,6 +299,7 @@ func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
 		Name: name, Title: name,
 		Permissions: []string{}, Network: []string{},
 		GrantedPermissions: []string{}, GrantedNetwork: []string{},
+		DeclaredFinePermissions: []string{}, PermissionPolicies: map[string]string{},
 		Actions: []Action{}, Settings: []SettingView{},
 		Linked: e.LinkedPath(name),
 	}
@@ -392,6 +399,11 @@ func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
 			v.UpdatedAt = &t
 		}
 	}
+	v.DeclaredFinePermissions = declaredFinePermissions(m)
+	v.PermissionPolicies = effectiveAppPolicies(m, st)
+	if st != nil {
+		v.Trust = st.Trust
+	}
 	v.Granted = granted(m, st)
 	// A grant covers the files the user saw, so edited files end it. A linked
 	// app is edited on purpose and reloads on every run; it is not pinned.
@@ -406,6 +418,83 @@ func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
 		v.GrantedNetwork = intersectOrdered(m.Network, st.Network)
 	}
 	return v
+}
+
+func declaredFinePermissions(m Manifest) []string {
+	seen := map[string]bool{}
+	for _, p := range m.Permissions {
+		for _, fine := range authz.LegacyAppPermissionToFine(p) {
+			seen[fine] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, def := range authz.Catalog().Permissions {
+		if seen[def.ID] {
+			out = append(out, def.ID)
+		}
+	}
+	return out
+}
+
+func effectiveAppPolicies(m Manifest, st *appState) map[string]string {
+	declared := declaredFinePermissions(m)
+	out := make(map[string]string, len(declared))
+	grantedFine := map[string]bool{}
+	if st != nil {
+		for _, p := range st.Granted {
+			for _, fine := range authz.LegacyAppPermissionToFine(p) {
+				grantedFine[fine] = true
+			}
+		}
+	}
+	for _, id := range declared {
+		if st != nil && len(st.PermissionPolicies) > 0 {
+			if pol, ok := st.PermissionPolicies[id]; ok && authz.ValidPolicy(pol) {
+				out[id] = pol
+				continue
+			}
+		}
+		if grantedFine[id] {
+			out[id] = authz.PolicyAllow
+		} else {
+			out[id] = authz.PolicyAsk
+		}
+	}
+	return out
+}
+
+func syncLegacyGrantsFromPolicies(m Manifest, policies map[string]string) []string {
+	out := make([]string, 0, len(m.Permissions))
+	for _, p := range m.Permissions {
+		fines := authz.LegacyAppPermissionToFine(p)
+		if len(fines) == 0 {
+			continue
+		}
+		if p == PermMCP {
+			anyEnabled := false
+			for _, f := range fines {
+				if policies[f] == authz.PolicyAllow || policies[f] == authz.PolicyAsk {
+					anyEnabled = true
+					break
+				}
+			}
+			if anyEnabled {
+				out = append(out, p)
+			}
+			continue
+		}
+		allAllow := true
+		for _, f := range fines {
+			if policies[f] != authz.PolicyAllow {
+				allAllow = false
+				break
+			}
+		}
+		if allAllow {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // List returns every installed app, sorted by title.
@@ -499,6 +588,10 @@ func (e *Engine) Grant(name string) (AppView, error) {
 	return e.changeState(name, func(m Manifest, st *appState) error {
 		st.Granted = append([]string{}, m.Permissions...)
 		st.Network = append([]string{}, m.Network...)
+		st.PermissionPolicies = map[string]string{}
+		for _, fine := range declaredFinePermissions(m) {
+			st.PermissionPolicies[fine] = authz.PolicyAllow
+		}
 		st.Reviewed = true
 		st.ReviewedPermissions = append([]string{}, m.Permissions...)
 		st.ReviewedNetwork = append([]string{}, m.Network...)
@@ -540,6 +633,20 @@ func (e *Engine) SetPermissions(name string, perms, network []string) (AppView, 
 		}
 		st.Granted = cleanPerms
 		st.Network = cleanNet
+		st.PermissionPolicies = map[string]string{}
+		cleanSet := make(map[string]bool, len(cleanPerms))
+		for _, p := range cleanPerms {
+			cleanSet[p] = true
+		}
+		for _, p := range m.Permissions {
+			pol := authz.PolicyAsk
+			if cleanSet[p] {
+				pol = authz.PolicyAllow
+			}
+			for _, fine := range authz.LegacyAppPermissionToFine(p) {
+				st.PermissionPolicies[fine] = pol
+			}
+		}
 		st.Reviewed = true
 		st.ReviewedPermissions = append([]string{}, m.Permissions...)
 		st.ReviewedNetwork = append([]string{}, m.Network...)
@@ -549,6 +656,132 @@ func (e *Engine) SetPermissions(name string, perms, network []string) (AppView, 
 		}
 		return nil
 	})
+}
+
+// SetPermissionsPolicy saves fine-grained allow/ask/deny policies, network whitelist,
+// and trust mode for an app.
+func (e *Engine) SetPermissionsPolicy(name string, policies map[string]string, network []string, trust *authz.TrustConfig) (AppView, error) {
+	current, err := fingerprint(e.appDir(name))
+	if err != nil {
+		return AppView{}, err
+	}
+	return e.changeState(name, func(m Manifest, st *appState) error {
+		declared := declaredFinePermissions(m)
+		if err := authz.ValidatePolicyMap(policies, declared); err != nil {
+			return err
+		}
+		if !isSubset(network, m.Network) {
+			return errors.New("包含应用未声明的网络主机")
+		}
+		var normTrust authz.TrustConfig
+		if trust != nil {
+			var err error
+			if normTrust, err = authz.NormalizeTrust(*trust, time.Now().UTC()); err != nil {
+				return err
+			}
+		}
+		wasGranted := granted(m, st)
+		merged := effectiveAppPolicies(m, st)
+		for _, id := range declared {
+			if pol, ok := policies[id]; ok {
+				merged[id] = pol
+			}
+		}
+		st.PermissionPolicies = merged
+		st.Granted = syncLegacyGrantsFromPolicies(m, merged)
+		if merged["network.fetch"] == authz.PolicyDeny {
+			st.Network = []string{}
+		} else if network != nil {
+			st.Network = intersectOrdered(m.Network, network)
+		} else {
+			st.Network = append([]string{}, m.Network...)
+		}
+		if trust != nil {
+			st.Trust = normTrust
+		}
+		st.Reviewed = true
+		st.ReviewedPermissions = append([]string{}, m.Permissions...)
+		st.ReviewedNetwork = append([]string{}, m.Network...)
+		st.Fingerprint = current
+		if !wasGranted {
+			st.Enabled = true
+		}
+		return nil
+	})
+}
+
+// SetAppTrust updates an app's trust mode ("none", "24h", "always").
+func (e *Engine) SetAppTrust(name string, trust authz.TrustConfig) (AppView, error) {
+	normTrust, err := authz.NormalizeTrust(trust, time.Now().UTC())
+	if err != nil {
+		return AppView{}, err
+	}
+	current, err := fingerprint(e.appDir(name))
+	if err != nil {
+		return AppView{}, err
+	}
+	return e.changeState(name, func(m Manifest, st *appState) error {
+		wasGranted := granted(m, st)
+		st.Trust = normTrust
+		if !wasGranted {
+			st.Reviewed = true
+			st.ReviewedPermissions = append([]string{}, m.Permissions...)
+			st.ReviewedNetwork = append([]string{}, m.Network...)
+			st.Fingerprint = current
+			st.Enabled = true
+		}
+		return nil
+	})
+}
+
+// setAppOnePolicy persistently records allow or deny for a single fine-grained permission
+// and/or network host from runtime approval.
+func (e *Engine) setAppOnePolicy(name, finePerm, policy, host string) error {
+	if finePerm != "" && (!authz.KnownPermission(finePerm) || !authz.ValidPolicy(policy)) {
+		return errors.New("权限参数无效")
+	}
+	current, err := fingerprint(e.appDir(name))
+	if err != nil {
+		return err
+	}
+	_, err = e.changeState(name, func(m Manifest, st *appState) error {
+		policies := effectiveAppPolicies(m, st)
+		if finePerm != "" {
+			if _, declared := policies[finePerm]; declared {
+				policies[finePerm] = policy
+			}
+		}
+		st.PermissionPolicies = policies
+		st.Granted = syncLegacyGrantsFromPolicies(m, policies)
+		if host != "" && policy == authz.PolicyAllow && isSubset([]string{host}, m.Network) && !isSubset([]string{host}, st.Network) {
+			st.Network = intersectOrdered(m.Network, append(st.Network, host))
+		}
+		st.Reviewed = true
+		st.ReviewedPermissions = append([]string{}, m.Permissions...)
+		st.ReviewedNetwork = append([]string{}, m.Network...)
+		st.Fingerprint = current
+		return nil
+	})
+	return err
+}
+
+func (e *Engine) authzState(name string) (Manifest, *appState, bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	m, err := LoadManifest(e.appDir(name))
+	if err != nil {
+		return Manifest{}, nil, false
+	}
+	sf, err := e.loadState()
+	if err != nil {
+		return m, nil, true
+	}
+	st := sf.Apps[name]
+	if st == nil {
+		return m, nil, true
+	}
+	cp := *st
+	return m, &cp, true
 }
 
 // grantOnePermission persistently grants one declared permission and/or network
@@ -561,6 +794,15 @@ func (e *Engine) grantOnePermission(name, perm, host string) error {
 	_, err = e.changeState(name, func(m Manifest, st *appState) error {
 		if perm != "" && m.Has(perm) && !isSubset([]string{perm}, st.Granted) {
 			st.Granted = intersectOrdered(m.Permissions, append(st.Granted, perm))
+		}
+		if perm != "" {
+			policies := effectiveAppPolicies(m, st)
+			for _, fine := range authz.LegacyAppPermissionToFine(perm) {
+				if _, ok := policies[fine]; ok {
+					policies[fine] = authz.PolicyAllow
+				}
+			}
+			st.PermissionPolicies = policies
 		}
 		if host != "" && isSubset([]string{host}, m.Network) && !isSubset([]string{host}, st.Network) {
 			st.Network = intersectOrdered(m.Network, append(st.Network, host))
