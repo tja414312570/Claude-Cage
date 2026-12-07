@@ -74,6 +74,10 @@ func readFull(r io.Reader, data []byte) error {
 
 // Authenticate performs the RFB version, security and display handshake.
 func Authenticate(ctx context.Context, rw io.ReadWriter, password string) (uint16, uint16, error) {
+	return authenticate(ctx, rw, password, nil)
+}
+
+func authenticate(ctx context.Context, rw io.ReadWriter, password string, display func([]byte, []byte)) (uint16, uint16, error) {
 	var version [12]byte
 	if err := readFull(rw, version[:]); err != nil {
 		return 0, 0, err
@@ -187,10 +191,12 @@ func Authenticate(ctx context.Context, rw io.ReadWriter, password string) (uint1
 	if nameLen > 1<<20 {
 		return 0, 0, errors.New("VNC server sent an invalid name")
 	}
-	if nameLen > 0 {
-		if err := readFull(rw, make([]byte, nameLen)); err != nil {
-			return 0, 0, err
-		}
+	name := make([]byte, nameLen)
+	if err := readFull(rw, name); err != nil {
+		return 0, 0, err
+	}
+	if display != nil {
+		display(init[:], name)
 	}
 	return width, height, nil
 }

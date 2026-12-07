@@ -370,32 +370,10 @@ func inheritBaseGuestProfile(profile, base string) error {
 // SetProxy binds a stopped instance to another proxy. Its next start applies
 // the proxy and checks the network again.
 func (m *Manager) SetProxy(ctx context.Context, selector, proxy string) (Instance, error) {
-	inst, unlock, err := m.lockedInstance(ctx, selector, changeWait, false)
-	if err != nil {
-		return Instance{}, err
+	if strings.TrimSpace(proxy) == "" {
+		return Instance{}, errors.New("请为实例选择一个代理")
 	}
-	defer unlock()
-	l, err := m.resolveProxy(proxy)
-	if err != nil {
-		return Instance{}, err
-	}
-	if err = m.requireStopped(ctx, inst); err != nil {
-		return Instance{}, err
-	}
-	var bound Instance
-	err = m.mutate(func(reg *registry) error {
-		for i := range reg.Instances {
-			if reg.Instances[i].ID != inst.ID {
-				continue
-			}
-			if err := m.bindTo(m.Profile(inst), m.ConfigPath(inst), l); err != nil {
-				return err
-			}
-			reg.Instances[i].Proxy = l.ID
-			bound = reg.Instances[i]
-		}
-		return nil
-	})
+	bound, _, err := m.UpdateSettings(ctx, selector, SettingsPatch{Proxy: &proxy})
 	return bound, err
 }
 

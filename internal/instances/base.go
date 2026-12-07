@@ -47,13 +47,17 @@ func (m *Manager) EnsureBase(proxy string) error {
 // it from the base template, and returns how many it changed. An instance
 // that has an environment, or a base of its own, keeps it.
 func (m *Manager) PointToBase() (int, error) {
-	return m.PointToBaseSource(m.baseSource())
+	return m.pointToBaseSource(m.baseSource(), true)
 }
 
 // PointToBaseSource moves every instance that has no environment of its own
 // to source. These instances have not cloned a template yet, so changing the
 // default cannot alter an existing disk.
 func (m *Manager) PointToBaseSource(source string) (int, error) {
+	return m.pointToBaseSource(source, false)
+}
+
+func (m *Manager) pointToBaseSource(source string, onlyUnready bool) (int, error) {
 	if err := m.validateBaseSource(source, false); err != nil {
 		return 0, err
 	}
@@ -66,6 +70,11 @@ func (m *Manager) PointToBaseSource(source string) (int, error) {
 		profile := m.Profile(inst)
 		if inst.Deleting || inst.Reinitializing {
 			continue
+		}
+		if onlyUnready {
+			if pointer, exists, err := cage.SharedBase(profile); err == nil && exists && cage.SharedBaseReady(pointer) {
+				continue
+			}
 		}
 		state := filepath.Join(profile, "state")
 		if _, err := os.Stat(filepath.Join(profile, basePinnedFile)); err == nil {

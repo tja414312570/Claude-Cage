@@ -68,25 +68,29 @@ func liveWindowPID(profile string) (int, bool) {
 		return 0, false
 	}
 	defer windows.CloseHandle(handle)
+	if !matchesWindowProcess(handle, started) {
+		return 0, false
+	}
+	return pid, true
+}
+
+func matchesWindowProcess(handle windows.Handle, started uint64) bool {
 	var code uint32
 	if windows.GetExitCodeProcess(handle, &code) != nil || code != 259 { // STILL_ACTIVE
-		return 0, false
+		return false
 	}
 	name := make([]uint16, 32768)
 	size := uint32(len(name))
 	if windows.QueryFullProcessImageName(handle, 0, &name[0], &size) != nil ||
 		!strings.EqualFold(filepath.Base(windows.UTF16ToString(name[:size])), "Cage.exe") {
-		return 0, false
+		return false
 	}
 	var created, exited, kernel, user windows.Filetime
 	if windows.GetProcessTimes(handle, &created, &exited, &kernel, &user) != nil {
-		return 0, false
+		return false
 	}
 	filetime := (uint64(created.HighDateTime) << 32) | uint64(created.LowDateTime)
-	if started != 0 && filetime+ticksFrom1601To0001 != started {
-		return 0, false
-	}
-	return pid, true
+	return started == 0 || filetime+ticksFrom1601To0001 == started
 }
 
 // mainWindow is the process's largest visible, unowned top-level window:
@@ -196,5 +200,61 @@ func arrangeWindow(profile string, center, topmost bool) (WindowState, error) {
 	if topmost {
 		procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 	}
+	return readWindow(hwnd, pid), nil
+}
+
+func findHubWindow() (uintptr, int, bool) {
+	var foundHwnd uintptr
+	var foundPID int
+	callback := syscall.NewCallback(func(hwnd, _ uintptr) uintptr {
+		if visible, _, _ := procIsWindowVisible.Call(hwnd); visible == 0 {
+			return 1
+		}
+		if parent, _, _ := procGetWindow.Call(hwnd, gwOwner); parent != 0 {
+			return 1
+		}
+		titleBuf := make([]uint16, 128)
+		n, _, _ := procGetWindowTextW.Call(hwnd, uintptr(unsafe.Pointer(&titleBuf[0])), uintptr(len(titleBuf)))
+		title := windows.UTF16ToString(titleBuf[:n])
+		if title != "Cage 管理中心" && title != "Cage Hub" {
+			return 1
+		}
+		var owner uint32
+		procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&owner)))
+		if owner == 0 {
+			return 1
+		}
+		handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, owner)
+		if err != nil {
+			return 1
+		}
+		isCage := matchesWindowProcess(handle, 0)
+		_ = windows.CloseHandle(handle)
+		if !isCage {
+			return 1
+		}
+		foundHwnd = hwnd
+		foundPID = int(owner)
+		return 0
+	})
+	procEnumWindows.Call(callback, 0)
+	return foundHwnd, foundPID, foundHwnd != 0
+}
+
+// raiseHubWindow temporarily surfaces the Hub management center window so the
+// user sees it without pinning permanent TopMost (other windows can cover it).
+func raiseHubWindow() (WindowState, error) {
+	hwnd, pid, ok := findHubWindow()
+	if !ok {
+		return WindowState{}, errors.New("Cage 管理中心窗口没有打开")
+	}
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+	}
+	flags := uintptr(swpNoMove | swpNoSize | swpNoActivate | swpShowWindow)
+	if res, _, err := procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, flags); res == 0 {
+		return readWindow(hwnd, pid), err
+	}
+	procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, swpNoMove|swpNoSize|swpNoActivate)
 	return readWindow(hwnd, pid), nil
 }

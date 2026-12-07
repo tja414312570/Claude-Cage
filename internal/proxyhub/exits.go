@@ -295,20 +295,21 @@ func (h *Hub) SetRoute(ctx context.Context, selector string, hops []managedproxy
 	})
 }
 
-// nodeClaimConflict keeps every library node bound to at most one exit. A
-// chain may reuse none of another exit's nodes, including its relay nodes.
-// Editing an exit ignores that exit itself, so its current chain stays valid.
+// nodeClaimConflict keeps every final exit node bound to at most one proxy.
+// Relay hops and relay source groups may be shared across proxies so multiple
+// exits can traverse the same transit server.
+// Editing an exit ignores that exit itself, so its current exit node stays valid.
 func nodeClaimConflict(s managedproxy.Store, candidate managedproxy.Listener, except string) error {
-	for _, source := range s.Sources {
-		for _, node := range source.Nodes {
-			if !usesNode(s, candidate, node.ID) {
-				continue
+	if candidate.Node == "" {
+		return nil
+	}
+	for _, listener := range s.Listeners {
+		if listener.ID != except && listener.Node == candidate.Node {
+			name := nodeName(s, candidate.Node)
+			if name == "" {
+				name = candidate.Node
 			}
-			for _, listener := range s.Listeners {
-				if listener.ID != except && usesNode(s, listener, node.ID) {
-					return fmt.Errorf("节点“%s”已被代理“%s”使用，不能重复使用", node.Name, listener.Name)
-				}
-			}
+			return fmt.Errorf("节点“%s”已被代理“%s”用作最终出口，不能重复作为最终出口", name, listener.Name)
 		}
 	}
 	return nil

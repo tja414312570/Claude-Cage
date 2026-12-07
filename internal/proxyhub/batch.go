@@ -55,7 +55,7 @@ func (h *Hub) CreateNodes(ctx context.Context, nodeIDs []string, prefix string) 
 			}
 			alreadyUsed := false
 			for _, listener := range next.Listeners {
-				if usesNode(next, listener, nodeID) {
+				if listener.Node == nodeID {
 					alreadyUsed = true
 					break
 				}

@@ -192,6 +192,15 @@ func TestLimaRotateIdentity(t *testing.T) {
 	if _, _, err := l.RotateIdentity(ctx, "rotate-me", &invalid); err == nil {
 		t.Fatal("accepted invalid identity")
 	}
+	home := filepath.Dir(inst.Dir)
+	userHome := t.TempDir()
+	t.Setenv("LIMA_HOME", userHome)
+	if err := RotateIdentityIn(ctx, home, "rotate-me", next); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("LIMA_HOME") != userHome {
+		t.Fatal("rotating an imported identity changed the Hub environment")
+	}
 }
 
 func TestLimaSetGuestHostnamePreservesIdentity(t *testing.T) {

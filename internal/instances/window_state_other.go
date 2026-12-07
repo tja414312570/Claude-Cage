@@ -10,3 +10,5 @@ func windowState(profile string) (WindowState, error) {
 }
 
 func arrangeWindow(string, bool, bool) (WindowState, error) { return WindowState{}, ErrNoWindowSupport }
+
+func raiseHubWindow() (WindowState, error) { return WindowState{}, ErrNoWindowSupport }

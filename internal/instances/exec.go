@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
 // ExecController drives an instance by running this program's own commands
@@ -70,7 +71,7 @@ func (c ExecController) run(ctx context.Context, profile string, out, errOut io.
 		return err
 	}
 	cmd.Dir = workdir
-	cmd.Env = envFor(os.Environ(), filepath.Join(profile, "config.json"))
+	cmd.Env = envFor(vm.ChildEnv(), filepath.Join(profile, "config.json"))
 	cmd.Stdout, cmd.Stderr = out, errOut
 	return cmd.Run()
 }
@@ -114,18 +115,17 @@ func (c ExecController) Start(ctx context.Context, profile string, out, errOut i
 }
 
 func (c ExecController) Stop(ctx context.Context, profile string, out, errOut io.Writer) error {
+	pid, started, _ := windowRecord(profile)
 	if err := c.run(ctx, profile, out, errOut, "stop"); err != nil {
 		return err
 	}
-	// An open desktop window treats a missing workbench as a connection
-	// failure. Record that global management stopped this instance so the
-	// window can show a stopped state instead of asking the user to retry a
-	// connection that was closed on purpose. The window removes this marker
-	// when it reconnects or starts the instance again.
+	// A native window closes on this marker even if it was hidden. A window
+	// opened later ignores it.
 	if err := os.MkdirAll(profile, 0o700); err == nil {
 		_ = os.WriteFile(filepath.Join(profile, "desktop-stopped"), []byte(time.Now().UTC().Format(time.RFC3339)), 0o600)
 	}
-	return c.Release(ctx, profile)
+	releaseErr := c.Release(ctx, profile)
+	return errors.Join(releaseErr, closeStoppedInstanceWindow(ctx, pid, started))
 }
 
 // Release ends the connection service a workbench window (`cage desktop`)
@@ -163,7 +163,7 @@ func ExecCloner(exe string) Cloner {
 		}
 		out := &Tail{Max: 2000}
 		cmd := exec.CommandContext(ctx, exe, "instance", "clone-vm", src, dst)
-		cmd.Env = envFor(os.Environ(), filepath.Join(dst, "config.json"))
+		cmd.Env = envFor(vm.ChildEnv(), filepath.Join(dst, "config.json"))
 		cmd.Stdout, cmd.Stderr = out, out
 		if err := cmd.Run(); err != nil {
 			message := strings.TrimSpace(out.String())

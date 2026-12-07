@@ -12,6 +12,7 @@ package instances
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -62,7 +63,12 @@ type Instance struct {
 	Reinitializing bool `json:"reinitializing,omitempty"`
 	// Proxy is the id of the shared proxy the instance is bound to. All of
 	// its traffic leaves through it.
-	Proxy string `json:"proxy,omitempty"`
+	Proxy              string `json:"proxy,omitempty"`
+	SettingsRevision   uint64 `json:"settings_revision,omitempty"`
+	RuntimeRevision    uint64 `json:"runtime_revision,omitempty"`
+	AppliedRevision    uint64 `json:"applied_revision,omitempty"`
+	CreatedRequest     string `json:"created_request,omitempty"`
+	CreatedFingerprint string `json:"created_fingerprint,omitempty"`
 	// Group and Tags organize instances for batch work. They are labels only:
 	// nothing about the instance's environment depends on them.
 	Group string   `json:"group,omitempty"`
@@ -328,6 +334,9 @@ func (m *Manager) lockedInstance(ctx context.Context, selector string, wait time
 			err = errors.New("这个实例正在重新初始化，或上次初始化没有完成；请重新执行重新初始化")
 		}
 	}
+	if err == nil {
+		err = m.recoverSettings(current)
+	}
 	if err != nil {
 		unlock()
 		return Instance{}, nil, err
@@ -490,6 +499,22 @@ func (m *Manager) CreateFrom(name, proxy, base string) (Instance, error) {
 	return m.createFrom(name, proxy, false, base)
 }
 
+// CreateConfigured publishes only after the complete profile is saved.
+func (m *Manager) CreateConfigured(name, proxy, base string, spec SettingsSpec) (Instance, error) {
+	return m.CreateConfiguredRequest(name, proxy, base, "", spec)
+}
+
+func (m *Manager) CreateConfiguredRequest(name, proxy, base, requestID string, spec SettingsSpec) (Instance, error) {
+	normalized, err := spec.normalized()
+	if err != nil {
+		return Instance{}, err
+	}
+	if len(requestID) > 128 {
+		return Instance{}, errors.New("操作请求编号过长")
+	}
+	return m.prepareProfile(name, proxy, false, base, true, requestID, normalized)
+}
+
 // resolveProxy finds the proxy an instance is to be bound to.
 func (m *Manager) resolveProxy(selector string) (managedproxy.Listener, error) {
 	if m.Proxies == nil {
@@ -505,7 +530,11 @@ func (m *Manager) create(name, proxy string, cloning bool) (Instance, error) {
 	return m.createFrom(name, proxy, cloning, "")
 }
 
-func (m *Manager) createFrom(name, proxy string, cloning bool, base string) (Instance, error) {
+func (m *Manager) createFrom(name, proxy string, cloning bool, base string, settings ...SettingsSpec) (Instance, error) {
+	return m.prepareProfile(name, proxy, cloning, base, true, "", settings...)
+}
+
+func (m *Manager) prepareProfile(name, proxy string, cloning bool, base string, publish bool, requestID string, settings ...SettingsSpec) (Instance, error) {
 	name, err := validName(name)
 	if err != nil {
 		return Instance{}, err
@@ -515,7 +544,21 @@ func (m *Manager) createFrom(name, proxy string, cloning bool, base string) (Ins
 		return Instance{}, err
 	}
 	var inst Instance
+	var fingerprint string
+	if requestID != "" {
+		raw, _ := json.Marshal([]any{name, listener.ID, base, settings})
+		fingerprint = fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
 	err = m.mutate(func(reg *registry) error {
+		for _, previous := range reg.Instances {
+			if requestID != "" && previous.CreatedRequest == requestID {
+				if previous.CreatedFingerprint != fingerprint {
+					return ErrSettingsChanged
+				}
+				inst = previous
+				return nil
+			}
+		}
 		if reg.nameTaken(name, "") {
 			return fmt.Errorf("已有名为“%s”的实例", name)
 		}
@@ -532,11 +575,22 @@ func (m *Manager) createFrom(name, proxy string, cloning bool, base string) (Ins
 			return err
 		}
 		inst = Instance{ID: id, Name: name, Created: m.now().UTC().Format(time.RFC3339), Cloning: cloning, Proxy: listener.ID}
+		inst.CreatedRequest, inst.CreatedFingerprint = requestID, fingerprint
 		if err = m.initProfileFrom(inst, reg, listener, base); err != nil {
 			_ = os.RemoveAll(m.Profile(inst))
 			return err
 		}
-		reg.Instances = append(reg.Instances, inst)
+		if len(settings) != 0 {
+			if err = settings[0].write(m.ConfigPath(inst)); err != nil {
+				_ = os.RemoveAll(m.Profile(inst))
+				return err
+			}
+		}
+		if publish {
+			reg.Instances = append(reg.Instances, inst)
+		} else if err := managedproxy.Write(filepath.Join(m.Profile(inst), "import-staging.json"), []byte("{}\n")); err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil && validID(inst.ID) {
@@ -567,6 +621,9 @@ func (m *Manager) Rename(selector, name string) (Instance, error) {
 		}
 		for i := range reg.Instances {
 			if reg.Instances[i].ID == inst.ID {
+				if reg.Instances[i].Name != name {
+					reg.Instances[i].SettingsRevision++
+				}
 				reg.Instances[i].Name = name
 				renamed = reg.Instances[i]
 			}
@@ -597,7 +654,7 @@ func (m *Manager) Start(ctx context.Context, selector string, out, errOut io.Wri
 		return err
 	}
 	defer unlock()
-	return m.Controller.Start(ctx, m.Profile(inst), out, errOut)
+	return m.startLocked(ctx, inst, out, errOut)
 }
 
 // Stop shuts the instance's environment and service down.
@@ -621,7 +678,79 @@ func (m *Manager) Restart(ctx context.Context, selector string, out, errOut io.W
 	if err := m.Controller.Stop(ctx, m.Profile(inst), out, errOut); err != nil {
 		return err
 	}
-	return m.Controller.Start(ctx, m.Profile(inst), out, errOut)
+	return m.startLocked(ctx, inst, out, errOut)
+}
+
+func (m *Manager) startLocked(ctx context.Context, inst Instance, out, errOut io.Writer) error {
+	if _, platform := m.Controller.(ExecController); platform {
+		// Serialize admission (including starts from another Cage process).
+		// The next start samples after the preceding VM has committed RAM and
+		// completed its initial clone, never against the same free budget.
+		release, err := filelock.Acquire(ctx, filepath.Join(m.Root, "locks", "host-start.lock"), lifecycleWait, "主机正在启动另一个实例")
+		if err != nil {
+			return err
+		}
+		defer release()
+		if err := m.checkStartBudget(ctx, inst, errOut); err != nil {
+			return err
+		}
+	}
+	if err := m.Controller.Start(ctx, m.Profile(inst), out, errOut); err != nil {
+		return err
+	}
+	if inst.RuntimeRevision <= inst.AppliedRevision {
+		return nil
+	}
+	return m.mutate(func(reg *registry) error {
+		for i, item := range reg.Instances {
+			if item.ID == inst.ID {
+				reg.Instances[i].AppliedRevision = inst.RuntimeRevision
+				return nil
+			}
+		}
+		return ErrNotFound
+	})
+}
+
+func (m *Manager) checkStartBudget(ctx context.Context, inst Instance, log io.Writer) error {
+	profile := m.Profile(inst)
+	state, err := m.Controller.State(ctx, profile)
+	if err != nil {
+		return err
+	}
+	if state.VM {
+		return nil
+	}
+	allocation, err := cage.LoadResourceAllocation(m.ConfigPath(inst))
+	if err != nil {
+		return err
+	}
+	sample := cage.SampleHostMemory()
+	memory, _, err := allocation.Limits(sample)
+	if err != nil {
+		return err
+	}
+	if available, known := sample.GuestGiB(); known && available < memory {
+		return fmt.Errorf("主机可为新实例分配约 %d GiB，实例需要 %d GiB（%s）", available, memory, sample.Describe())
+	}
+	location, err := cage.GetStorageLocation(profile)
+	if err != nil {
+		return err
+	}
+	required := 2
+	if !location.HasEnvironment {
+		if base, ok, _ := cage.SharedBase(profile); ok {
+			if home, err := cage.SharedBaseHome(base); err == nil {
+				if disk, err := cage.DiskImageUsage(filepath.Join(home, "base")); err == nil && disk.HostAllocatedBytes > 0 {
+					required += int((disk.HostAllocatedBytes + (1<<30 - 1)) >> 30)
+				}
+			}
+		}
+	}
+	if free, known := host.FreeGiB(location.Directory); known && free < required {
+		return fmt.Errorf("实例存储所在卷只剩 %d GiB，本次启动至少需要 %d GiB", free, required)
+	}
+	return nil
 }
 
 // Open brings the instance's workbench forward, starting its service.

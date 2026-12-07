@@ -49,23 +49,31 @@ const (
 
 // Operation is one platform job.
 type Operation struct {
-	ID              string     `json:"id"`
-	Kind            string     `json:"kind"`
-	InstanceID      string     `json:"instance_id,omitempty"`
-	InstanceName    string     `json:"instance_name,omitempty"`
-	State           State      `json:"state"`
-	Phase           string     `json:"phase,omitempty"`
-	Message         string     `json:"message,omitempty"`
-	Error           string     `json:"error,omitempty"`
-	Output          string     `json:"output,omitempty"`
-	CancelRequested bool       `json:"cancel_requested,omitempty"`
-	Origin          string     `json:"origin,omitempty"`
-	PID             int        `json:"pid,omitempty"`
-	Exe             string     `json:"exe,omitempty"`
-	Version         string     `json:"version,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	FinishedAt      *time.Time `json:"finished_at,omitempty"`
+	ID           string `json:"id"`
+	Kind         string `json:"kind"`
+	InstanceID   string `json:"instance_id,omitempty"`
+	InstanceName string `json:"instance_name,omitempty"`
+	State        State  `json:"state"`
+	Phase        string `json:"phase,omitempty"`
+	Message      string `json:"message,omitempty"`
+	Error        string `json:"error,omitempty"`
+	Output       string `json:"output,omitempty"`
+	RequestID    string `json:"request_id,omitempty"`
+	// RequestFingerprint is persisted to detect use of a request ID with
+	// different arguments. It contains no command arguments or credentials.
+	RequestFingerprint string     `json:"request_fingerprint,omitempty"`
+	Target             string     `json:"target_state,omitempty"`
+	Observed           string     `json:"observed_state,omitempty"`
+	ResultInstance     string     `json:"result_instance,omitempty"`
+	RequestedBy        string     `json:"requested_by,omitempty"`
+	CancelRequested    bool       `json:"cancel_requested,omitempty"`
+	Origin             string     `json:"origin,omitempty"`
+	PID                int        `json:"pid,omitempty"`
+	Exe                string     `json:"exe,omitempty"`
+	Version            string     `json:"version,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
+	StartedAt          *time.Time `json:"started_at,omitempty"`
+	FinishedAt         *time.Time `json:"finished_at,omitempty"`
 }
 
 // KindMessage is the progress text of a job kind.

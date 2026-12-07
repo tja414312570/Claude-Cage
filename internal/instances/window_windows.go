@@ -16,6 +16,37 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// closeStoppedInstanceWindow first lets the native window handle its stop
+// marker. If an older window misses the marker, close only the verified
+// process captured before stop, never an instance opened after that stop.
+func closeStoppedInstanceWindow(ctx context.Context, pid int, started uint64) error {
+	if pid < 2 || started == 0 {
+		return nil
+	}
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE|windows.PROCESS_TERMINATE, false, uint32(pid))
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("检查已停止实例的窗口：%w", err)
+	}
+	defer windows.CloseHandle(handle)
+	if !matchesWindowProcess(handle, started) {
+		return nil
+	}
+	wait, err := windows.WaitForSingleObject(handle, 2000)
+	if err != nil || wait == windows.WAIT_OBJECT_0 {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := windows.TerminateProcess(handle, 0); err != nil && matchesWindowProcess(handle, started) {
+		return fmt.Errorf("关闭已停止实例的窗口：%w", err)
+	}
+	return nil
+}
+
 // closeInstanceWindow ends the native window that owns this profile. It is
 // deliberately conservative: the recorded creation time must match the live
 // process, and the image must be Cage.exe, so a recycled PID is never killed.

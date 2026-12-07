@@ -205,8 +205,9 @@ type NodeView struct {
 	RelayRequired bool   `json:"relay_required,omitempty"`
 	Blocked       string `json:"blocked_reason,omitempty"`
 	// Problem says why the node cannot be timed on its own.
-	Problem string   `json:"problem,omitempty"`
-	UsedBy  []string `json:"used_by,omitempty"`
+	Problem    string   `json:"problem,omitempty"`
+	UsedBy     []string `json:"used_by,omitempty"`
+	ExitUsedBy []string `json:"exit_used_by,omitempty"`
 }
 
 func nodeName(s managedproxy.Store, id string) string {
@@ -308,6 +309,9 @@ func sourceViews(s managedproxy.Store) []SourceView {
 			for _, l := range s.Listeners {
 				if usesNode(s, l, n.ID) {
 					nv.UsedBy = append(nv.UsedBy, l.Name)
+				}
+				if l.Node == n.ID {
+					nv.ExitUsedBy = append(nv.ExitUsedBy, l.Name)
 				}
 			}
 			v.Nodes = append(v.Nodes, nv)

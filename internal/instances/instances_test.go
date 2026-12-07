@@ -258,6 +258,9 @@ func TestLegacyRootBecomesTheDefaultInstance(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(m.Root, "config.json"), []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(m.Root, "state", "lima", "existing-vm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	added, err := m.EnsureDefault()
 	if err != nil || !added {
 		t.Fatalf("default registration: %v %v", added, err)
@@ -274,6 +277,69 @@ func TestLegacyRootBecomesTheDefaultInstance(t *testing.T) {
 	}
 	if err := m.Delete(context.Background(), DefaultID); err == nil || !strings.Contains(err.Error(), "不能删除") {
 		t.Errorf("deleted the default environment: %v", err)
+	}
+}
+
+func TestConfigOnlyHubRootIsNotAnInstance(t *testing.T) {
+	m, controller := newManager(t)
+	work := create(t, m, "work")
+	for _, name := range []string{"config.json", "environment.json", "workbench.json"} {
+		if err := os.WriteFile(filepath.Join(m.Root, name), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(m.Root, "state", "lima", "_config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if added, err := m.EnsureDefault(); err != nil || added {
+		t.Fatalf("setup files registered a default instance: %v %v", added, err)
+	}
+	// Simulate the stale row produced by an earlier Hub, with a root controller
+	// still running. The registry is cleaned only after that controller stops.
+	if err := m.mutate(func(reg *registry) error {
+		reg.Instances = append(reg.Instances, Instance{ID: DefaultID, Name: DefaultName})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(m.Root, "control.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	controller.states[m.Root] = State{Service: true}
+	if _, err := m.Resolve(DefaultID); err != nil {
+		t.Fatalf("removed an active root controller: %v", err)
+	}
+	controller.states[m.Root] = State{}
+	for range 2 {
+		list, err := m.Registered()
+		if err != nil || len(list) != 1 || list[0].ID != work.ID {
+			t.Fatalf("inventory after repair: %+v %v", list, err)
+		}
+	}
+	if _, err := m.Resolve(DefaultID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale row still resolves: %v", err)
+	}
+	for _, path := range []string{m.ConfigPath(work), filepath.Join(m.Root, "config.json"), filepath.Join(m.Root, "environment.json")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("reconciliation touched %s: %v", path, err)
+		}
+	}
+}
+
+func TestLegacyRootRecoveryRecordsKeepDefaultInstance(t *testing.T) {
+	for _, name := range []string{"environment-storage.json", "environment-storage-pending.json", "container.json", "account.json", "projects.json", "workbench.json"} {
+		t.Run(name, func(t *testing.T) {
+			m, _ := newManager(t)
+			if err := os.WriteFile(filepath.Join(m.Root, "config.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(m.Root, name), []byte(`{"workspace":"legacy-project"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Resolve(DefaultID); err != nil {
+				t.Fatalf("legacy root with %s disappeared: %v", name, err)
+			}
+		})
 	}
 }
 

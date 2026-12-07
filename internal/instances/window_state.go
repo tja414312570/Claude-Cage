@@ -92,3 +92,9 @@ func (m *Manager) ArrangeInstanceWindow(selector string, center, topmost bool) (
 	}
 	return arrangeWindow(m.Profile(inst), center, topmost)
 }
+
+// RaiseHubWindow temporarily surfaces the desktop Cage Hub window without
+// leaving permanent TopMost enabled so other windows can still cover it.
+func (m *Manager) RaiseHubWindow() (WindowState, error) {
+	return raiseHubWindow()
+}

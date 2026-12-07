@@ -166,6 +166,9 @@ type Settings struct {
 	Locale            string          `json:"locale"`
 	BrowserLanguage   string          `json:"browser_language"`
 	ExitPolicy        cage.ExitPolicy `json:"exit_policy"`
+	// InstanceFeatures is read-only here. The Hub owns writing features.json;
+	// the workbench only uses the preset to choose its initial window chrome.
+	InstanceFeatures cage.InstanceFeatures `json:"instance_features"`
 }
 type Location struct {
 	IP                       string                       `json:"ip"`
@@ -227,7 +230,12 @@ func settingsView(c cage.Config, p Preferences) Settings {
 	}
 	p.BrowserHomeURL = browserHomeURL(p)
 	p.ClaudeTerminalCommand = claudeTerminalCommand(p)
-	return Settings{Preferences: p, DNSURL: c.DNSURL, DNSFallbackURLs: nonNil(c.DNS.FallbackURLs()), DNSPublicFallback: c.DNS.PublicFallback, DNSBootstrapURLs: nonNil(c.DNS.BootstrapURLs()), Timezone: c.Timezone, Locale: c.Locale, BrowserLanguage: c.BrowserLanguage, ExitPolicy: c.ExitPolicy.Normalized()}
+	return Settings{
+		Preferences: p, DNSURL: c.DNSURL, DNSFallbackURLs: nonNil(c.DNS.FallbackURLs()),
+		DNSPublicFallback: c.DNS.PublicFallback, DNSBootstrapURLs: nonNil(c.DNS.BootstrapURLs()),
+		Timezone: c.Timezone, Locale: c.Locale, BrowserLanguage: c.BrowserLanguage,
+		ExitPolicy: c.ExitPolicy.Normalized(), InstanceFeatures: c.Features,
+	}
 }
 func proposedSettings(input Settings, old cage.Config, profile string) (cage.Config, Preferences, error) {
 	if input.ExitPolicy == (cage.ExitPolicy{}) {

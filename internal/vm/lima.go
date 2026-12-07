@@ -51,6 +51,7 @@ import (
 // limaembed.Run).
 type Lima struct {
 	stateDir string
+	configMu sync.Mutex
 
 	once  sync.Once
 	share *limaembed.Share
@@ -106,8 +107,8 @@ func UserLimaHome() string {
 func ChildEnv() []string {
 	limaHomeMu.Lock()
 	set, user := limaHomeSet, userLimaHome
-	limaHomeMu.Unlock()
 	env := os.Environ()
+	limaHomeMu.Unlock()
 	if set == "" {
 		return env
 	}
@@ -527,6 +528,8 @@ func (l *Lima) CurrentIdentity(ctx context.Context, name string) (IdentityInfo, 
 // removes any saved Apple Virtualization machine identifier so a fresh one is
 // created on next boot, and clears any stale cidata.iso.
 func (l *Lima) RotateIdentity(ctx context.Context, name string, next *guestidentity.Identity) (previous *guestidentity.Identity, vzReset bool, err error) {
+	l.configMu.Lock()
+	defer l.configMu.Unlock()
 	if err := next.Validate(); err != nil {
 		return nil, false, err
 	}
@@ -536,6 +539,9 @@ func (l *Lima) RotateIdentity(ctx context.Context, name string, next *guestident
 	}
 	if inst.Status == limatype.StatusRunning {
 		return nil, false, fmt.Errorf("cannot rotate identity of the running VM %s", name)
+	}
+	if inst.Config == nil {
+		return nil, false, fmt.Errorf("invalid Lima configuration for %s: %w", name, errors.Join(inst.Errors...))
 	}
 	previous = inst.Config.GuestIdentity
 	encoded, err := json.Marshal(next)
@@ -555,8 +561,21 @@ func (l *Lima) RotateIdentity(ctx context.Context, name string, next *guestident
 	return previous, vzReset, nil
 }
 
+// RotateIdentityIn brings a cold import under the destination VM identity.
+// The caller can continue managing other instances in the same process.
+func RotateIdentityIn(ctx context.Context, home, name string, next *guestidentity.Identity) error {
+	limaHomeMu.Lock()
+	defer limaHomeMu.Unlock()
+	return withLimaHome(home, func() error {
+		_, _, err := (&Lima{}).RotateIdentity(ctx, name, next)
+		return err
+	})
+}
+
 // SetGuestHostname updates the boot metadata of an existing stopped instance.
 func (l *Lima) SetGuestHostname(ctx context.Context, name, hostname string) error {
+	l.configMu.Lock()
+	defer l.configMu.Unlock()
 	inst, err := l.inspect(ctx, name)
 	if err != nil {
 		return err
@@ -631,6 +650,11 @@ func editLimaConfig(ctx context.Context, inst *limatype.Instance, expression str
 // Edit applies s as `limactl edit` does: the same checks, and nothing is
 // written when one fails.
 func (l *Lima) Edit(ctx context.Context, name string, s Settings) error {
+	// Serialize the full read/validate/write transaction so parallel edits
+	// cannot overwrite each other's changes or keep lima.yaml open during a
+	// Windows rename.
+	l.configMu.Lock()
+	defer l.configMu.Unlock()
 	inst, err := l.inspect(ctx, name)
 	if err != nil {
 		return err

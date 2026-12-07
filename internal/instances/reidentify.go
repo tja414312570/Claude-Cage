@@ -10,7 +10,6 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
-	"github.com/Lee-xeo/Claude-Cage/internal/state"
 	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 )
 
@@ -30,6 +29,13 @@ func (m *Manager) ReidentifyVM(ctx context.Context, selector string) error {
 	if err := m.requireStopped(ctx, inst); err != nil {
 		return err
 	}
+	return m.reidentifyVM(ctx, inst)
+}
+
+func (m *Manager) reidentifyVM(ctx context.Context, inst Instance) error {
+	if m.Reidentifier != nil {
+		return m.Reidentifier(ctx, inst.ID)
+	}
 	profile := m.Profile(inst)
 	home, err := cage.ProfileLimaHome(profile, false)
 	if err != nil {
@@ -46,11 +52,7 @@ func (m *Manager) ReidentifyVM(ctx context.Context, selector string) error {
 	if profileRecord, loadErr := guestprofile.Load(profile); loadErr == nil && profileRecord != nil && profileRecord.Hostname != "" {
 		identity.Hostname = profileRecord.Hostname
 	}
-	lima, err := vm.NewLima(home, string(state.Dir(filepath.Join(profile, "state"))))
-	if err != nil {
-		return err
-	}
-	if _, _, err := lima.RotateIdentity(ctx, name, identity); err != nil {
+	if err := vm.RotateIdentityIn(ctx, home, name, identity); err != nil {
 		return err
 	}
 	_ = os.Remove(filepath.Join(home, name, "cage-running.json"))
