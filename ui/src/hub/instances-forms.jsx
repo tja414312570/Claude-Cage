@@ -216,17 +216,21 @@ export function AppsPanel({ item, apps, loading, error, onLoad, onOpenDesktop })
   );
 }
 
-export function CreateInstanceForm({ newName, setNewName, newProxy, setNewProxy, newBase, setNewBase, proxies, baseVersions, sending, onSubmit, onCancel }) {
+export function CreateInstanceForm({ newName, setNewName, newProxy, setNewProxy, newBase, setNewBase, proxies, baseVersions, sending, onSubmit, onCancel, hideHeader = false }) {
   const tr = useTranslation();
   return (
-    <form className="hub-create-form" onSubmit={onSubmit}>
-      <div className="hub-section-heading">
-        <div>
-          <h2>{tr("新建实例")}</h2>
-          <p className="field-help">{tr("名称用于区分实例；代理可在之后更换。")}</p>
+    <form className={hideHeader ? "instances-create-form-inner" : "hub-create-form"} onSubmit={onSubmit}>
+      {hideHeader ? (
+        <p className="field-help">{tr("名称用于区分实例；代理可在之后更换。")}</p>
+      ) : (
+        <div className="hub-section-heading">
+          <div>
+            <h2>{tr("新建实例")}</h2>
+            <p className="field-help">{tr("名称用于区分实例；代理可在之后更换。")}</p>
+          </div>
+          <button className="quiet-button" type="button" onClick={onCancel}>{tr("取消")}</button>
         </div>
-        <button className="quiet-button" type="button" onClick={onCancel}>{tr("取消")}</button>
-      </div>
+      )}
       <div className="hub-row-form">
         <input aria-label={tr("实例名称")} placeholder={tr("实例名称")} maxLength={40} autoFocus value={newName} onChange={e => setNewName(e.target.value)} />
         <ProxySelect proxies={proxies} value={newProxy} onChange={setNewProxy} label={tr("代理")} />
@@ -248,18 +252,22 @@ export function BatchCreateInstanceForm({
   filteredBatchProxies, allFilteredSelected, someFilteredSelected, toggleFilteredProxies,
   batchProxies, setBatchProxies, toggleProxy, exitInfo,
   batchCount, setBatchCount, batchPrefix, setBatchPrefix,
-  baseVersions, batchBase, setBatchBase, sending, onSubmit, onCancel,
+  baseVersions, batchBase, setBatchBase, sending, onSubmit, onCancel, hideHeader = false,
 }) {
   const tr = useTranslation();
   return (
-    <form className="hub-create-form" onSubmit={onSubmit}>
-      <div className="hub-section-heading">
-        <div>
-          <h2>{tr("新建实例")} × N</h2>
-          <p className="field-help">选择代理；每个代理创建 1–20 个自动编号的实例。</p>
+    <form className={hideHeader ? "instances-create-form-inner" : "hub-create-form"} onSubmit={onSubmit}>
+      {hideHeader ? (
+        <p className="field-help">选择代理；每个代理创建 1–20 个自动编号的实例。</p>
+      ) : (
+        <div className="hub-section-heading">
+          <div>
+            <h2>{tr("新建实例")} × N</h2>
+            <p className="field-help">选择代理；每个代理创建 1–20 个自动编号的实例。</p>
+          </div>
+          <button className="quiet-button" type="button" onClick={onCancel}>{tr("取消")}</button>
         </div>
-        <button className="quiet-button" type="button" onClick={onCancel}>{tr("取消")}</button>
-      </div>
+      )}
       <div className="batch-proxy-toolbar">
         <label className="batch-proxy-search">
           <Search size={15} aria-hidden="true" />

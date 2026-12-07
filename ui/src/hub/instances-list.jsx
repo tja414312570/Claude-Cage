@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Cpu, ExternalLink, HardDrive, LayoutGrid, List, LoaderCircle, MemoryStick, Network, Play, RotateCw, Search, Settings, Square, Trash2, X } from "lucide-react";
+import { Check, Copy, Cpu, ExternalLink, Folder, HardDrive, LayoutGrid, List, LoaderCircle, MemoryStick, Network, Play, RotateCw, Search, Settings, Square, Trash2, X } from "lucide-react";
 import RFB from "../../.generated/novnc/core/rfb.js";
 import { runtimeSocketURL } from "../client-context.mjs";
 import { useTranslation } from "../interface-language.mjs";
 import { canBatchSelect, canPreview, exitOf, formatBytes, instanceActions, instanceState } from "../instances-model.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
+import { copyToClipboard } from "./clipboard.mjs";
 import { AppsPanel, DesktopPanel, InstanceInlineForm, InstanceNetworkPanel, ProxySelect, SelectBox } from "./instances-forms.jsx";
 
 // The same RFB stream as the instance window, with noVNC in view-only mode.
@@ -78,79 +79,140 @@ export function Preview({ item, visible, onOpen, unavailableLabel = "" }) {
   );
 }
 
+function dedupeExitPlace(ev) {
+  const parts = [];
+  for (const raw of [ev.country, ev.region, ev.city]) {
+    const text = String(raw || "").trim();
+    if (!text) continue;
+    if (parts.some(prev => prev.toLowerCase() === text.toLowerCase())) continue;
+    parts.push(text);
+  }
+  return parts.join(" · ");
+}
+
+function CopyIPButton({ ip }) {
+  const tr = useTranslation();
+  const [copied, setCopied] = useState(false);
+  const timer = useRef(null);
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  if (!ip) return null;
+  const copy = async event => {
+    event.stopPropagation();
+    if (await copyToClipboard(ip)) {
+      setCopied(true);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 1400);
+    }
+  };
+  return (
+    <button type="button" className="icon-button instance-ip-copy" onClick={copy}
+      aria-label={tr("复制出口 IP")} title={copied ? tr("已复制") : tr("复制出口 IP")}>
+      {copied ? <Check size={12} /> : <Copy size={12} />}
+    </button>
+  );
+}
+
 export function InstancesFilterBar({
   allSelected, someSelected, selectableInstances, toggleAll,
   filterName, setFilterName, filterProxy, setFilterProxy, filterStatus, setFilterStatus,
+  totalCount, runningCount, stoppedCount,
   sortOrder, setSortOrder, filterGroup, setFilterGroup, filterTag, setFilterTag,
-  filtering, clearFilters, viewMode, setViewMode, proxies, labels, stateLabels,
+  filtering, clearFilters, viewMode, setViewMode, proxies, labels,
 }) {
   const tr = useTranslation();
   return (
-    <div className="instances-filterbar" role="search">
-      <SelectBox checked={allSelected} indeterminate={someSelected && !allSelected}
-        disabled={!selectableInstances.length} onChange={toggleAll} label={tr("全选")} />
-      <label className="instances-search">
-        <Search size={15} aria-hidden="true" />
-        <input aria-label={tr("筛选实例名称")} placeholder={tr("搜索实例")} value={filterName} onChange={e => setFilterName(e.target.value)} />
-      </label>
-      <ProxySelect proxies={proxies} value={filterProxy} onChange={setFilterProxy} label={tr("按代理筛选")} allLabel="全部代理" />
-      <select aria-label={tr("状态")} value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
-        <option value="">{tr("全部")}</option>
-        <option value="running">{stateLabels.running}</option>
-        <option value="stopped">{stateLabels.stopped}</option>
-        <option value="service">{stateLabels.service}</option>
-        <option value="busy">{tr("处理中")}</option>
-        <option value="unknown">{stateLabels.unknown}</option>
-      </select>
-      <select aria-label={tr("排序")} value={sortOrder} onChange={e => setSortOrder(e.target.value)}>
-        <option value="">{tr("默认")}</option>
-        <option value="name">{tr("按名称")}</option>
-        <option value="state">{tr("按状态")}</option>
-        <option value="proxy">{tr("按代理")}</option>
-        <option value="created">{tr("按创建时间")}</option>
-      </select>
-      <select aria-label={tr("按分组筛选")} value={filterGroup} onChange={e => setFilterGroup(e.target.value)}>
-        <option value="">{tr("全部分组")}</option>
-        {labels.groups.map(group => <option key={group} value={group}>{group}</option>)}
-      </select>
-      <select aria-label={tr("按标签筛选")} value={filterTag} onChange={e => setFilterTag(e.target.value)}>
-        <option value="">{tr("全部标签")}</option>
-        {labels.tags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
-      </select>
-      {filtering && <button className="icon-button" type="button" aria-label={tr("清除筛选")} title={tr("清除筛选")} onClick={clearFilters}><X size={15} /></button>}
-      <div className="hub-view-toggle" role="group" aria-label="View">
-        <button className="icon-button" type="button" title="List" aria-label="List" aria-pressed={viewMode === "list"} onClick={() => setViewMode("list")}><List size={16} /></button>
-        <button className="icon-button" type="button" title="Grid" aria-label="Grid" aria-pressed={viewMode === "grid"} onClick={() => setViewMode("grid")}><LayoutGrid size={16} /></button>
+    <div className="instances-control-bar" role="search">
+      <div className="instances-control-left">
+        <SelectBox checked={allSelected} indeterminate={someSelected && !allSelected}
+          disabled={!selectableInstances.length} onChange={toggleAll} label={tr("全选")} />
+        <label className="instances-search">
+          <Search size={14} aria-hidden="true" />
+          <input aria-label={tr("筛选实例名称")} placeholder={tr("搜索实例")} value={filterName} onChange={e => setFilterName(e.target.value)} />
+          {filterName && (
+            <button type="button" className="icon-button instances-search-clear" aria-label={tr("清除筛选")} title={tr("清除筛选")} onClick={() => setFilterName("")}>
+              <X size={13} />
+            </button>
+          )}
+        </label>
+        <div className="instances-status-tabs" role="group" aria-label={tr("状态")}>
+          <button type="button" className={`instances-status-tab${filterStatus === "" ? " active" : ""}`} onClick={() => setFilterStatus("")}>
+            {tr("全部 ({0})", totalCount)}
+          </button>
+          <button type="button" className={`instances-status-tab${filterStatus === "running" ? " active" : ""}`} onClick={() => setFilterStatus("running")}>
+            {tr("运行中 ({0})", runningCount)}
+          </button>
+          <button type="button" className={`instances-status-tab${filterStatus === "stopped" ? " active" : ""}`} onClick={() => setFilterStatus("stopped")}>
+            {tr("已停止 ({0})", stoppedCount)}
+          </button>
+        </div>
+        <ProxySelect proxies={proxies} value={filterProxy} onChange={setFilterProxy} label={tr("按代理筛选")} allLabel="全部代理" />
+        {labels.groups.length > 0 && (
+          <select aria-label={tr("按分组筛选")} value={filterGroup} onChange={e => setFilterGroup(e.target.value)}>
+            <option value="">{tr("全部分组")}</option>
+            {labels.groups.map(group => <option key={group} value={group}>{group}</option>)}
+          </select>
+        )}
+        {labels.tags.length > 0 && (
+          <select aria-label={tr("按标签筛选")} value={filterTag} onChange={e => setFilterTag(e.target.value)}>
+            <option value="">{tr("全部标签")}</option>
+            {labels.tags.map(tag => <option key={tag} value={tag}>{tag}</option>)}
+          </select>
+        )}
+        <label className="instances-sort-field">
+          <span>{tr("排序")}</span>
+          <select aria-label={tr("排序")} value={sortOrder} onChange={e => setSortOrder(e.target.value)}>
+            <option value="">{tr("默认")}</option>
+            <option value="name">{tr("按名称")}</option>
+            <option value="state">{tr("按状态")}</option>
+            <option value="proxy">{tr("按代理")}</option>
+            <option value="created">{tr("按创建时间")}</option>
+          </select>
+        </label>
+        {filtering && (
+          <button className="quiet-button instances-clear-btn" type="button" onClick={clearFilters}>
+            {tr("清除筛选")}
+          </button>
+        )}
+      </div>
+      <div className="instances-control-right">
+        <div className="hub-view-toggle" role="group" aria-label="View">
+          <button className="icon-button" type="button" title="List" aria-label="List" aria-pressed={viewMode === "list"} onClick={() => setViewMode("list")}><List size={16} /></button>
+          <button className="icon-button" type="button" title="Grid" aria-label="Grid" aria-pressed={viewMode === "grid"} onClick={() => setViewMode("grid")}><LayoutGrid size={16} /></button>
+        </div>
       </div>
     </div>
   );
 }
 
 export function InstancesBatchBar({
+  allSelected, someSelected, selectableInstances, toggleAll,
   selectedInstances, batchActionProgress, batchDeleteProgress, selectedCanDelete,
   sending, setBatchDeleteConfirm, runBatch, batchGroup, setBatchGroup, batchTags, setBatchTags, setLabels, clearSelection,
 }) {
   const tr = useTranslation();
   return (
-    <div className="instances-batchbar">
-      <div className="instances-batch-count">
-        <strong>{selectedInstances.size}</strong>
-        <span>{tr("已选择")}</span>
-        {(batchActionProgress || batchDeleteProgress) && <small>{batchActionProgress || batchDeleteProgress}</small>}
+    <div className="instances-control-bar is-batch">
+      <div className="instances-batch-left">
+        <SelectBox checked={allSelected} indeterminate={someSelected && !allSelected}
+          disabled={!selectableInstances.length} onChange={toggleAll} label={tr("全选")} />
+        <strong className="instances-batch-count-label">{tr("已选择 {0} 项", selectedInstances.size)}</strong>
+        <button className="quiet-button" type="button" disabled={sending} onClick={clearSelection}>{tr("取消选择")}</button>
+        {(batchActionProgress || batchDeleteProgress) && <small className="instances-batch-progress">{batchActionProgress || batchDeleteProgress}</small>}
       </div>
-      <div className="instances-batch-actions">
-        <button type="button" disabled={!selectedCanDelete || sending} title={!selectedCanDelete ? tr("批量删除只支持已停止实例，请先停止选中的运行实例。") : ""} onClick={() => setBatchDeleteConfirm(true)}><Trash2 size={14} />{tr("删除")}</button>
-        <button type="button" disabled={sending} onClick={() => runBatch("start")}><Play size={14} />{tr("启动")}</button>
-        <button type="button" disabled={sending} onClick={() => runBatch("stop")}><Square size={14} />{tr("停止")}</button>
-        <button type="button" disabled={sending} onClick={() => runBatch("restart")}><RotateCw size={14} />{tr("重启")}</button>
+      <div className="instances-batch-right">
+        <div className="instances-batch-labels">
+          <input aria-label={tr("分组名称")} placeholder={tr("分组名称")} value={batchGroup} onChange={e => setBatchGroup(e.target.value)} />
+          <button type="button" disabled={sending} onClick={() => setLabels("batch-set-group", { group: batchGroup })}>{tr("设分组")}</button>
+          <input aria-label={tr("标签，用逗号分隔")} placeholder={tr("标签，用逗号分隔")} value={batchTags} onChange={e => setBatchTags(e.target.value)} />
+          <button type="button" disabled={sending} onClick={() => setLabels("batch-set-tags", { tags: batchTags.split(",").map(tag => tag.trim()).filter(Boolean) })}>{tr("设标签")}</button>
+        </div>
+        <div className="instances-batch-actions">
+          <button type="button" disabled={sending} onClick={() => runBatch("start")}><Play size={14} />{tr("启动")}</button>
+          <button type="button" disabled={sending} onClick={() => runBatch("stop")}><Square size={14} />{tr("停止")}</button>
+          <button type="button" disabled={sending} onClick={() => runBatch("restart")}><RotateCw size={14} />{tr("重启")}</button>
+          <button type="button" disabled={!selectedCanDelete || sending} title={!selectedCanDelete ? tr("批量删除只支持已停止实例，请先停止选中的运行实例。") : ""} onClick={() => setBatchDeleteConfirm(true)}><Trash2 size={14} />{tr("删除")}</button>
+        </div>
       </div>
-      <div className="instances-batch-labels">
-        <input aria-label={tr("分组名称")} placeholder={tr("分组名称")} value={batchGroup} onChange={e => setBatchGroup(e.target.value)} />
-        <button type="button" disabled={sending} onClick={() => setLabels("batch-set-group", { group: batchGroup })}>{tr("设分组")}</button>
-        <input aria-label={tr("标签，用逗号分隔")} placeholder={tr("标签，用逗号分隔")} value={batchTags} onChange={e => setBatchTags(e.target.value)} />
-        <button type="button" disabled={sending} onClick={() => setLabels("batch-set-tags", { tags: batchTags.split(",").map(tag => tag.trim()).filter(Boolean) })}>{tr("设标签")}</button>
-      </div>
-      <button className="instances-batch-clear" type="button" aria-label={tr("清空选择")} title={tr("清空选择")} onClick={clearSelection}><X size={15} /></button>
     </div>
   );
 }
@@ -176,7 +238,8 @@ export function InstanceList({
         const expandedCard = networkId === item.id || appsPanelId === item.id || desktopView?.id === item.id || Boolean(editing);
         const ex = exitOf(proxies.find(p => p.id === item.proxy), exitInfo);
         const ev = ex.verification || {};
-        const exitPlace = [ev.country, ev.region, ev.city].filter(Boolean).join(" · ");
+        const exitPlace = dedupeExitPlace(ev);
+        const pillState = op?.running || openingId === item.id ? "busy" : state;
         return (
           <li className={`hub-item ${viewMode === "grid" ? "hub-card" : ""} ${expandedCard ? "hub-card-expanded" : ""}`} key={item.id}>
             {viewMode === "grid" && <Preview item={item} visible={visible} onOpen={open} unavailableLabel={stateLabel} />}
@@ -190,45 +253,59 @@ export function InstanceList({
                   if (next.has(item.id)) next.delete(item.id); else next.add(item.id);
                   return next;
                 })} />
-              <span className={`hub-dot ${op?.running || openingId === item.id ? "busy" : state}`} aria-hidden="true" />
+              <span className={`hub-dot ${pillState}`} aria-hidden="true" />
               <div className="hub-item-info">
-                <strong>{item.name}</strong>
-                {(item.group || (item.tags || []).length > 0) && (
-                  <span className="hub-meta instance-labels">
-                    {item.group && <span className="hub-badge">{item.group}</span>}
-                    {(item.tags || []).map(tag => <span key={tag} className="hub-badge">{tag}</span>)}
-                  </span>
-                )}
-                <span className="hub-meta">
-                  {stateLabel}
-                  {state === "running" && !op?.running && ["needs_update", "browser_unready"].includes(item.readiness) &&
-                    ` · ${tr("浏览器连接暂时不可用")}`}
-                  {item.proxy_name ? ` · ${tr("代理 {0}", item.proxy_name)}` : ""}
-                  {item.cloned_from ? ` · ${tr("复制自 {0}", source?.name || item.cloned_from)}` : ""}
-                </span>
-                {item.proxy && (
-                  <span className="hub-meta instance-exit" title={ex.state === "failed" && ex.reason ? localizeBackendMessage(ex.reason, tr) : undefined}>
-                    <Network size={12} aria-hidden="true" />
-                    {ev.ip
-                      ? <>{tr("出口")} <code>{ev.ip}</code>{exitPlace ? ` · ${exitPlace}` : ""}{ex.state === "failed" ? ` · ${tr("验证失败")}` : ""}</>
-                      : (ex.state === "missing" || ex.state === "stale") && coreRunning ? tr("出口检测中…") : tr("出口未知")}
-                  </span>
-                )}
-                <span className="hub-meta hub-usage">
-                  <HardDrive size={12} aria-hidden="true" title="Disk" />{formatBytes(item.disk_bytes)}
-                  {state === "running" && item.ram_total_bytes > 0 && (
-                    <>
-                      <MemoryStick size={12} aria-hidden="true" title="RAM" />{formatBytes(item.ram_bytes)} / {formatBytes(item.ram_total_bytes)}
-                      <Cpu size={12} aria-hidden="true" />{`CPU ${Number(item.cpu_percent || 0).toFixed(0)}%`}
-                    </>
+                <div className="instance-row-head">
+                  <strong>{item.name}</strong>
+                  <span className={`instance-state-pill is-${pillState}`}>{stateLabel}</span>
+                  {item.group && (
+                    <span className="instance-group-badge">
+                      <Folder size={11} aria-hidden="true" />
+                      {item.group}
+                    </span>
                   )}
-                </span>
+                  {(item.tags || []).map(tag => <span key={tag} className="instance-tag-badge">{tag}</span>)}
+                </div>
+                <div className="instance-row-meta">
+                  {item.proxy_name && (
+                    <span className="instance-meta-item">{tr("代理 {0}", item.proxy_name)}</span>
+                  )}
+                  {item.proxy && (
+                    <span className="instance-meta-item instance-exit" title={ex.state === "failed" && ex.reason ? localizeBackendMessage(ex.reason, tr) : undefined}>
+                      <Network size={12} aria-hidden="true" />
+                      {ev.ip ? (
+                        <>
+                          <code>{ev.ip}</code>
+                          <CopyIPButton ip={ev.ip} />
+                          {exitPlace && <span>{exitPlace}</span>}
+                          {ex.state === "failed" && <span>· {tr("验证失败")}</span>}
+                        </>
+                      ) : (ex.state === "missing" || ex.state === "stale") && coreRunning ? tr("出口检测中…") : tr("出口未知")}
+                    </span>
+                  )}
+                  <span className="instance-meta-item hub-usage">
+                    <HardDrive size={12} aria-hidden="true" title="Disk" />
+                    {formatBytes(item.disk_bytes)}
+                    {state === "running" && item.ram_total_bytes > 0 && (
+                      <>
+                        <MemoryStick size={12} aria-hidden="true" title="RAM" />{formatBytes(item.ram_bytes)} / {formatBytes(item.ram_total_bytes)}
+                        <Cpu size={12} aria-hidden="true" />{`CPU ${Number(item.cpu_percent || 0).toFixed(0)}%`}
+                      </>
+                    )}
+                  </span>
+                  {item.cloned_from && (
+                    <span className="instance-meta-item">{tr("复制自 {0}", source?.name || item.cloned_from)}</span>
+                  )}
+                  {state === "running" && !op?.running && ["needs_update", "browser_unready"].includes(item.readiness) && (
+                    <span className="instance-meta-item">{tr("浏览器连接暂时不可用")}</span>
+                  )}
+                </div>
                 {item.proxy_problem && <span className="hub-warning">{localizeBackendMessage(item.proxy_problem, tr)}</span>}
               </div>
               <div className="hub-actions">
                 {op?.running && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
                 {actions.includes("open") && <button className="quiet-button" disabled={Boolean(openingId)} onClick={() => act("open")}>{openingId === item.id ? <LoaderCircle size={14} className="spin" /> : <ExternalLink size={14} />}{tr("打开工作台")}</button>}
-                {actions.includes("start") && <button className="primary" disabled={sending} onClick={() => act("start")}><Play size={14} />{tr("启动")}</button>}
+                {actions.includes("start") && <button className="quiet-button instance-start-btn" disabled={sending} onClick={() => act("start")}><Play size={14} />{tr("启动")}</button>}
                 {actions.includes("stop") && <button className="quiet-button" disabled={sending} onClick={() => act("stop")}><Square size={14} />{tr("停止")}</button>}
                 {(state === "running" || state === "stopped") && <button className="quiet-button" disabled={sending} onClick={() => showNetwork(item)}><Network size={14} />网络</button>}
                 <button className="quiet-button" aria-label={tr("实例设置")} title={tr("实例设置")} disabled={sending || !["running", "stopped", "service"].includes(state)} onClick={() => openSettings(item)}><Settings size={14} />{tr("设置")}</button>

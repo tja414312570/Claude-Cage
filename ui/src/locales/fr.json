@@ -4627,5 +4627,11 @@
   "纯文本": "Texte brut",
   "复制验证码 {0}": "Copier le code {0}",
   "已复制验证码": "Code copié",
-  "{0} 封 · {1} 未读": "{0} messages · {1} non lus"
+  "{0} 封 · {1} 未读": "{0} messages · {1} non lus",
+  "运行中 {0}": "En cours {0}",
+  "总磁盘 {0}": "Disque {0}",
+  "单个新建": "Unique",
+  "复制出口 IP": "Copier l’IP de sortie",
+  "运行中 ({0})": "En cours ({0})",
+  "已停止 ({0})": "Arrêtées ({0})"
 }

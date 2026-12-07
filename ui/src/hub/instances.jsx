@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { CopyPlus, LoaderCircle, Network, Plus, RefreshCw, Search, Server, Upload } from "lucide-react";
+import { LoaderCircle, Network, Plus, RefreshCw, Search, Server, Upload } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { useWindowVisibility } from "../window-visibility";
-import { canBatchSelect, canDeleteInstance, copyName, exitOf, filterBatchProxies, filterInstances, instanceLabels, nextInstanceName, pollDelay, sortInstances, suggestedProxy } from "../instances-model.mjs";
+import { canBatchSelect, canDeleteInstance, copyName, exitOf, filterBatchProxies, filterInstances, formatBytes, instanceLabels, instanceState, nextInstanceName, pollDelay, sortInstances, suggestedProxy } from "../instances-model.mjs";
 import { cloneInstanceConfig as clone } from "../instance-config.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import {
@@ -40,10 +40,9 @@ export function InstancesPage({ onProxies, active = true }) {
   const [batchGroup, setBatchGroup] = useState(""), [batchTags, setBatchTags] = useState("");
   const [sortOrder, setSortOrder] = useState("");
   const [viewMode, setViewMode] = useState(storedViewMode);
-  const [creating, setCreating] = useState(false);
+  const [createMode, setCreateMode] = useState("");
   const [newName, setNewName] = useState(""), [newProxy, setNewProxy] = useState("");
   const [newBase, setNewBase] = useState("");
-  const [batchCreating, setBatchCreating] = useState(false);
   const [batchProxies, setBatchProxies] = useState([]);
   const [batchCount, setBatchCount] = useState("1"), [batchPrefix, setBatchPrefix] = useState("cage");
   const [batchBase, setBatchBase] = useState("");
@@ -146,8 +145,8 @@ export function InstancesPage({ onProxies, active = true }) {
   }, [visible, active, load]);
   useEffect(() => {
     const available = proxies.some(proxy => proxy.id === newProxy && !proxy.problem);
-    if (creating && !available && proxies.length) setNewProxy(suggestedProxy(proxies));
-  }, [creating, proxies, newProxy]);
+    if (createMode === "single" && !available && proxies.length) setNewProxy(suggestedProxy(proxies));
+  }, [createMode, proxies, newProxy]);
 
   const send = async body => {
     setSending(true);
@@ -197,10 +196,28 @@ export function InstancesPage({ onProxies, active = true }) {
   const openCreate = () => {
     setError("");
     setNotice("");
+    setImportingOpen(false);
     setNewName(nextInstanceName(items || []));
-    setNewBase(baseVersions.find(version => version.active)?.id || "");
-    setCreating(true);
+    const activeBase = baseVersions.find(version => version.active)?.id || "";
+    setNewBase(activeBase);
     if (!newProxy && proxies.length) setNewProxy(suggestedProxy(proxies));
+    setBatchProxies([]);
+    setBatchCount("1");
+    setBatchPrefix("cage");
+    setBatchBase(activeBase);
+    setProxyQuery("");
+    setProxyCountry("");
+    setVerifiedOnly(false);
+    setCreateMode("single");
+  };
+
+  const switchCreateMode = nextMode => {
+    setError("");
+    setNotice("");
+    if (nextMode === "batch") {
+      setBatchBase(current => current || baseVersions.find(version => version.active)?.id || "");
+    }
+    setCreateMode(nextMode);
   };
 
   const cancelCreateConfig = () => {
@@ -256,11 +273,11 @@ export function InstancesPage({ onProxies, active = true }) {
         setError(failures.map(item => `${item.name || item.proxy}: ${localizeBackendMessage(item.error, tr)}`).join("\n"));
       } else if (createConfig.mode === "single") {
         setNotice(tr("已创建实例并应用“{0} · {1} GiB · {2} vCPU”。", presetLabel, configDraft.resources.memory_gib, configDraft.resources.cpus));
-        setCreating(false);
+        setCreateMode("");
         setNewName("");
       } else {
         setNotice(tr("已创建 {0} 个实例，并统一应用“{1} · {2} GiB · {3} vCPU”。", count, presetLabel, configDraft.resources.memory_gib, configDraft.resources.cpus));
-        setBatchCreating(false);
+        setCreateMode("");
       }
       setCreateConfig(null);
       if (count) await load();
@@ -271,22 +288,10 @@ export function InstancesPage({ onProxies, active = true }) {
     }
   };
 
-  const openBatchCreate = () => {
-    setError("");
-    setNotice("");
-    setBatchProxies([]);
-    setBatchCount("1");
-    setBatchPrefix("cage");
-    setBatchBase(baseVersions.find(version => version.active)?.id || "");
-    setProxyQuery("");
-    setProxyCountry("");
-    setVerifiedOnly(false);
-    setBatchCreating(true);
-  };
-
   const openImport = () => {
     setError("");
     setNotice("");
+    setCreateMode("");
     setImportFile(null);
     setImportName(nextInstanceName(items || []));
     setImportProxy(suggestedProxy(proxies));
@@ -737,13 +742,21 @@ export function InstancesPage({ onProxies, active = true }) {
     }
   };
 
+  const totalCount = (items || []).length;
+  const runningCount = (items || []).filter(item => instanceState(item) === "running").length;
+  const stoppedCount = (items || []).filter(item => instanceState(item) === "stopped").length;
+  const totalDiskBytes = (items || []).reduce((sum, item) => sum + (Number(item.disk_bytes) || 0), 0);
+
   return (
     <div className="hub-panel">
       <section className="instances-overview">
-        <p className="instances-subtitle">{tr("独立虚拟机、指纹和登录状态；每个实例绑定一个代理。")}</p>
+        <div className="instances-stats">
+          <span className="hub-badge">{tr("{0} 个实例", totalCount)}</span>
+          <span className={`instances-stat-tag${runningCount > 0 ? " is-running" : ""}`}>{tr("运行中 {0}", runningCount)}</span>
+          <span className="instances-stat-tag">{tr("总磁盘 {0}", formatBytes(totalDiskBytes))}</span>
+        </div>
         <div className="instances-primary-actions">
           <button className="primary" onClick={openCreate} disabled={sending}><Plus size={15} />{tr("新建实例")}</button>
-          <button className="quiet-button" onClick={openBatchCreate} disabled={sending || usableProxies.length === 0}><CopyPlus size={15} />{tr("批量新建")}</button>
           <button className="quiet-button" onClick={openImport} disabled={sending || usableProxies.length === 0}><Upload size={15} />{tr("导入")}</button>
           <button className="quiet-button" onClick={refreshExits} disabled={sending || !coreRunning || ensuringCount > 0 || !(items || []).some(item => item.proxy)}>
             {ensuringCount > 0 ? <LoaderCircle size={14} className="spin" /> : <Network size={14} />}
@@ -760,79 +773,68 @@ export function InstancesPage({ onProxies, active = true }) {
         </div>
       )}
 
-      <InstancesFilterBar
-        allSelected={allSelected}
-        someSelected={someSelected}
-        selectableInstances={selectableInstances}
-        toggleAll={toggleAll}
-        filterName={filterName}
-        setFilterName={setFilterName}
-        filterProxy={filterProxy}
-        setFilterProxy={setFilterProxy}
-        filterStatus={filterStatus}
-        setFilterStatus={setFilterStatus}
-        sortOrder={sortOrder}
-        setSortOrder={setSortOrder}
-        filterGroup={filterGroup}
-        setFilterGroup={setFilterGroup}
-        filterTag={filterTag}
-        setFilterTag={setFilterTag}
-        filtering={filtering}
-        clearFilters={clearFilters}
-        viewMode={viewMode}
-        setViewMode={setViewMode}
-        proxies={proxies}
-        labels={labels}
-        stateLabels={stateLabels}
-      />
-
-      {creating && !createConfig && (
-        <CreateInstanceForm
-          newName={newName}
-          setNewName={setNewName}
-          newProxy={newProxy}
-          setNewProxy={setNewProxy}
-          newBase={newBase}
-          setNewBase={setNewBase}
-          proxies={proxies}
-          baseVersions={baseVersions}
-          sending={sending}
-          onSubmit={create}
-          onCancel={() => setCreating(false)}
-        />
-      )}
-
-      {batchCreating && !createConfig && (
-        <BatchCreateInstanceForm
-          proxyQuery={proxyQuery}
-          setProxyQuery={setProxyQuery}
-          proxyCountry={proxyCountry}
-          setProxyCountry={setProxyCountry}
-          countryOptions={countryOptions}
-          verifiedOnly={verifiedOnly}
-          setVerifiedOnly={setVerifiedOnly}
-          verifying={verifying}
-          verifyProgress={verifyProgress}
-          verifyBatchExits={verifyBatchExits}
-          filteredBatchProxies={filteredBatchProxies}
-          allFilteredSelected={allFilteredSelected}
-          someFilteredSelected={someFilteredSelected}
-          toggleFilteredProxies={toggleFilteredProxies}
-          batchProxies={batchProxies}
-          setBatchProxies={setBatchProxies}
-          toggleProxy={toggleProxy}
-          exitInfo={exitInfo}
-          batchCount={batchCount}
-          setBatchCount={setBatchCount}
-          batchPrefix={batchPrefix}
-          setBatchPrefix={setBatchPrefix}
-          baseVersions={baseVersions}
-          batchBase={batchBase}
-          setBatchBase={setBatchBase}
-          sending={sending}
-          onSubmit={createBatch}
-          onCancel={() => setBatchCreating(false)}
-        />
+      {createMode && !createConfig && (
+        <section className="instances-create-card">
+          <div className="instances-create-bar">
+            <div className="instances-create-tabs" role="tablist">
+              <button type="button" role="tab" aria-selected={createMode === "single"} className={`instances-create-tab${createMode === "single" ? " active" : ""}`} onClick={() => switchCreateMode("single")}>
+                {tr("单个新建")}
+              </button>
+              <button type="button" role="tab" aria-selected={createMode === "batch"} className={`instances-create-tab${createMode === "batch" ? " active" : ""}`} disabled={usableProxies.length === 0} onClick={() => switchCreateMode("batch")}>
+                {tr("批量新建")}
+              </button>
+            </div>
+            <button className="quiet-button" type="button" onClick={() => setCreateMode("")}>{tr("取消")}</button>
+          </div>
+          {createMode === "single" ? (
+            <CreateInstanceForm
+              hideHeader
+              newName={newName}
+              setNewName={setNewName}
+              newProxy={newProxy}
+              setNewProxy={setNewProxy}
+              newBase={newBase}
+              setNewBase={setNewBase}
+              proxies={proxies}
+              baseVersions={baseVersions}
+              sending={sending}
+              onSubmit={create}
+              onCancel={() => setCreateMode("")}
+            />
+          ) : (
+            <BatchCreateInstanceForm
+              hideHeader
+              proxyQuery={proxyQuery}
+              setProxyQuery={setProxyQuery}
+              proxyCountry={proxyCountry}
+              setProxyCountry={setProxyCountry}
+              countryOptions={countryOptions}
+              verifiedOnly={verifiedOnly}
+              setVerifiedOnly={setVerifiedOnly}
+              verifying={verifying}
+              verifyProgress={verifyProgress}
+              verifyBatchExits={verifyBatchExits}
+              filteredBatchProxies={filteredBatchProxies}
+              allFilteredSelected={allFilteredSelected}
+              someFilteredSelected={someFilteredSelected}
+              toggleFilteredProxies={toggleFilteredProxies}
+              batchProxies={batchProxies}
+              setBatchProxies={setBatchProxies}
+              toggleProxy={toggleProxy}
+              exitInfo={exitInfo}
+              batchCount={batchCount}
+              setBatchCount={setBatchCount}
+              batchPrefix={batchPrefix}
+              setBatchPrefix={setBatchPrefix}
+              baseVersions={baseVersions}
+              batchBase={batchBase}
+              setBatchBase={setBatchBase}
+              sending={sending}
+              onSubmit={createBatch}
+              onCancel={() => setCreateMode("")}
+            />
+          )}
+        </section>
       )}
 
       {importingOpen && (
@@ -847,6 +849,56 @@ export function InstancesPage({ onProxies, active = true }) {
           importing={importing}
           onSubmit={importInstance}
           onCancel={() => setImportingOpen(false)}
+        />
+      )}
+
+      {someSelected ? (
+        <InstancesBatchBar
+          allSelected={allSelected}
+          someSelected={someSelected}
+          selectableInstances={selectableInstances}
+          toggleAll={toggleAll}
+          selectedInstances={selectedInstances}
+          batchActionProgress={batchActionProgress}
+          batchDeleteProgress={batchDeleteProgress}
+          selectedCanDelete={selectedCanDelete}
+          sending={sending}
+          setBatchDeleteConfirm={setBatchDeleteConfirm}
+          runBatch={runBatch}
+          batchGroup={batchGroup}
+          setBatchGroup={setBatchGroup}
+          batchTags={batchTags}
+          setBatchTags={setBatchTags}
+          setLabels={setLabels}
+          clearSelection={() => setSelectedInstances(new Set())}
+        />
+      ) : (
+        <InstancesFilterBar
+          allSelected={allSelected}
+          someSelected={someSelected}
+          selectableInstances={selectableInstances}
+          toggleAll={toggleAll}
+          filterName={filterName}
+          setFilterName={setFilterName}
+          filterProxy={filterProxy}
+          setFilterProxy={setFilterProxy}
+          filterStatus={filterStatus}
+          setFilterStatus={setFilterStatus}
+          totalCount={totalCount}
+          runningCount={runningCount}
+          stoppedCount={stoppedCount}
+          sortOrder={sortOrder}
+          setSortOrder={setSortOrder}
+          filterGroup={filterGroup}
+          setFilterGroup={setFilterGroup}
+          filterTag={filterTag}
+          setFilterTag={setFilterTag}
+          filtering={filtering}
+          clearFilters={clearFilters}
+          viewMode={viewMode}
+          setViewMode={setViewMode}
+          proxies={proxies}
+          labels={labels}
         />
       )}
 
@@ -874,23 +926,6 @@ export function InstancesPage({ onProxies, active = true }) {
           <h3>{tr("没有匹配的实例")}</h3>
           <button className="quiet-button" onClick={clearFilters}>{tr("清除筛选")}</button>
         </div>
-      )}
-      {someSelected && (
-        <InstancesBatchBar
-          selectedInstances={selectedInstances}
-          batchActionProgress={batchActionProgress}
-          batchDeleteProgress={batchDeleteProgress}
-          selectedCanDelete={selectedCanDelete}
-          sending={sending}
-          setBatchDeleteConfirm={setBatchDeleteConfirm}
-          runBatch={runBatch}
-          batchGroup={batchGroup}
-          setBatchGroup={setBatchGroup}
-          batchTags={batchTags}
-          setBatchTags={setBatchTags}
-          setLabels={setLabels}
-          clearSelection={() => setSelectedInstances(new Set())}
-        />
       )}
       {batchDeleteConfirm && (
         <div className="hub-callout">
