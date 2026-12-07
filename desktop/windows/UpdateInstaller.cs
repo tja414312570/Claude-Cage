@@ -184,6 +184,8 @@ internal static class UpdateInstaller
             var marker = Path.Combine(AppUpdater.Root, "launch-" + plan.Confirmation + ".json");
             if (File.Exists(marker)) File.Delete(marker);
             var launch = new ProcessStartInfo(original) { UseShellExecute = false, WorkingDirectory = plan.Target };
+            if (!File.Exists(Path.Combine(plan.Target, "resources", "client-only")))
+                launch.ArgumentList.Add("--hub");
             launch.Environment["CAGE_UPDATE_CONFIRMATION"] = plan.Confirmation;
             launched = Process.Start(launch) ?? throw new IOException("新版 Cage 无法启动");
             var deadline = DateTime.UtcNow.AddSeconds(120);

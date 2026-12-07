@@ -13,23 +13,41 @@ internal sealed class AppWindow : Form
     private static readonly Dictionary<string, AppWindow> open = new(StringComparer.Ordinal);
     private readonly WebView2 web = new() { Dock = DockStyle.Fill };
     private readonly string key;
+    private readonly CustomTitleBar titleBar;
+    private readonly Icon? fallbackIcon;
+    private WindowChrome chrome;
+    private Icon? ownedWindowIcon;
     private Uri start;
     private bool forceClose;
 
-    private AppWindow(string key, CoreWebView2Environment environment, Uri start, int port, string title, Size size, Icon? icon, Color background)
+    private AppWindow(string key, CoreWebView2Environment environment, Uri start, int port, string title, Size size, bool canPin, string? iconData, Icon? fallbackIcon, WindowChrome chrome)
     {
         this.key = key;
         this.start = start;
+        this.fallbackIcon = fallbackIcon;
+        this.chrome = chrome;
         Text = title;
-        Icon = icon;
+        var (iconBmp, winIcon) = CustomWindowFrame.DecodePngIcon(iconData);
+        ownedWindowIcon = winIcon;
+        Icon = winIcon ?? fallbackIcon;
         ShowInTaskbar = true;
         StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = LogicalToDeviceUnits(size);
-        MinimumSize = LogicalToDeviceUnits(new Size(320, 240));
-        web.DefaultBackgroundColor = background;
+        AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96, 96);
+        BackColor = chrome.Background;
+        ClientSize = LogicalToDeviceUnits(new Size(size.Width, size.Height + 34));
+        MinimumSize = LogicalToDeviceUnits(new Size(320, 274));
+        web.DefaultBackgroundColor = chrome.Background;
+        titleBar = new CustomTitleBar(this, chrome, canPin, iconBmp);
         Controls.Add(web);
-        FormClosed += (_, _) => open.Remove(this.key);
+        Controls.Add(titleBar);
+        titleBar.SendToBack();
+        web.BringToFront();
+        FormClosed += (_, _) =>
+        {
+            open.Remove(this.key);
+            ownedWindowIcon?.Dispose();
+            ownedWindowIcon = null;
+        };
         // The native close button asks the page first: a live run can be kept
         // in the background or ended, and the page then closes the window
         // itself. A page without the hook closes normally.
@@ -39,10 +57,10 @@ internal sealed class AppWindow : Form
             e.Cancel = true;
             try
             {
-                var handled = await web.CoreWebView2.ExecuteScriptAsync("!!(window.__cageCloseRequested && window.__cageCloseRequested())");
-                if (handled != "true") { forceClose = true; Close(); }
+                var handled = await web.CoreWebView2.ExecuteScriptAsync("!!(window.__cageDispatchCloseRequested ? window.__cageDispatchCloseRequested() : (window.__cageCloseRequested && window.__cageCloseRequested()))");
+                if (handled != "true" && !IsDisposed) { forceClose = true; Close(); }
             }
-            catch { forceClose = true; Close(); }
+            catch { if (!IsDisposed) { forceClose = true; Close(); } }
         };
         Load += async (_, _) =>
         {
@@ -80,6 +98,7 @@ internal sealed class AppWindow : Form
                     var t = core.DocumentTitle;
                     if (!string.IsNullOrWhiteSpace(t) && !t.StartsWith("http", StringComparison.OrdinalIgnoreCase)) Text = t.Length > 120 ? t[..120] : t;
                 };
+                await core.AddScriptToExecuteOnDocumentCreatedAsync(AppBridgeScript);
                 core.Navigate(this.start.AbsoluteUri);
             }
             catch (Exception error)
@@ -90,24 +109,65 @@ internal sealed class AppWindow : Form
         };
     }
 
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        CustomWindowFrame.ApplyFrame(Handle, chrome);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (CustomWindowFrame.HandleWndProc(this, ref m, (ref Message msg) => base.WndProc(ref msg)))
+            return;
+        base.WndProc(ref m);
+    }
+
+    private void UpdatePresentation(bool canPin, string? iconData, WindowChrome nextChrome)
+    {
+        chrome = nextChrome;
+        BackColor = chrome.Background;
+        titleBar.ApplyChrome(chrome);
+        if (IsHandleCreated) CustomWindowFrame.ApplyFrame(Handle, chrome);
+        titleBar.SetCanPin(canPin);
+        var (bmp, winIcon) = CustomWindowFrame.DecodePngIcon(iconData);
+        if (winIcon != null)
+        {
+            var prev = ownedWindowIcon;
+            ownedWindowIcon = winIcon;
+            Icon = winIcon;
+            prev?.Dispose();
+            titleBar.SetIconBitmap(bmp);
+        }
+        else if (bmp != null)
+        {
+            titleBar.SetIconBitmap(bmp);
+        }
+        else if (ownedWindowIcon == null)
+        {
+            Icon = fallbackIcon;
+            titleBar.SetIconBitmap(null);
+        }
+    }
+
     // Show opens the window for key, or brings forward the one already open.
-    public static object Show(string key, CoreWebView2Environment environment, int port, string path, string title, int width, int height, bool topmost, Icon? icon, Color background)
+    // TopMost is strictly user-controlled via the native title-bar Pin button.
+    public static object Show(string key, CoreWebView2Environment environment, int port, string path, string title, int width, int height, bool canPin, string? iconData, Icon? fallbackIcon, WindowChrome chrome)
     {
         if (open.TryGetValue(key, out var existing) && !existing.IsDisposed)
         {
             if (existing.WindowState == FormWindowState.Minimized) existing.WindowState = FormWindowState.Normal;
-            existing.TopMost = topmost;
+            existing.UpdatePresentation(canPin, iconData, chrome);
             existing.Activate();
             existing.Follow(path, port);
-            return new { opened = false, focused = true, topmost };
+            return new { opened = false, focused = true, topmost = existing.TopMost };
         }
         var start = new Uri($"http://localhost:{port}{path}");
         if (!UpdatePolicy.IsWorkbench(start.AbsoluteUri, port)) throw new InvalidDataException("窗口地址无效");
         var size = new Size(Math.Clamp(width, 320, 1600), Math.Clamp(height, 240, 1200));
-        var window = new AppWindow(key, environment, start, port, title, size, icon, background) { TopMost = topmost };
+        var window = new AppWindow(key, environment, start, port, title, size, canPin, iconData, fallbackIcon, chrome);
         open[key] = window;
         window.Show();
-        return new { opened = true, focused = true, topmost };
+        return new { opened = true, focused = true, topmost = window.TopMost };
     }
 
     // Follow shows a different page in the window already open for this key.
@@ -122,4 +182,36 @@ internal sealed class AppWindow : Form
         if (core == null || core.Source == target.AbsoluteUri) return;
         core.ExecuteScriptAsync($"location.hash = {JsonSerializer.Serialize(target.Fragment)};");
     }
+
+    private const string AppBridgeScript = """
+        (() => {
+          if (window !== window.top || location.protocol !== 'http:' || location.hostname !== 'localhost') return;
+          const handlers = new Set();
+          window.cageApp = Object.freeze({
+            onCloseRequested(handler) {
+              if (typeof handler !== 'function') return () => {};
+              handlers.add(handler);
+              return () => handlers.delete(handler);
+            },
+            close() {
+              chrome.webview.postMessage({ action: 'closeAppWindow' });
+            },
+          });
+          window.__cageDispatchCloseRequested = () => {
+            let canceled = false;
+            const event = new CustomEvent('cage:close-requested', { cancelable: true });
+            if (!window.dispatchEvent(event)) canceled = true;
+            for (const handler of [...handlers]) {
+              try {
+                const res = handler(event);
+                if (res === true || event.defaultPrevented) canceled = true;
+              } catch {}
+            }
+            if (typeof window.__cageCloseRequested === 'function') {
+              try { if (window.__cageCloseRequested(event)) canceled = true; } catch {}
+            }
+            return canceled;
+          };
+        })();
+        """;
 }

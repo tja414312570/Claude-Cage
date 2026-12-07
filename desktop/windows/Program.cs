@@ -9,6 +9,7 @@ namespace Cage.Windows;
 
 internal static class Program
 {
+    private const byte RestoreBrowserMessage = 3;
     public static string? SmokeOutput { get; private set; }
     [STAThread]
     private static int Main(string[] args)
@@ -24,12 +25,32 @@ internal static class Program
             }
             catch (Exception error) { return CliUpdate.Failure(Console.OpenStandardOutput(), error.Message).GetAwaiter().GetResult(); }
         }
-        if (args is ["--smoke-test", var output] && Path.IsPathFullyQualified(output))
+        if (args is ["--hub"])
+        {
+            if (!Backend.ClientOnly)
+            {
+                var root = Environment.GetEnvironmentVariable("CLAUDE_CAGE_INSTANCES");
+                if (string.IsNullOrWhiteSpace(root))
+                    root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude-cage");
+                Environment.SetEnvironmentVariable("CLAUDE_CAGE_CONFIG", Path.Combine(root, "config.json"));
+                Environment.SetEnvironmentVariable("CAGE_DESKTOP_HUB", "1");
+                Environment.SetEnvironmentVariable("CAGE_SETTINGS_INSTANCE", null);
+                Environment.SetEnvironmentVariable("CAGE_INSTANCE_NAME", null);
+            }
+        }
+        else if (args is ["--smoke-test", var output] && Path.IsPathFullyQualified(output))
         {
             SmokeOutput = output;
             if (File.Exists(output)) File.Delete(output);
         }
         else if (args.Length != 0) return 2;
+        // The installed shortcuts and update relaunch both run Cage.exe with
+        // no arguments. Keep explicit instance, client-only and smoke modes.
+        if (SmokeOutput == null && !Backend.ClientOnly &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CAGE_DESKTOP_HUB")) &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CAGE_INSTANCE_NAME")) &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CLAUDE_CAGE_CONFIG")))
+            Environment.SetEnvironmentVariable("CAGE_DESKTOP_HUB", "1");
         // Exit before starting anything from this folder, including the backend
         // that supplies translations: a dialog would also keep this image busy.
         // The update helper opens the installed version when it finishes.
@@ -59,6 +80,9 @@ internal static class Program
             return 1;
         }
         var key = InstanceKey();
+        var openBrowser = Environment.GetEnvironmentVariable("CAGE_INSTANCE_VIEW") == "browser" &&
+            !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CAGE_INSTANCE_NAME")) &&
+            Environment.GetEnvironmentVariable("CAGE_DESKTOP_HUB") != "1" && !Backend.ClientOnly;
         using var mutex = new Mutex(true, @"Local\Cage-" + key, out var owner);
         if (!owner)
         {
@@ -66,7 +90,7 @@ internal static class Program
             try
             {
                 using var client = new NamedPipeClientStream(".", "Cage-" + key, PipeDirection.Out, PipeOptions.CurrentUserOnly);
-                client.Connect(3000); client.WriteByte(1);
+                client.Connect(3000); client.WriteByte(openBrowser ? RestoreBrowserMessage : (byte)1);
             }
             // CurrentUserOnly rejects a pipe whose owner is the other elevation's
             // default owner (the user or Administrators) with UnauthorizedAccessException.
@@ -77,7 +101,7 @@ internal static class Program
             catch (TimeoutException) { MessageBox.Show(InterfaceLanguage.Text("Cage 正在启动，请稍候。"), "Cage"); }
             return 0;
         }
-        using var form = new MainWindow();
+        using var form = new MainWindow(openBrowser);
         using var cancellation = new CancellationTokenSource();
         _ = Task.Run(async () =>
         {
@@ -85,15 +109,26 @@ internal static class Program
             {
                 try
                 {
-                    await using var pipe = new NamedPipeServerStream("Cage-" + key, PipeDirection.In, 1,
+                    await using var pipe = new NamedPipeServerStream("Cage-" + key, PipeDirection.InOut, 1,
                         PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                     await pipe.WaitForConnectionAsync(cancellation.Token);
+                    using var messageTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
+                    messageTimeout.CancelAfter(TimeSpan.FromSeconds(2));
                     var data = new byte[1];
-                    if (await pipe.ReadAsync(data, cancellation.Token) == 1 && data[0] == 1 && form.IsHandleCreated)
+                    if (await pipe.ReadAsync(data, messageTimeout.Token) != 1) continue;
+                    if (data[0] == 1 && form.IsHandleCreated)
                         form.BeginInvoke(form.RestoreWindow);
+                    else if (data[0] == RestoreBrowserMessage && form.IsHandleCreated)
+                        form.BeginInvoke(form.RestoreBrowserWindow);
+                    else if (data[0] == DesktopNoticePipe.Message)
+                    {
+                        var notice = await DesktopNoticePipe.Read(pipe, messageTimeout.Token);
+                        var accepted = notice != null && form.QueueDesktopNotice(notice);
+                        await pipe.WriteAsync(new byte[] { accepted ? (byte)1 : (byte)0 }, messageTimeout.Token);
+                    }
                 }
-                catch (OperationCanceledException) { break; }
-                catch (IOException) { }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
+                catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or OperationCanceledException) { }
             }
         });
         // The wake pipe remains available while a terminal downloads an update.
@@ -108,9 +143,11 @@ internal static class Program
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return 1; }
     }
 
-    private static string InstanceKey()
+    private static string InstanceKey() => WindowKey(Backend.Root);
+
+    internal static string WindowKey(string root)
     {
         var sid = WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sid + "\0" + Path.GetFullPath(Backend.Root).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant())))[..24];
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sid + "\0" + Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant())))[..24];
     }
 }

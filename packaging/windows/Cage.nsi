@@ -51,6 +51,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "Cage contributors"
 !define MUI_LANGDLL_WINDOWTITLE "Cage"
 !define MUI_LANGDLL_INFO "$(CageInstallerLanguage)"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Cage.exe"
+!define MUI_FINISHPAGE_RUN_PARAMETERS "--hub"
 !define MUI_FINISHPAGE_RUN_NOTCHECKED
 !define MUI_FINISHPAGE_TEXT "$(CageFinishHelp)"
 !insertmacro MUI_PAGE_WELCOME
@@ -745,13 +746,13 @@ Section "Cage" Main
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   SetOutPath "$INSTDIR"
   ${If} $DesktopShortcut == 1
-    CreateShortcut "$DESKTOP\Cage.lnk" "$INSTDIR\Cage.exe"
+    CreateShortcut "$DESKTOP\Cage.lnk" "$INSTDIR\Cage.exe" "--hub"
   ${Else}
     Delete "$DESKTOP\Cage.lnk"
   ${EndIf}
   ${If} $StartMenuShortcuts == 1
     CreateDirectory "$SMPROGRAMS\Cage"
-    CreateShortcut "$SMPROGRAMS\Cage\Cage.lnk" "$INSTDIR\Cage.exe"
+    CreateShortcut "$SMPROGRAMS\Cage\Cage.lnk" "$INSTDIR\Cage.exe" "--hub"
     CreateShortcut "$SMPROGRAMS\Cage\Uninstall Cage.lnk" "$INSTDIR\Uninstall.exe"
   ${Else}
     Delete "$SMPROGRAMS\Cage\Cage.lnk"

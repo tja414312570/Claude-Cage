@@ -31,12 +31,13 @@ internal sealed class MainWindow : Form
     private readonly Button complete = new() { Text = InterfaceLanguage.Text("保存后停止环境并完成更新"), AutoSize = true, Visible = false };
     private readonly System.Windows.Forms.Timer stoppedWatch = new() { Interval = 1500 };
     private readonly string stoppedMarker = Path.Combine(Backend.Root, "desktop-stopped");
-    private readonly NotifyIcon tray;
-    private readonly ToolStripMenuItem completeUpdateTrayItem;
+    private readonly DateTime openedUtc = DateTime.UtcNow;
+    private readonly NotifyIcon? tray;
     private readonly AppUpdater updater;
     private int expectedPort;
     private CoreWebView2Environment? webEnvironment;
-    private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen, stoppedShown;
+    private bool controllerNeedsUpdate, allowQuit, bootstrapping, initializing, webFailed, quitProbeInFlight, pickerOpen;
+    private bool browserViewRequested, workbenchActionReady;
     private readonly bool hubMode = Environment.GetEnvironmentVariable("CAGE_DESKTOP_HUB") == "1";
     private readonly string settingsInstance = Environment.GetEnvironmentVariable("CAGE_SETTINGS_INSTANCE") ?? "";
     private readonly string settingsName = Environment.GetEnvironmentVariable("CAGE_SETTINGS_NAME") ?? "";
@@ -48,13 +49,14 @@ internal sealed class MainWindow : Form
     private string smokePhase = "starting";
     private readonly CancellationTokenSource lifetime = new();
     private readonly Dictionary<string, (string[] Paths, DateTime Expires)> fileSelections = new();
-    private (string TerminalID, string ConnectionID)? pendingNotification;
+    private DesktopNotice? pendingNotification;
     // The tray balloon reports clicks without saying which balloon was clicked.
     // Once two targets are outstanding, a click only brings Cage forward.
     private bool pendingNotificationAmbiguous;
 
-    public MainWindow()
+    public MainWindow(bool openBrowser)
     {
+        browserViewRequested = openBrowser;
         nativeInput = new NativeInput(value => Script("window.dispatchEvent(new CustomEvent('cage-native-input',{detail:" + JsonSerializer.Serialize(value) + "}));"));
         Activated += (_, _) => {
             PublishFocus(true);
@@ -76,6 +78,13 @@ internal sealed class MainWindow : Form
         status.Controls.AddRange([message, retry, existing, complete]);
         Controls.Add(web); Controls.Add(status);
         Controls.Add(nativeInput);
+        if (!hubMode && !settingsMode)
+        {
+            titleBar = new CustomTitleBar(this, chrome, canPin: true);
+            Controls.Add(titleBar);
+            titleBar.SendToBack();
+            status.BringToFront();
+        }
         retry.Click += async (_, _) => {
             if (webFailed || web.CoreWebView2 == null) await Initialize(true); else await Bootstrap();
         };
@@ -86,37 +95,40 @@ internal sealed class MainWindow : Form
         stoppedWatch.Tick += (_, _) => { RefreshWindowTitle(); CheckStopped(); };
         stoppedWatch.Start();
         var trayMenu = new TrayMenu();
-        AddTrayItem("打开 Cage", TrayIconKind.Open, (_, _) => RestoreWindow());
-        AddTrayItem("重新加载界面", TrayIconKind.CheckUpdates, async (_, _) => await ReloadWorkbench());
-        AddTrayItem("检查应用更新…", TrayIconKind.CheckUpdates, (_, _) => updater!.Handle("check"));
-        completeUpdateTrayItem = (ToolStripMenuItem)AddTrayItem("完成待安装更新…", TrayIconKind.CheckUpdates, async (_, _) => {
-            RestoreWindow();
-            if (ConfirmStop()) await Bootstrap("--complete-update");
-        });
-        completeUpdateTrayItem.Visible = false;
-        AddTrayItem("关于 Cage", TrayIconKind.About, (_, _) => MessageBox.Show(this,
-            $"Cage {AppUpdater.Version}\n" + InterfaceLanguage.Text("本机隔离编码工作区"),
-            InterfaceLanguage.Text("关于 Cage")));
-        trayMenu.Items.Add(new ToolStripSeparator());
-        AddTrayItem("退出 Cage…", TrayIconKind.Quit, async (_, _) => await RequestQuit(), destructive: true);
-        trayMenu.Opening += (_, _) => {
-            completeUpdateTrayItem.Visible = controllerNeedsUpdate;
-            foreach (ToolStripItem item in trayMenu.Items)
-                if (item.Tag is TrayItemMetadata meta) item.Text = InterfaceLanguage.Text(meta.SourceKey);
-            (chrome ?? WindowChrome.SystemDefault()).ApplyMenu(trayMenu);
-        };
-        tray = new NotifyIcon { Icon = Icon, Text = WindowTitle(), Visible = !settingsMode, ContextMenuStrip = trayMenu };
-        tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
-        tray.DoubleClick += (_, _) => RestoreWindow();
-        tray.BalloonTipClicked += (_, _) => {
-            RestoreWindow();
-            var target = pendingNotification;
-            var ambiguous = pendingNotificationAmbiguous;
-            pendingNotification = null;
-            pendingNotificationAmbiguous = false;
-            if (!ambiguous && target != null && target.Value.TerminalID.Length > 0)
-                Script("window.dispatchEvent(new CustomEvent('cage-notification-click',{detail:" + JsonSerializer.Serialize(new { terminal_id = target.Value.TerminalID, connection_id = target.Value.ConnectionID }) + "}));");
-        };
+        if (hubMode && !settingsMode)
+        {
+            AddTrayItem("打开 Cage", TrayIconKind.Open, (_, _) => RestoreWindow());
+            AddTrayItem("重新加载界面", TrayIconKind.CheckUpdates, async (_, _) => await ReloadWorkbench());
+            AddTrayItem("检查应用更新…", TrayIconKind.CheckUpdates, (_, _) => updater!.Handle("check"));
+            var completeUpdate = AddTrayItem("完成待安装更新…", TrayIconKind.CheckUpdates, async (_, _) => {
+                RestoreWindow();
+                if (ConfirmStop()) await Bootstrap("--complete-update");
+            });
+            completeUpdate.Visible = false;
+            AddTrayItem("关于 Cage", TrayIconKind.About, (_, _) => MessageBox.Show(this,
+                $"Cage {AppUpdater.Version}\n" + InterfaceLanguage.Text("本机隔离编码工作区"),
+                InterfaceLanguage.Text("关于 Cage")));
+            trayMenu.Items.Add(new ToolStripSeparator());
+            AddTrayItem("退出 Cage…", TrayIconKind.Quit, async (_, _) => await RequestQuit(), destructive: true);
+            trayMenu.Opening += (_, _) => {
+                completeUpdate.Visible = controllerNeedsUpdate;
+                foreach (ToolStripItem item in trayMenu.Items)
+                    if (item.Tag is TrayItemMetadata meta) item.Text = InterfaceLanguage.Text(meta.SourceKey);
+                (chrome ?? WindowChrome.SystemDefault()).ApplyMenu(trayMenu);
+            };
+            tray = new NotifyIcon { Icon = Icon, Text = WindowTitle(), Visible = true, ContextMenuStrip = trayMenu };
+            tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) RestoreWindow(); };
+            tray.DoubleClick += (_, _) => RestoreWindow();
+            tray.BalloonTipClicked += async (_, _) => {
+                var target = pendingNotification;
+                var ambiguous = pendingNotificationAmbiguous;
+                pendingNotification = null;
+                pendingNotificationAmbiguous = false;
+                if (ambiguous || target == null ||
+                    !await DesktopNoticePipe.Send(target.WindowKey, target with { Action = "focus" }, lifetime.Token))
+                    RestoreWindow();
+            };
+        }
         updater = new AppUpdater(PublishUpdate, () => { allowQuit = true; Close(); }, () => _ = Bootstrap(), report: message => _ = Backend.Report(message));
         Shown += async (_, _) => {
             ForceForeground();
@@ -126,9 +138,11 @@ internal sealed class MainWindow : Form
         Resize += (_, _) => PublishVisibility(); VisibleChanged += (_, _) => PublishVisibility();
         FormClosing += (_, e) => {
             if (!settingsMode) SaveWindowPlacement();
-            if (!settingsMode && !allowQuit && web.Visible && !webFailed && e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
+            if (!settingsMode && !allowQuit && web.Visible && !webFailed &&
+                (tray != null || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CAGE_INSTANCE_NAME"))) &&
+                e.CloseReason is not (CloseReason.WindowsShutDown or CloseReason.TaskManagerClosing)) { e.Cancel = true; Hide(); }
         };
-        FormClosed += (_, _) => { RemoveWindowRecord(); lifetime.Cancel(); stoppedWatch.Dispose(); updater.Dispose(); tray.Dispose(); trayMenu.Dispose(); web.Dispose(); };
+        FormClosed += (_, _) => { RemoveWindowRecord(); lifetime.Cancel(); stoppedWatch.Dispose(); updater.Dispose(); tray?.Dispose(); trayMenu.Dispose(); web.Dispose(); };
         ToolStripItem AddTrayItem(string source, TrayIconKind icon, EventHandler action, bool destructive = false)
         {
             var item = trayMenu.Items.Add(InterfaceLanguage.Text(source), null, action);
@@ -315,15 +329,29 @@ internal sealed class MainWindow : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    private CustomTitleBar? titleBar;
     private WindowChrome? chrome;
     private bool hasWorkbenchAppearance;
 
     private void ApplyWindowChrome()
     {
         if (IsHandleCreated)
-            chrome?.Apply(Handle, MainMenuStrip);
+        {
+            if (titleBar != null && chrome != null)
+                CustomWindowFrame.ApplyFrame(Handle, chrome);
+            else
+                chrome?.Apply(Handle, MainMenuStrip);
+        }
+        if (chrome != null) titleBar?.ApplyChrome(chrome);
         if (tray?.ContextMenuStrip != null)
             chrome?.ApplyMenu(tray.ContextMenuStrip);
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (titleBar != null && CustomWindowFrame.HandleWndProc(this, ref m, (ref Message msg) => base.WndProc(ref msg)))
+            return;
+        base.WndProc(ref m);
     }
 
     protected override void OnHandleCreated(EventArgs e)
@@ -350,6 +378,21 @@ internal sealed class MainWindow : Form
 
     public void RestoreWindow() { Show(); if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal; ForceForeground(); PublishVisibility(); }
 
+    public void RestoreBrowserWindow()
+    {
+        RestoreWindow();
+        if (hubMode || settingsMode || Backend.ClientOnly) return;
+        browserViewRequested = true;
+        DeliverBrowserView();
+    }
+
+    private void DeliverBrowserView()
+    {
+        if (!workbenchActionReady || !browserViewRequested) return;
+        browserViewRequested = false;
+        Action("openBrowser");
+    }
+
     // A window launched from the Hub otherwise opens behind it. Raising it
     // briefly through the topmost band makes the new instance window the
     // visible result of the action, then returns it to normal z-order.
@@ -360,7 +403,8 @@ internal sealed class MainWindow : Form
         SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
         SetForegroundWindow(Handle);
         BringWindowToTop(Handle);
-        SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        if (!TopMost)
+            SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
     }
 
     private const int SW_RESTORE = 9;
@@ -447,6 +491,7 @@ internal sealed class MainWindow : Form
     }
     private void Error(string text)
     {
+        if (IsDisposed || lifetime.IsCancellationRequested) return;
         _ = Backend.Report(text);
         message.Text = text; status.Show(); status.BringToFront(); retry.Show(); web.Hide();
     }
@@ -455,13 +500,47 @@ internal sealed class MainWindow : Form
     // The instance window goes away with the instance, as a VM console does.
     private void CheckStopped()
     {
-        if (hubMode || stoppedShown || bootstrapping || initializing || webFailed || allowQuit || IsDisposed) return;
-        if (!web.Visible || !File.Exists(stoppedMarker)) return;
-        if (File.Exists(Path.Combine(Backend.Root, "desktop-entry", "control.json"))) return;
-        stoppedShown = true;
+        if (hubMode || settingsMode || allowQuit || IsDisposed) return;
+        try
+        {
+            // A stop from before this window opened belongs to an earlier
+            // lifetime. A new stop closes even during initialization or Hide().
+            if (File.GetLastWriteTimeUtc(stoppedMarker) < openedUtc) return;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
         _ = Backend.Report("Instance stopped; closing the instance window");
         allowQuit = true;
         Close();
+    }
+
+    internal bool QueueDesktopNotice(DesktopNotice notice)
+    {
+        if (!IsHandleCreated || IsDisposed) return false;
+        if (notice.Action == "show" && tray != null)
+            BeginInvoke(() => ShowDesktopNotice(notice));
+        else if (notice.Action == "focus" && !hubMode && !settingsMode && notice.WindowKey == Program.WindowKey(Backend.Root))
+            BeginInvoke(() => FocusDesktopNotice(notice));
+        else return false;
+        return true;
+    }
+
+    private void ShowDesktopNotice(DesktopNotice notice)
+    {
+        if (IsDisposed || tray == null) return;
+        if (pendingNotification is { } pending &&
+            (pending.WindowKey, pending.TerminalID, pending.ConnectionID) != (notice.WindowKey, notice.TerminalID, notice.ConnectionID))
+            pendingNotificationAmbiguous = true;
+        pendingNotification = notice;
+        tray.ShowBalloonTip(5000, notice.Title, notice.Body.Length > 0 ? notice.Body : notice.Title, ToolTipIcon.None);
+    }
+
+    private void FocusDesktopNotice(DesktopNotice notice)
+    {
+        if (IsDisposed) return;
+        RestoreWindow();
+        if (notice.TerminalID.Length > 0)
+            Script("window.dispatchEvent(new CustomEvent('cage-notification-click',{detail:" +
+                JsonSerializer.Serialize(new { terminal_id = notice.TerminalID, connection_id = notice.ConnectionID }) + "}));");
     }
 
     private async Task Initialize(bool recreate = false, params string[] bootstrapOptions)
@@ -479,8 +558,10 @@ internal sealed class MainWindow : Form
                 retry.Hide(); existing.Hide(); complete.Hide();
                 Controls.Remove(web); web.Dispose();
                 web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = (chrome ?? WindowChrome.SystemDefault()).Background };
-                Controls.Add(web); status.BringToFront();
+                Controls.Add(web); titleBar?.SendToBack(); status.BringToFront();
             }
+            if (!IsHandleCreated) CreateHandle();
+            if (!web.IsHandleCreated) web.CreateControl();
             var environment = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Backend.Root, "webview2"));
             webEnvironment = environment;
             await web.EnsureCoreWebView2Async(environment);
@@ -521,8 +602,7 @@ internal sealed class MainWindow : Form
                         _ => InterfaceLanguage.Format("打开工作台失败：内置网页组件未能加载本机工作台（错误代码 {0}）。请点击“重试连接”；仍失败时请保留此错误提示并反馈给维护者。后台任务不会因此自动结束。", e.WebErrorStatus.ToString()),
                     }); return;
                 }
-                stoppedShown = false;
-                try { File.Delete(stoppedMarker); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                if (IsDisposed || lifetime.IsCancellationRequested) return;
                 status.Hide(); web.Show(); web.Focus(); PublishVisibility(force: true);
             };
             await core.AddScriptToExecuteOnDocumentCreatedAsync(BridgeScript);
@@ -658,6 +738,7 @@ internal sealed class MainWindow : Form
     {
         if (bootstrapping || web.CoreWebView2 == null || updater.Installing) return;
         bootstrapping = true;
+        workbenchActionReady = false;
         message.Text = InterfaceLanguage.Text("正在连接 Cage 工作台…"); status.Show(); status.BringToFront();
         retry.Hide(); existing.Hide(); complete.Hide();
         try
@@ -673,8 +754,11 @@ internal sealed class MainWindow : Form
             {
                 message.Text = data.Text("message"); existing.Show(); complete.Show(); return;
             }
-            var entry = hubMode ? UpdatePolicy.HubEntry(data.Text("url")) : UpdatePolicy.Entry(data.Text("url")); expectedPort = entry.Port;
+            var entry = hubMode ? UpdatePolicy.HubEntry(data.Text("url")) : UpdatePolicy.Entry(data.Text("url"));
             if (settingsMode) entry = new Uri(entry, "#instance-settings/" + Uri.EscapeDataString(settingsInstance));
+            else if (hubMode && web.Source is { Fragment.Length: > 1 } current && UpdatePolicy.IsWorkbench(current.AbsoluteUri, expectedPort))
+                entry = new UriBuilder(entry) { Fragment = current.Fragment.TrimStart('#') }.Uri;
+            expectedPort = entry.Port;
             smokePhase = "loading_workbench";
             RefreshWindowTitle();
             web.CoreWebView2.Navigate(entry.AbsoluteUri);
@@ -770,6 +854,8 @@ internal sealed class MainWindow : Form
                     }
                     break;
                 case "workbenchReady":
+                    workbenchActionReady = true;
+                    DeliverBrowserView();
                     if (controllerNeedsUpdate) throw new IOException("后台版本尚未同步，更新未完成");
                     updater.MarkReady(); result = true; _ = CompleteSmoke(); break;
                 case "appUpdate": result = updater.Handle(request.Text("operation")); break;
@@ -809,6 +895,20 @@ internal sealed class MainWindow : Form
                         File.WriteAllText(picker.FileName, themeText, new System.Text.UTF8Encoding(false)); result = true;
                     }
                     break;
+                case "saveZipFile":
+                {
+                    var b64 = request.Text("dataBase64");
+                    if (string.IsNullOrEmpty(b64) || b64.Length > 34 * 1024 * 1024)
+                        throw new InvalidDataException("应用压缩包大小无效或超过限制");
+                    var bytes = Convert.FromBase64String(b64);
+                    var suggested = Path.GetFileName(request.Text("filename"));
+                    if (string.IsNullOrWhiteSpace(suggested)) suggested = "app.zip";
+                    using var picker = new SaveFileDialog { Filter = InterfaceLanguage.Text("Cage 应用包 (*.zip)") + "|*.zip", Title = InterfaceLanguage.Text("导出应用"), FileName = suggested, DefaultExt = "zip", AddExtension = true };
+                    if (ShowPickerDialog(picker) != DialogResult.OK) { result = new { canceled = true }; break; }
+                    File.WriteAllBytes(picker.FileName, bytes);
+                    result = new { saved = true, path = picker.FileName };
+                    break;
+                }
                 case "shareLocalProject":
                 {
                     var connection = request.Text("connection_id");
@@ -971,11 +1071,13 @@ internal sealed class MainWindow : Form
                     if (terminalID.Length > 0 && !System.Text.RegularExpressions.Regex.IsMatch(terminalID, "^[a-f0-9]{16}$"))
                         throw new InvalidDataException("通知目标终端无效");
                     if (connectionID.Length > 128) throw new InvalidDataException("通知连接标识无效");
-                    if (pendingNotification != null && pendingNotification.Value != (terminalID, connectionID))
-                        pendingNotificationAmbiguous = true;
-                    pendingNotification = (terminalID, connectionID);
-                    tray.ShowBalloonTip(5000, notifTitle, notifBody.Length > 0 ? notifBody : notifTitle, ToolTipIcon.None);
-                    result = new { delivered = true, permission = "authorized" };
+                    var notice = new DesktopNotice("show", notifTitle, notifBody, terminalID, connectionID, Program.WindowKey(Backend.Root));
+                    var hubRoot = Environment.GetEnvironmentVariable("CLAUDE_CAGE_INSTANCES");
+                    if (string.IsNullOrWhiteSpace(hubRoot))
+                        hubRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude-cage");
+                    var delivered = !hubMode && !settingsMode &&
+                        await DesktopNoticePipe.Send(Program.WindowKey(hubRoot), notice, lifetime.Token);
+                    result = new { delivered, permission = "authorized" };
                     break;
                 }
                 case "focusWindow":
@@ -989,8 +1091,10 @@ internal sealed class MainWindow : Form
                 case "topmostWindow":
                     RestoreWindow();
                     TopMost = !request.TryGetProperty("enabled", out var topmostValue) || topmostValue.ValueKind != JsonValueKind.False;
+                    titleBar?.SyncTopMost(TopMost);
                     BringToFront();
                     Activate();
+                    if (IsHandleCreated) CustomWindowFrame.SetTopMost(Handle, TopMost);
                     PublishVisibility();
                     result = new { topmost = TopMost };
                     break;
@@ -1007,13 +1111,33 @@ internal sealed class MainWindow : Form
                     if (title.Length is 0 or > 120) title = WindowTitle();
                     var width = request.TryGetProperty("width", out var w) && w.TryGetInt32(out var wv) ? wv : 520;
                     var height = request.TryGetProperty("height", out var h) && h.TryGetInt32(out var hv) ? hv : 720;
-                    var topmost = request.TryGetProperty("topmost", out var tm) && tm.ValueKind == JsonValueKind.True;
-                    result = AppWindow.Show(key, webEnvironment, expectedPort, path, title, width, height, topmost, Icon, (chrome ?? WindowChrome.SystemDefault()).Background);
+                    var canPin = request.TryGetProperty("canPin", out var cp) && cp.ValueKind == JsonValueKind.True;
+                    var iconData = request.TryGetProperty("iconData", out var ic) && ic.ValueKind == JsonValueKind.String ? ic.GetString() : null;
+                    result = AppWindow.Show(key, webEnvironment, expectedPort, path, title, width, height, canPin, iconData, Icon, chrome ?? WindowChrome.SystemDefault());
                     break;
                 }
                 case "openNotificationSettings":
                     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ms-settings:notifications") { UseShellExecute = true });
                     result = true; break;
+                case "openDirectory":
+                {
+                    if (!hubMode) throw new InvalidOperationException("只有管理中心可以打开本地目录");
+                    var dir = request.Text("path").Trim();
+                    if (string.IsNullOrEmpty(dir) || !Path.IsPathRooted(dir) || !Directory.Exists(dir))
+                        throw new DirectoryNotFoundException("目标目录尚不存在");
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.GetFullPath(dir)) { UseShellExecute = true });
+                    result = true;
+                    break;
+                }
+                case "pickDirectory":
+                {
+                    if (!hubMode) throw new InvalidOperationException("只有管理中心可以选择本地目录");
+                    using var dialog = new FolderBrowserDialog { UseDescriptionForTitle = true, Description = "选择应用目录" };
+                    result = ShowPickerDialog(dialog) == DialogResult.OK
+                        ? new { path = dialog.SelectedPath, canceled = false }
+                        : new { path = "", canceled = true };
+                    break;
+                }
                 case "refreshSession":
                     if (updater.Installing) throw new IOException("正在安装更新，Cage 将自动重新启动");
                     string[] sessionArguments = hubMode ? ["hub", "--json"] : controllerNeedsUpdate ? ["desktop", "--json", "--existing"] : ["desktop", "--json"];
@@ -1078,7 +1202,7 @@ internal sealed class MainWindow : Form
           const fileActions = new Set([
             'uploadHostFiles', 'chooseUploadFiles', 'clipboardSyncRead', 'clipboardSyncWrite',
             'saveBrowserDownload', 'browserDownloadAction', 'desktopFileAction', 'exportDiagnostics',
-            'importTheme', 'exportTheme', 'saveRecoveryKey', 'shareLocalProject', 'chooseFolder',
+            'importTheme', 'exportTheme', 'saveZipFile', 'saveRecoveryKey', 'shareLocalProject', 'chooseFolder',
           ]);
           chrome.webview.addEventListener('message', ({data}) => {
             const item = pending.get(data.id); if (!item) return;
