@@ -28,10 +28,11 @@ var (
 )
 
 const (
-	maxMenus       = 5
-	maxMenuColumns = 30
-	maxMenuActions = 5
-	maxRefreshAge  = 24 * 60 * 60
+	maxMenus         = 5
+	maxMenuColumns   = 50
+	maxMenuActions   = 5
+	maxFilterOptions = 30
+	maxRefreshAge    = 24 * 60 * 60
 )
 
 // Menu is one entry an app adds to the Hub's navigation.
@@ -56,6 +57,9 @@ type MenuView struct {
 	Detail bool `json:"detail,omitempty"`
 	// Refresh names an action the Hub runs to bring the records up to date.
 	Refresh *MenuRefresh `json:"refresh,omitempty"`
+	// Creatable controls whether the menu toolbar offers a manual "+ 添加" button.
+	// When omitted (nil), the Hub treats the menu as creatable.
+	Creatable *bool `json:"creatable,omitempty"`
 	// Actions are buttons the toolbar shows next to 添加. Each runs one of
 	// the app's own actions with the form it declares, so a menu can offer
 	// more than editing records by hand.
@@ -71,6 +75,7 @@ type MenuAction struct {
 	Primary        bool    `json:"primary,omitempty"`
 	Icon           string  `json:"icon,omitempty"`
 	Scope          string  `json:"scope,omitempty"`
+	FileImport     bool    `json:"file_import,omitempty"`
 	SelectionInput string  `json:"selection_input,omitempty"`
 	SelectionField string  `json:"selection_field,omitempty"`
 	Inputs         []Input `json:"inputs,omitempty"`
@@ -101,8 +106,9 @@ type MenuColumn struct {
 	Editable   bool   `json:"editable,omitempty"`
 	Group      string `json:"group,omitempty"`
 	Tone       string `json:"tone,omitempty"`
-	Filterable bool   `json:"filterable,omitempty"`
-	Copyable   bool   `json:"copyable,omitempty"`
+	Filterable    bool     `json:"filterable,omitempty"`
+	FilterOptions []string `json:"filter_options,omitempty"`
+	Copyable      bool     `json:"copyable,omitempty"`
 }
 
 // MenuSort orders the records by one field.
@@ -146,6 +152,13 @@ func (m Menu) validate() error {
 			return fmt.Errorf("列“%s”的 group 最多 40 个字符", c.Key)
 		case c.Tone != "" && c.Tone != "positive" && c.Tone != "danger":
 			return fmt.Errorf("列“%s”的 tone 只能是 positive 或 danger", c.Key)
+		case len(c.FilterOptions) > maxFilterOptions:
+			return fmt.Errorf("列“%s”的 filter_options 最多 %d 项", c.Key, maxFilterOptions)
+		}
+		for _, opt := range c.FilterOptions {
+			if trimmed := strings.TrimSpace(opt); trimmed == "" || len([]rune(trimmed)) > 40 {
+				return fmt.Errorf("列“%s”的 filter_options 每项需为 1 到 40 个字符", c.Key)
+			}
 		}
 		seen[c.Key] = true
 		if !c.Hidden {

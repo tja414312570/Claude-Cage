@@ -496,7 +496,10 @@ func TestMenuColumnMetadataAndBatchDelete(t *testing.T) {
 				"id": "accounts", "title": "Accounts",
 				"view": {
 					"type": "records", "store": "items",
+					"creatable": false,
 					"actions": [{
+						"id": "import", "title": "Import", "action": "resume", "file_import": true
+					}, {
 						"id": "batch-resume", "title": "Resume Selected", "action": "resume",
 						"scope": "batch", "icon": "play",
 						"selection_input": "usernames", "selection_field": "name"
@@ -504,7 +507,7 @@ func TestMenuColumnMetadataAndBatchDelete(t *testing.T) {
 					"columns": [
 						{"key": "name", "title": "Name", "copyable": true, "group": "Basic"},
 						{"key": "secret", "title": "Secret", "secret": true, "hidden": true, "editable": true, "group": "Basic"},
-						{"key": "status", "title": "Status", "readonly": true, "tone": "positive", "filterable": true},
+						{"key": "status", "title": "Status", "readonly": true, "tone": "positive", "filterable": true, "filter_options": ["ok", "failed"]},
 						{"key": "age", "title": "Age", "readonly": true}
 					]
 				}
@@ -527,6 +530,15 @@ func TestMenuColumnMetadataAndBatchDelete(t *testing.T) {
 	d, err := e.MenuData("demo", "accounts")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if d.View.Creatable == nil || *d.View.Creatable != false {
+		t.Fatalf("expected creatable=false, got %v", d.View.Creatable)
+	}
+	if !d.View.Actions[0].FileImport {
+		t.Fatalf("expected file_import=true on first action, got %+v", d.View.Actions[0])
+	}
+	if len(d.View.Columns[2].FilterOptions) != 2 {
+		t.Fatalf("expected filter_options on status column, got %+v", d.View.Columns[2].FilterOptions)
 	}
 	for _, name := range []string{"u1", "u2", "u3"} {
 		d, err = e.WriteMenuRecords("demo", "accounts", MenuWrite{
@@ -598,7 +610,10 @@ func TestExamplesMCPTestManifestLoadsCleanly(t *testing.T) {
 	if len(view.Actions) != 3 {
 		t.Fatalf("len(actions) = %d, want 3", len(view.Actions))
 	}
-	if len(view.Columns) != 30 {
-		t.Fatalf("len(columns) = %d, want 30", len(view.Columns))
+	if len(view.Columns) != 34 {
+		t.Fatalf("len(columns) = %d, want 34", len(view.Columns))
+	}
+	if view.Creatable == nil || *view.Creatable {
+		t.Fatalf("expected mcp-test creatable=false, got %v", view.Creatable)
 	}
 }
