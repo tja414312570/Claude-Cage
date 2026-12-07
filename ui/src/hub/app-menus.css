@@ -1,29 +1,34 @@
 /* An app menu shows a wide, sparse record set, so it uses the full content
    width instead of the reading-width panel the other Hub pages use. */
-.hub-panel.app-menu-panel { max-width: none; gap: 12px; }
+.hub-panel.app-menu-panel { max-width: none; gap: 10px; }
 
-.app-menu-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+/* Tier 1: Page Action Bar */
+.app-menu-header-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
 .app-menu-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .app-menu-source { color: var(--muted); font-size: 12px; }
 .app-menu-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
-.app-menu-stat-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--chrome); color: var(--muted); font-size: 12px; cursor: pointer; }
-.app-menu-stat-chip strong { color: var(--ink); font-weight: 600; }
-.app-menu-stat-chip:hover { border-color: color-mix(in srgb, var(--ink) 28%, transparent); }
-.app-menu-stat-chip.active { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--ink); }
-.app-menu-stat-chip.danger { border-color: color-mix(in srgb, var(--danger, #c6463d) 40%, transparent); color: var(--danger, #c6463d); }
-.app-menu-stat-chip.danger strong { color: inherit; }
-.app-menu-stat-chip.danger.active { background: color-mix(in srgb, var(--danger, #c6463d) 14%, transparent); border-color: var(--danger, #c6463d); }
+.app-menu-stat-tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: 1px solid var(--line-subtle); border-radius: 999px; background: color-mix(in srgb, var(--ink) 2%, var(--paper)); color: var(--muted); font-size: 12px; }
+.app-menu-stat-tag strong { color: var(--ink); font-weight: 600; }
+.app-menu-stat-tag.danger { border-color: color-mix(in srgb, var(--danger, #c6463d) 40%, transparent); color: var(--danger, #c6463d); }
+.app-menu-stat-tag.danger strong { color: inherit; }
+
+/* Tier 2: Unified Table Control Bar (Query/Filter/Export <-> Batch in place) */
+.app-menu-control-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--ink) 1.5%, var(--paper)); }
+.app-menu-control-bar.is-batch { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 7%, var(--chrome)); }
+.app-menu-control-left { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; flex: 1 1 auto; min-width: 0; }
+.app-menu-control-right { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; flex-shrink: 0; }
+.app-menu-batch-count { font-size: 13px; color: var(--ink); white-space: nowrap; }
 
 .app-menu-search { position: relative; display: flex; align-items: center; }
 .app-menu-search > svg { position: absolute; inset-inline-start: 10px; color: var(--muted); pointer-events: none; }
-.app-menu-search input { width: 220px; min-width: 0; padding: 7px 10px 7px 30px; border: 1px solid var(--line); border-radius: 9px; background: var(--input); color: var(--ink); font-size: 13px; }
+.app-menu-search input { width: 200px; min-width: 0; padding: 5px 10px 5px 30px; border: 1px solid var(--line); border-radius: 8px; background: var(--input); color: var(--ink); font-size: 12px; }
 .app-menu-search input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
-.app-menu-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 12px; border: 1px solid var(--line-subtle); border-radius: 12px; background: color-mix(in srgb, var(--ink) 1.5%, var(--paper)); }
-.app-menu-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.app-menu-filter { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .app-menu-filter > span { white-space: nowrap; flex-shrink: 0; }
 .app-menu-filter select { flex: 0 0 auto; width: auto; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--input); color: var(--ink); font-size: 12px; }
+.app-menu-filter.is-active select { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--input)); }
 .app-menu-filter select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
 .app-menu-status { margin: 0; color: var(--muted); }
@@ -31,7 +36,7 @@
 .app-menu-empty p { margin: 0; font-size: 13px; }
 
 /* The table scrolls inside its own card, keeping header, left selection+name
-   columns, and right action column fixed while panning. */
+   columns, and right action column fixed and opaque while panning. */
 .app-menu-table-wrap { min-height: 280px; max-height: calc(100vh - 250px); overflow: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); box-shadow: 0 1px 2px rgb(0 0 0 / 2.5%); }
 .app-menu-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
 .app-menu-table th, .app-menu-table td { text-align: start; padding: 8px 10px; border-bottom: 1px solid var(--line-subtle); white-space: nowrap; vertical-align: middle; }
@@ -75,7 +80,6 @@
 .app-menu-secret.shown code { flex: none; width: 220px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .app-menu-secret .icon-button { width: 26px; height: 26px; min-height: 26px; color: var(--muted); }
 
-.app-menu-batch { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--accent) 6%, var(--chrome)); font-size: 13px; }
 .app-menu-row-actions { display: flex; justify-content: flex-end; gap: 2px; }
 .app-menu-row-actions .icon-button { width: 26px; height: 26px; min-height: 26px; color: var(--muted); }
 
@@ -111,8 +115,9 @@
 .app-menu-empty-fields summary { cursor: pointer; font-size: 12px; color: var(--muted); padding: 6px 2px; }
 .app-menu-empty-fields[open] summary { margin-bottom: 8px; }
 .app-menu-json { font-family: var(--code-font-family); font-size: 12px; }
+.app-menu-json-file-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
-/* Action dialogs */
+/* Action & import dialogs */
 .app-menu-dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(20, 20, 20, .44); backdrop-filter: blur(4px); }
 .app-menu-dialog { width: min(640px, 100%); max-height: calc(100vh - 48px); display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); box-shadow: 0 24px 70px rgba(0, 0, 0, .28); }
 .app-menu-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
@@ -124,12 +129,13 @@
 .app-action-description { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
 .app-action-error { margin: 0; padding: 12px 22px 0; }
 .app-action-form { display: flex; flex-direction: column; min-height: 0; }
-.app-action-body { display: flex; flex-direction: column; gap: 16px; padding: 18px 22px; overflow: auto; }
+.app-action-body { display: flex; flex-direction: column; gap: 14px; padding: 18px 22px; overflow: auto; }
 .app-action-form .hub-field { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 .app-action-form .hub-field > label { color: var(--ink); font-size: 13px; font-weight: 600; }
 .app-action-form .hub-field > input,
 .app-action-form .hub-field > select,
 .app-action-form .hub-field > textarea { width: 100%; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--input); color: var(--ink); font-size: 14px; }
+.app-action-form .hub-field > textarea.app-menu-json-input { font-family: var(--code-font-family); font-size: 12px; }
 .app-action-form .hub-field > input:focus,
 .app-action-form .hub-field > select:focus,
 .app-action-form .hub-field > textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }

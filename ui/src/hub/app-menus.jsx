@@ -12,7 +12,9 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileJson,
   FileText,
+  FileUp,
   KeyRound,
   LoaderCircle,
   Mail,
@@ -257,6 +259,17 @@ function escapeCSVCell(value) {
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, "\"\"")}"` : s;
 }
 
+function downloadBlob(filename, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function exportRowsCSV(filename, columns, rows) {
   const cols = columns.filter(c => !c.secret);
   const header = cols.map(c => escapeCSVCell(c.title)).join(",");
@@ -267,15 +280,64 @@ function exportRowsCSV(filename, columns, rows) {
     return escapeCSVCell(String(val) + (c.suffix || ""));
   }).join(","));
   const csv = "\uFEFF" + [header, ...lines].join("\r\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  downloadBlob(filename, new Blob([csv], { type: "text/csv;charset=utf-8" }));
+}
+
+function exportRowsJSON(filename, rows) {
+  const records = rows.map(({ record }) => record);
+  const json = JSON.stringify(records, null, 2) + "\n";
+  downloadBlob(filename, new Blob([json], { type: "application/json;charset=utf-8" }));
+}
+
+function primaryKeyOf(column, record) {
+  if (!column) return "";
+  const raw = record?.[column.key];
+  if (isEmpty(raw)) return "";
+  let text = String(raw).trim();
+  if (column.suffix && text.endsWith(column.suffix)) {
+    text = text.slice(0, -column.suffix.length);
+  }
+  return text.toLowerCase();
+}
+
+function parseJSONImportText(rawText, columns) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return { items: [], errorKey: "" };
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { items: [], errorKey: "JSON 格式无效" };
+  }
+  let list = null;
+  if (Array.isArray(parsed)) {
+    list = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    if (Array.isArray(parsed.records)) list = parsed.records;
+    else if (Array.isArray(parsed.accounts)) list = parsed.accounts;
+    else if (Array.isArray(parsed.items)) list = parsed.items;
+    else list = [parsed];
+  }
+  if (!list) return { items: [], errorKey: "JSON 格式无效" };
+  const byKey = new Map(columns.map(c => [c.key, c]));
+  const items = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const cleaned = {};
+    for (const [k, v] of Object.entries(raw)) {
+      const col = byKey.get(k);
+      if (!col || v === undefined || v === null) continue;
+      if (col.kind === "bool" && typeof v === "string" && !v.trim()) continue;
+      if (col.suffix && typeof v === "string" && v.endsWith(col.suffix)) {
+        cleaned[k] = v.slice(0, -col.suffix.length);
+      } else {
+        cleaned[k] = v;
+      }
+    }
+    if (Object.keys(cleaned).length > 0) items.push(cleaned);
+  }
+  if (items.length === 0) return { items: [], errorKey: "未在 JSON 中找到有效记录" };
+  return { items, errorKey: "" };
 }
 
 function DetailDrawer({ columns, primaryColumn, record, locked, busy, deleting, onAskDelete, onCancelDelete, onConfirmDelete, onEdit, onClose }) {
@@ -427,6 +489,110 @@ function RecordDrawer({ columns, mode, values, onChange, onSubmit, onClose, busy
   );
 }
 
+function ImportJSONDialog({ columns, primaryColumn, existingRecords, onImport, onClose, busy, error }) {
+  const tr = useTranslation();
+  const [text, setText] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [skipDuplicates, setSkipDuplicates] = useState(true);
+  const fileRef = useRef(null);
+
+  useEffect(() => {
+    const close = event => { if (event.key === "Escape" && !busy) onClose(); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [onClose, busy]);
+
+  const parsed = useMemo(() => parseJSONImportText(text, columns), [text, columns]);
+  const existingKeys = useMemo(() => {
+    const set = new Set();
+    if (!primaryColumn) return set;
+    for (const rec of existingRecords || []) {
+      const k = primaryKeyOf(primaryColumn, rec);
+      if (k) set.add(k);
+    }
+    return set;
+  }, [existingRecords, primaryColumn]);
+
+  const candidates = useMemo(() => {
+    if (!skipDuplicates || !primaryColumn) return parsed.items;
+    const seen = new Set(existingKeys);
+    const filtered = [];
+    for (const item of parsed.items) {
+      const k = primaryKeyOf(primaryColumn, item);
+      if (k && seen.has(k)) continue;
+      if (k) seen.add(k);
+      filtered.push(item);
+    }
+    return filtered;
+  }, [parsed.items, skipDuplicates, primaryColumn, existingKeys]);
+
+  const handleFile = async file => {
+    if (!file) return;
+    setFileName(file.name);
+    setText(await file.text());
+  };
+
+  const submit = event => {
+    event.preventDefault();
+    if (candidates.length === 0) return;
+    onImport(candidates);
+  };
+
+  return (
+    <div className="app-menu-dialog-backdrop" onMouseDown={e => { if (!busy && e.target === e.currentTarget) onClose(); }}>
+      <section className="app-menu-dialog app-action-dialog" role="dialog" aria-modal="true" aria-label={tr("导入 JSON")}>
+        <header className="app-menu-dialog-header">
+          <div className="app-action-heading">
+            <h2>{tr("导入 JSON")}</h2>
+            <p className="app-action-description">{tr("粘贴或拖入 JSON 数据（支持对象数组、[...records] 或单个对象）")}</p>
+          </div>
+          <button type="button" className="icon-button" disabled={busy} aria-label={tr("关闭")} title={tr("关闭")} onClick={onClose}><X size={18} /></button>
+        </header>
+        {error && <p className="hub-error app-action-error" role="alert">{error}</p>}
+        <form className="app-action-form" onSubmit={submit}>
+          <div className="app-action-body">
+            <div className="app-menu-json-file-row">
+              <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={e => handleFile(e.target.files?.[0])} />
+              <button type="button" className="quiet-button" disabled={busy} onClick={() => fileRef.current?.click()}>
+                <FileUp size={14} />{tr("选择 JSON 文件")}
+              </button>
+              {fileName && <span className="app-menu-source">{fileName}</span>}
+            </div>
+            <div className="hub-field">
+              <textarea
+                className="app-menu-json-input"
+                rows={9}
+                value={text}
+                disabled={busy}
+                placeholder='[{"username": "alice@proton.me", "password": "..."}]'
+                onChange={e => setText(e.target.value)}
+              />
+            </div>
+            {primaryColumn && (
+              <label className="app-menu-field inline">
+                <span>{tr("跳过重复记录")}</span>
+                <input type="checkbox" checked={skipDuplicates} disabled={busy} onChange={e => setSkipDuplicates(e.target.checked)} />
+              </label>
+            )}
+            {text.trim() && parsed.errorKey && (
+              <p className="hub-error" role="alert">{tr(parsed.errorKey)}</p>
+            )}
+            {parsed.items.length > 0 && (
+              <p className="field-help">{tr("解析到 {0} 条记录（新增 {1} 条）", parsed.items.length, candidates.length)}</p>
+            )}
+          </div>
+          <footer className="app-action-footer">
+            <button type="button" className="quiet-button" disabled={busy} onClick={onClose}>{tr("取消")}</button>
+            <button type="submit" className="primary" disabled={busy || candidates.length === 0}>
+              <FileUp size={14} />{tr("确认导入")}
+            </button>
+          </footer>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 // MenuActionDialog runs one of the app's own actions from the menu's toolbar or batch bar.
 function MenuActionDialog({ app, action, initialValues = null, onClose, onFinished }) {
   const tr = useTranslation();
@@ -571,16 +737,18 @@ function MenuActionDialog({ app, action, initialValues = null, onClose, onFinish
   );
 }
 
-// AppMenuPage shows one menu's records from the app's own store and provides
-// filtering, sorting, slide-over detail/edit drawers, and batch actions.
+// AppMenuPage shows one menu's records with a two-tier control hierarchy:
+// 1. Page Action Bar (metadata + create/import/refresh)
+// 2. Unified Table Control Bar (switches in-place between search+filter+export and batch actions).
 export function AppMenuPage({ app, menu, active = true }) {
   const tr = useTranslation();
   const [state, setState] = useState({ loading: true, data: null, error: "" });
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState({});
-  const [sortState, setSortState] = useState(null); // { key, order: "asc" | "desc" }
-  const [drawer, setDrawer] = useState(null); // { mode: "detail" | "add" | "edit", index, values, deleting }
-  const [actionModal, setActionModal] = useState(null); // { action, initialValues }
+  const [sortState, setSortState] = useState(null);
+  const [drawer, setDrawer] = useState(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [actionModal, setActionModal] = useState(null);
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState(() => new Set());
   const [batchConfirm, setBatchConfirm] = useState(false);
@@ -601,6 +769,7 @@ export function AppMenuPage({ app, menu, active = true }) {
     setFilters({});
     setSortState(null);
     setDrawer(null);
+    setImportOpen(false);
     setActionModal(null);
     setSelected(new Set());
     setBatchConfirm(false);
@@ -641,7 +810,7 @@ export function AppMenuPage({ app, menu, active = true }) {
     return out;
   }, [filterColumns, state.data]);
 
-  const summaryChips = useMemo(() => {
+  const summaryStats = useMemo(() => {
     const records = state.data?.records || [];
     return filterColumns
       .filter(c => c.kind === "bool")
@@ -741,6 +910,13 @@ export function AppMenuPage({ app, menu, active = true }) {
     }
   };
 
+  const submitJSONImport = async items => {
+    if (!state.data || !items.length) return;
+    if (await act({ action: "insert-many", revision: state.data.revision, items }, () => setImportOpen(false))) {
+      setNotice(tr("已导入 {0} 条记录。", items.length));
+    }
+  };
+
   const removeOne = async index => {
     if (!state.data) return;
     if (await act({ action: "delete", index, revision: state.data.revision }, () => { setDrawer(null); setSelected(new Set()); })) {
@@ -762,8 +938,9 @@ export function AppMenuPage({ app, menu, active = true }) {
     }
   };
 
+  const selectedRows = useMemo(() => rows.filter(r => selected.has(r.index)), [rows, selected]);
+
   const runBatchAction = action => {
-    const selectedRows = rows.filter(r => selected.has(r.index));
     const initialValues = {};
     if (action.selection_input && action.selection_field) {
       initialValues[action.selection_input] = selectedRows
@@ -776,7 +953,6 @@ export function AppMenuPage({ app, menu, active = true }) {
 
   const copySelected = async () => {
     if (!primaryColumn) return;
-    const selectedRows = rows.filter(r => selected.has(r.index));
     const text = selectedRows
       .map(r => r.record[primaryColumn.key])
       .filter(v => !isEmpty(v))
@@ -786,13 +962,6 @@ export function AppMenuPage({ app, menu, active = true }) {
     if (await copyToClipboard(text)) {
       setNotice(tr("已复制"));
     }
-  };
-
-  const exportSelected = () => {
-    const selectedRows = rows.filter(r => selected.has(r.index));
-    if (!selectedRows.length || !state.data) return;
-    const filename = `${app}-${menu}.csv`;
-    exportRowsCSV(filename, visible, selectedRows);
   };
 
   const toggleSort = key => {
@@ -834,40 +1003,32 @@ export function AppMenuPage({ app, menu, active = true }) {
   const detailRecord = drawer?.mode === "detail"
     ? data.records.find((_, i) => (data.indexes?.[i] ?? i) === drawer.index) || null
     : null;
+  const exportTargetRows = selected.size > 0 ? selectedRows : rows;
 
   return (
     <div className="hub-panel app-menu-panel">
-      <div className="app-menu-toolbar">
+      {/* Tier 1: Page Action Bar */}
+      <div className="app-menu-header-bar">
         <div className="app-menu-meta">
-          <span className="hub-badge">{tr("{0} 条记录", hasFilters ? rows.length : total)}</span>
+          <span className="hub-badge">{tr("{0} 条记录", hasFilters ? `${rows.length} / ${total}` : total)}</span>
           <span className="app-menu-source" title={data.view.store}>{data.app_title}</span>
-          {total > 0 && summaryChips.map(({ column, count }) => {
-            const activeChip = filters[column.key] === "true";
-            return (
-              <button
-                key={column.key}
-                type="button"
-                className={`app-menu-stat-chip${column.tone === "danger" ? " danger" : ""}${activeChip ? " active" : ""}`}
-                onClick={() => setFilters(current => ({ ...current, [column.key]: activeChip ? "" : "true" }))}
-              >
-                <span>{tr(column.title)}</span>
-                <strong>{count}</strong>
-              </button>
-            );
-          })}
+          {total > 0 && summaryStats.map(({ column, count }) => (
+            <span key={column.key} className={`app-menu-stat-tag${column.tone === "danger" ? " danger" : ""}`}>
+              <span>{tr(column.title)}</span>
+              <strong>{count}</strong>
+            </span>
+          ))}
         </div>
         <div className="app-menu-actions">
-          <label className="app-menu-search">
-            <Search size={14} aria-hidden="true" />
-            <input type="search" value={query} onChange={e => setQuery(e.target.value)}
-              placeholder={tr("搜索")} aria-label={tr("搜索")} />
-          </label>
           {toolbarActions.map(item => (
             <button key={item.id} type="button" className={item.primary ? "primary" : "quiet-button"} disabled={locked}
               onClick={() => setActionModal({ action: item, initialValues: null })}>
               <ActionIcon name={item.icon} size={14} />{tr(item.title)}
             </button>
           ))}
+          <button type="button" className="quiet-button" disabled={locked} onClick={() => { setError(""); setImportOpen(true); }}>
+            <FileUp size={14} />{tr("导入 JSON")}
+          </button>
           <button type="button" className="quiet-button" disabled={locked} onClick={openAddDrawer}>
             <Plus size={14} />{tr("添加")}
           </button>
@@ -875,67 +1036,95 @@ export function AppMenuPage({ app, menu, active = true }) {
         </div>
       </div>
 
-      {total > 0 && filterColumns.length > 0 && (
-        <div className="app-menu-filters">
-          {filterColumns.map(c => (
-            <label key={c.key} className="app-menu-filter">
-              <span>{tr(c.title)}</span>
-              <select aria-label={tr(c.title)} value={filters[c.key] || ""} onChange={e => setFilters(cur => ({ ...cur, [c.key]: e.target.value }))}>
-                <option value="">{tr("全部")}</option>
-                {c.kind === "bool" ? (
-                  <>
-                    <option value="true">{tr("是")}</option>
-                    <option value="false">{tr("否")}</option>
-                  </>
-                ) : (filterOptions[c.key] || []).map(opt => (
-                  <option key={opt} value={opt}>{opt}{c.suffix || ""}</option>
-                ))}
-              </select>
-            </label>
-          ))}
-          {hasFilters && (
-            <button type="button" className="quiet-button" onClick={() => { setQuery(""); setFilters({}); }}>
-              {tr("清除筛选")}
-            </button>
-          )}
-        </div>
-      )}
-
       {data.refreshing && <p className="hub-notice" role="status">{tr("正在检测…")}</p>}
       {data.refresh_error && <p className="hub-error" role="alert">{localizeBackendMessage(data.refresh_error, tr)}</p>}
       {notice && <p className="hub-notice" role="status">{notice}</p>}
-      {error && !drawer && <p className="hub-error" role="alert">{error}</p>}
+      {error && !drawer && !importOpen && <p className="hub-error" role="alert">{error}</p>}
 
-      {selected.size > 0 && (
-        <div className="app-menu-batch">
-          <span>{tr("已选择 {0} 项", selected.size)}</span>
-          <div className="hub-actions">
-            {batchConfirm ? (
-              <>
-                <button type="button" className="quiet-button" disabled={locked} onClick={() => setBatchConfirm(false)}>{tr("取消")}</button>
-                <button type="button" className="primary danger" disabled={locked} onClick={removeSelected}>{tr("确认删除")}</button>
-              </>
-            ) : (
-              <>
-                {batchActions.map(item => (
-                  <button key={item.id} type="button" className="primary" disabled={locked} onClick={() => runBatchAction(item)}>
-                    <ActionIcon name={item.icon} size={14} />{tr(item.title)}
+      {/* Tier 2: Unified Table Control Bar (Search/Filter/Export <-> Batch Actions in place) */}
+      {(total > 0 || selected.size > 0) && (
+        selected.size > 0 ? (
+          <div className="app-menu-control-bar is-batch">
+            <div className="app-menu-control-left">
+              <strong className="app-menu-batch-count">{tr("已选择 {0} 项", selected.size)}</strong>
+              <button type="button" className="quiet-button" disabled={locked} onClick={() => { setSelected(new Set()); setBatchConfirm(false); }}>
+                {tr("取消选择")}
+              </button>
+            </div>
+            <div className="app-menu-control-right">
+              {batchConfirm ? (
+                <>
+                  <button type="button" className="quiet-button" disabled={locked} onClick={() => setBatchConfirm(false)}>{tr("取消")}</button>
+                  <button type="button" className="primary danger" disabled={locked} onClick={removeSelected}>{tr("确认删除")}</button>
+                </>
+              ) : (
+                <>
+                  {batchActions.map(item => (
+                    <button key={item.id} type="button" className="primary" disabled={locked} onClick={() => runBatchAction(item)}>
+                      <ActionIcon name={item.icon} size={14} />{tr(item.title)}
+                    </button>
+                  ))}
+                  {primaryColumn && (
+                    <button type="button" className="quiet-button" disabled={locked} onClick={copySelected}>
+                      <Copy size={14} />{tr("复制账号")}
+                    </button>
+                  )}
+                  <button type="button" className="quiet-button" disabled={locked} onClick={() => exportRowsJSON(`${app}-${menu}.json`, exportTargetRows)}>
+                    <FileJson size={14} />{tr("导出 JSON")}
                   </button>
-                ))}
-                {primaryColumn && (
-                  <button type="button" className="quiet-button" disabled={locked} onClick={copySelected}>
-                    <Copy size={14} />{tr("复制账号")}
+                  <button type="button" className="quiet-button" disabled={locked} onClick={() => exportRowsCSV(`${app}-${menu}.csv`, visible, exportTargetRows)}>
+                    <Download size={14} />{tr("导出 CSV")}
                   </button>
-                )}
-                <button type="button" className="quiet-button" disabled={locked} onClick={exportSelected}>
-                  <Download size={14} />{tr("导出 CSV")}
-                </button>
-                <button type="button" className="quiet-button" disabled={locked} onClick={() => setSelected(new Set())}>{tr("取消选择")}</button>
-                <button type="button" className="quiet-button" disabled={locked} onClick={() => setBatchConfirm(true)}><Trash2 size={14} />{tr("批量删除")}</button>
-              </>
-            )}
+                  <button type="button" className="quiet-button" disabled={locked} onClick={() => setBatchConfirm(true)}>
+                    <Trash2 size={14} />{tr("批量删除")}
+                  </button>
+                </>
+              )}
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="app-menu-control-bar">
+            <div className="app-menu-control-left">
+              <label className="app-menu-search">
+                <Search size={14} aria-hidden="true" />
+                <input type="search" value={query} onChange={e => setQuery(e.target.value)}
+                  placeholder={tr("搜索")} aria-label={tr("搜索")} />
+              </label>
+              {filterColumns.map(c => {
+                const activeFilter = Boolean(filters[c.key]);
+                return (
+                  <label key={c.key} className={`app-menu-filter${activeFilter ? " is-active" : ""}`}>
+                    <span>{tr(c.title)}</span>
+                    <select aria-label={tr(c.title)} value={filters[c.key] || ""} onChange={e => setFilters(cur => ({ ...cur, [c.key]: e.target.value }))}>
+                      <option value="">{tr("全部")}</option>
+                      {c.kind === "bool" ? (
+                        <>
+                          <option value="true">{tr("是")}</option>
+                          <option value="false">{tr("否")}</option>
+                        </>
+                      ) : (filterOptions[c.key] || []).map(opt => (
+                        <option key={opt} value={opt}>{opt}{c.suffix || ""}</option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })}
+              {hasFilters && (
+                <button type="button" className="quiet-button" onClick={() => { setQuery(""); setFilters({}); }}>
+                  {tr("清除筛选")}
+                </button>
+              )}
+            </div>
+            <div className="app-menu-control-right">
+              <button type="button" className="quiet-button" disabled={exportTargetRows.length === 0} onClick={() => exportRowsJSON(`${app}-${menu}.json`, exportTargetRows)}>
+                <FileJson size={14} />{tr("导出 JSON")}
+              </button>
+              <button type="button" className="quiet-button" disabled={exportTargetRows.length === 0} onClick={() => exportRowsCSV(`${app}-${menu}.csv`, visible, exportTargetRows)}>
+                <Download size={14} />{tr("导出 CSV")}
+              </button>
+            </div>
+          </div>
+        )
       )}
 
       {total === 0 ? (
@@ -1039,6 +1228,18 @@ export function AppMenuPage({ app, menu, active = true }) {
           onChange={(key, value) => setDrawer(cur => (cur ? { ...cur, values: { ...cur.values, [key]: value } } : cur))}
           onSubmit={submitRecord}
           onClose={() => setDrawer(null)}
+          busy={busy}
+          error={error}
+        />
+      )}
+
+      {importOpen && (
+        <ImportJSONDialog
+          columns={columns}
+          primaryColumn={primaryColumn}
+          existingRecords={data.records}
+          onImport={submitJSONImport}
+          onClose={() => setImportOpen(false)}
           busy={busy}
           error={error}
         />
