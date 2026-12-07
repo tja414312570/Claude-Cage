@@ -1,6 +1,7 @@
 package hubserver
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,19 +14,19 @@ import (
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
-// The vault itself stays plain JSON, because the instances' browsers read it
-// directly. What this lock protects is the Hub's own access to it: with a
-// passphrase set, showing, copying, changing and deleting records all need an
-// unlock first, and the unlock expires.
+// When a passphrase is set, vault-lock.json guards Hub access AND derives an
+// encryption key so password-vault.json stays encrypted on disk while active.
+// Without a passphrase, vaults remain plain JSON for direct local use.
 
 const (
 	vaultLockFile    = "vault-lock.json"
 	vaultUnlockFor   = 15 * time.Minute
 	vaultKDFRounds   = 210_000
 	vaultMinLength   = 6
-	vaultLockVersion = 1
+	vaultLockVersion = 2
 )
 
 var (
@@ -37,6 +38,7 @@ var (
 type vaultLockRecord struct {
 	Version int    `json:"version"`
 	Salt    string `json:"salt"`
+	EncSalt string `json:"enc_salt,omitempty"`
 	Hash    string `json:"hash"`
 	Updated string `json:"updated"`
 }
@@ -103,14 +105,72 @@ func vaultHash(passphrase string, salt []byte) string {
 
 // vaultOpen reports whether the Hub may read or change the vault now: no
 // passphrase is set, or the last unlock has not expired.
-func (s *Server) vaultOpen() bool {
+func vaultDeriveKey(passphrase, encSalt string) ([]byte, error) {
+	salt, err := hex.DecodeString(encSalt)
+	if err != nil || len(salt) < 16 {
+		return nil, errors.New("口令加密盐值无效")
+	}
+	return pbkdf2([]byte(passphrase), salt, vaultKDFRounds), nil
+}
+
+type vaultSnapshot struct {
+	path    string
+	entries []workbench.VaultEntry
+}
+
+func (s *Server) readVaultsForRewrite(ctx context.Context, encrypted bool, key []byte) ([]vaultSnapshot, error) {
+	places, err := s.vaultPlaces()
+	if err != nil {
+		return nil, err
+	}
+	var snaps []vaultSnapshot
+	for _, p := range places {
+		if p.err != "" {
+			continue
+		}
+		if _, statErr := os.Stat(p.path); errors.Is(statErr, os.ErrNotExist) {
+			continue
+		} else if statErr != nil {
+			return nil, statErr
+		}
+		var entries []workbench.VaultEntry
+		if encrypted {
+			entries, err = workbench.ReadVault(ctx, key, p.path)
+		} else {
+			entries, err = workbench.ReadPlainVault(ctx, p.path)
+		}
+		if err != nil {
+			return nil, err
+		}
+		snaps = append(snaps, vaultSnapshot{path: p.path, entries: entries})
+	}
+	return snaps, nil
+}
+
+// vaultActiveKey returns a copy of the derived disk-encryption key while the
+// vault is unlocked. When no passphrase is configured, it returns (nil, true).
+func (s *Server) vaultActiveKey() ([]byte, bool) {
 	s.vaultMu.Lock()
 	defer s.vaultMu.Unlock()
 	rec, err := s.readVaultLock()
 	if err != nil || rec == nil {
-		return true
+		return nil, true
 	}
-	return time.Now().Before(s.vaultUnlockedUntil)
+	if !time.Now().Before(s.vaultUnlockedUntil) || len(s.vaultKey) != 32 {
+		clear(s.vaultKey)
+		s.vaultKey = nil
+		s.vaultUnlockedUntil = time.Time{}
+		return nil, false
+	}
+	key := make([]byte, len(s.vaultKey))
+	copy(key, s.vaultKey)
+	return key, true
+}
+
+func (s *Server) vaultOpen() bool {
+	key, open := s.vaultActiveKey()
+	clear(key)
+	return open
 }
 
 func (s *Server) vaultHasPassphrase() bool {
@@ -119,7 +179,7 @@ func (s *Server) vaultHasPassphrase() bool {
 }
 
 // vaultUnlock opens the vault for vaultUnlockFor when the passphrase matches.
-func (s *Server) vaultUnlock(passphrase string) error {
+func (s *Server) vaultUnlock(ctx context.Context, passphrase string) error {
 	rec, err := s.readVaultLock()
 	if err != nil {
 		return err
@@ -134,7 +194,43 @@ func (s *Server) vaultUnlock(passphrase string) error {
 	if subtle.ConstantTimeCompare([]byte(vaultHash(passphrase, salt)), []byte(rec.Hash)) != 1 {
 		return errVaultPassphrase
 	}
+	var key []byte
+	if rec.Version < 2 || rec.EncSalt == "" {
+		snaps, snapErr := s.readVaultsForRewrite(ctx, false, nil)
+		if snapErr != nil {
+			return snapErr
+		}
+		encSalt := make([]byte, 16)
+		if _, randErr := rand.Read(encSalt); randErr != nil {
+			return randErr
+		}
+		encSaltHex := hex.EncodeToString(encSalt)
+		key, err = vaultDeriveKey(passphrase, encSaltHex)
+		if err != nil {
+			return err
+		}
+		for _, snap := range snaps {
+			if err := workbench.RewriteVaultEncrypted(ctx, key, snap.path, snap.entries); err != nil {
+				clear(key)
+				return err
+			}
+		}
+		rec.Version = vaultLockVersion
+		rec.EncSalt = encSaltHex
+		rec.Updated = time.Now().UTC().Format(time.RFC3339)
+		if err := s.writeVaultLock(rec); err != nil {
+			clear(key)
+			return err
+		}
+	} else {
+		key, err = vaultDeriveKey(passphrase, rec.EncSalt)
+		if err != nil {
+			return err
+		}
+	}
 	s.vaultMu.Lock()
+	clear(s.vaultKey)
+	s.vaultKey = key
 	s.vaultUnlockedUntil = time.Now().Add(vaultUnlockFor)
 	s.vaultMu.Unlock()
 	return nil
@@ -142,13 +238,15 @@ func (s *Server) vaultUnlock(passphrase string) error {
 
 func (s *Server) vaultRelock() {
 	s.vaultMu.Lock()
+	clear(s.vaultKey)
+	s.vaultKey = nil
 	s.vaultUnlockedUntil = time.Time{}
 	s.vaultMu.Unlock()
 }
 
-// vaultSetPassphrase sets or changes the passphrase. Changing it needs the
-// current one; the vault stays open afterwards.
-func (s *Server) vaultSetPassphrase(current, next string) error {
+// vaultSetPassphrase sets or changes the passphrase, encrypting or re-encrypting
+// all local vaults on disk and leaving the derived key cached while unlocked.
+func (s *Server) vaultSetPassphrase(ctx context.Context, current, next string) error {
 	if len([]rune(next)) < vaultMinLength {
 		return errVaultTooShort
 	}
@@ -156,6 +254,8 @@ func (s *Server) vaultSetPassphrase(current, next string) error {
 	if err != nil {
 		return err
 	}
+	var oldKey []byte
+	oldEncrypted := false
 	if rec != nil {
 		salt, decodeErr := hex.DecodeString(rec.Salt)
 		if decodeErr != nil {
@@ -164,24 +264,57 @@ func (s *Server) vaultSetPassphrase(current, next string) error {
 		if subtle.ConstantTimeCompare([]byte(vaultHash(current, salt)), []byte(rec.Hash)) != 1 {
 			return errVaultPassphrase
 		}
+		if rec.Version >= 2 && rec.EncSalt != "" {
+			oldKey, decodeErr = vaultDeriveKey(current, rec.EncSalt)
+			if decodeErr != nil {
+				return decodeErr
+			}
+			defer clear(oldKey)
+			oldEncrypted = true
+		}
+	}
+	snaps, err := s.readVaultsForRewrite(ctx, oldEncrypted, oldKey)
+	if err != nil {
+		return err
 	}
 	salt := make([]byte, 16)
+	encSalt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return err
 	}
+	if _, err := rand.Read(encSalt); err != nil {
+		return err
+	}
+	encSaltHex := hex.EncodeToString(encSalt)
+	newKey, err := vaultDeriveKey(next, encSaltHex)
+	if err != nil {
+		return err
+	}
+	for _, snap := range snaps {
+		if err := workbench.RewriteVaultEncrypted(ctx, newKey, snap.path, snap.entries); err != nil {
+			clear(newKey)
+			return err
+		}
+	}
 	if err := s.writeVaultLock(&vaultLockRecord{
-		Version: vaultLockVersion, Salt: hex.EncodeToString(salt),
-		Hash: vaultHash(next, salt), Updated: time.Now().UTC().Format(time.RFC3339),
+		Version: vaultLockVersion,
+		Salt:    hex.EncodeToString(salt),
+		EncSalt: encSaltHex,
+		Hash:    vaultHash(next, salt),
+		Updated: time.Now().UTC().Format(time.RFC3339),
 	}); err != nil {
+		clear(newKey)
 		return err
 	}
 	s.vaultMu.Lock()
+	clear(s.vaultKey)
+	s.vaultKey = newKey
 	s.vaultUnlockedUntil = time.Now().Add(vaultUnlockFor)
 	s.vaultMu.Unlock()
 	return nil
 }
 
-func (s *Server) vaultRemovePassphrase(current string) error {
+func (s *Server) vaultRemovePassphrase(ctx context.Context, current string) error {
 	rec, err := s.readVaultLock()
 	if err != nil {
 		return err
@@ -195,6 +328,22 @@ func (s *Server) vaultRemovePassphrase(current string) error {
 	}
 	if subtle.ConstantTimeCompare([]byte(vaultHash(current, salt)), []byte(rec.Hash)) != 1 {
 		return errVaultPassphrase
+	}
+	if rec.Version >= 2 && rec.EncSalt != "" {
+		oldKey, err := vaultDeriveKey(current, rec.EncSalt)
+		if err != nil {
+			return err
+		}
+		defer clear(oldKey)
+		snaps, err := s.readVaultsForRewrite(ctx, true, oldKey)
+		if err != nil {
+			return err
+		}
+		for _, snap := range snaps {
+			if err := workbench.RewriteVaultPlain(ctx, snap.path, snap.entries); err != nil {
+				return err
+			}
+		}
 	}
 	if err := os.Remove(s.vaultLockPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err

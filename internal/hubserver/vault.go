@@ -91,21 +91,32 @@ func (s *Server) vaultStatus(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
-	open := s.vaultOpen()
+	key, open := s.vaultActiveKey()
+	defer clear(key)
 	hasPassphrase := s.vaultHasPassphrase()
+	label := "本机明文"
+	if hasPassphrase {
+		label = "口令加密"
+	}
 	out := []vaultView{}
 	for _, p := range places {
 		v := vaultView{
-			ID: p.id, Shared: p.shared, Username: "本机明文",
+			ID: p.id, Shared: p.shared, Username: label,
 			Instances: p.instances, Entries: []vaultEntryView{},
-			Plaintext: true, Unlocked: open, Error: p.err,
+			Plaintext: !hasPassphrase, Unlocked: open, Error: p.err,
 		}
 		if v.Instances == nil {
 			v.Instances = []string{}
 		}
 		// A locked vault is not read at all: the page shows nothing of it.
 		if p.err == "" && open {
-			entries, readErr := workbench.ReadPlainVault(r.Context(), p.path)
+			var entries []workbench.VaultEntry
+			var readErr error
+			if hasPassphrase {
+				entries, readErr = workbench.ReadVault(r.Context(), key, p.path)
+			} else {
+				entries, readErr = workbench.ReadPlainVault(r.Context(), p.path)
+			}
 			if readErr != nil {
 				v.Error = readErr.Error()
 			} else {
@@ -122,7 +133,7 @@ func (s *Server) vaultStatus(w http.ResponseWriter, r *http.Request) {
 		out = append(out, v)
 	}
 	jsonReply(w, map[string]any{
-		"unlocked": open, "plaintext": true, "has_passphrase": hasPassphrase,
+		"unlocked": open, "plaintext": !hasPassphrase, "has_passphrase": hasPassphrase,
 		"unlock_minutes": int(vaultUnlockFor / time.Minute), "vaults": out,
 		"without_account": []string{},
 	})
@@ -140,9 +151,10 @@ func (s *Server) vaultAction(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in, 32<<10) {
 		return
 	}
+	ctx := r.Context()
 	switch in.Action {
 	case "unlock":
-		if err := s.vaultUnlock(in.Passphrase); err != nil {
+		if err := s.vaultUnlock(ctx, in.Passphrase); err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
@@ -153,14 +165,14 @@ func (s *Server) vaultAction(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, map[string]any{"ok": true, "unlocked": false})
 		return
 	case "set-passphrase":
-		if err := s.vaultSetPassphrase(in.Passphrase, in.NewPassphrase); err != nil {
+		if err := s.vaultSetPassphrase(ctx, in.Passphrase, in.NewPassphrase); err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
 		jsonReply(w, map[string]any{"ok": true, "has_passphrase": true})
 		return
 	case "remove-passphrase":
-		if err := s.vaultRemovePassphrase(in.Passphrase); err != nil {
+		if err := s.vaultRemovePassphrase(ctx, in.Passphrase); err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
@@ -168,10 +180,13 @@ func (s *Server) vaultAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Everything below reads or changes the records themselves.
-	if !s.vaultOpen() {
+	key, open := s.vaultActiveKey()
+	defer clear(key)
+	if !open {
 		http.Error(w, errVaultLocked.Error(), http.StatusForbidden)
 		return
 	}
+	hasPassphrase := s.vaultHasPassphrase()
 	places, err := s.vaultPlaces()
 	if err != nil {
 		requestError(w, err)
@@ -192,11 +207,16 @@ func (s *Server) vaultAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, place.err, http.StatusConflict)
 		return
 	}
-	ctx := r.Context()
 	reply := map[string]any{"ok": true}
 	switch in.Action {
 	case "reveal":
-		entries, readErr := workbench.ReadPlainVault(ctx, place.path)
+		var entries []workbench.VaultEntry
+		var readErr error
+		if hasPassphrase {
+			entries, readErr = workbench.ReadVault(ctx, key, place.path)
+		} else {
+			entries, readErr = workbench.ReadPlainVault(ctx, place.path)
+		}
 		if readErr != nil {
 			requestError(w, readErr)
 			return
@@ -213,9 +233,17 @@ func (s *Server) vaultAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "save":
-		err = workbench.SavePlainVaultEntry(ctx, place.path, in.Entry)
+		if hasPassphrase {
+			err = workbench.SaveVaultEntry(ctx, key, place.path, in.Entry)
+		} else {
+			err = workbench.SavePlainVaultEntry(ctx, place.path, in.Entry)
+		}
 	case "delete":
-		err = workbench.DeletePlainVaultEntry(ctx, place.path, in.ID)
+		if hasPassphrase {
+			err = workbench.DeleteVaultEntry(ctx, key, place.path, in.ID)
+		} else {
+			err = workbench.DeletePlainVaultEntry(ctx, place.path, in.ID)
+		}
 	default:
 		err = errors.New("密码保险箱操作无效")
 	}

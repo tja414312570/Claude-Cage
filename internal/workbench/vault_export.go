@@ -95,6 +95,61 @@ func DeleteVaultEntry(ctx context.Context, key []byte, path, id string) error {
 	})
 }
 
+// RewriteVaultEncrypted writes entries as an encrypted vaultEnvelope without
+// requiring the existing file at path to already be encrypted.
+func RewriteVaultEncrypted(ctx context.Context, key []byte, path string, entries []VaultEntry) error {
+	if ctx.Err() != nil {
+		return errors.New("请先解锁 Cage")
+	}
+	aead, err := vaultAEAD(key)
+	if err != nil {
+		return err
+	}
+	unlock, err := lockVaultFile(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if ctx.Err() != nil {
+		return errors.New("操作已取消")
+	}
+	if entries == nil {
+		entries = []vaultEntry{}
+	}
+	return sealVaultData(aead, path, vaultData{Entries: entries, Blocked: []string{}})
+}
+
+// RewriteVaultPlain writes entries as an unencrypted password-vault.json without
+// requiring the existing file at path to already be plaintext.
+func RewriteVaultPlain(ctx context.Context, path string, entries []VaultEntry) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	unlock, err := lockVaultFile(ctx, path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if ctx.Err() != nil {
+		return errors.New("操作已取消")
+	}
+	if entries == nil {
+		entries = []vaultEntry{}
+	}
+	db := vaultData{Entries: entries, Blocked: []string{}}
+	plain, err := json.Marshal(db)
+	if err != nil {
+		return err
+	}
+	if len(plain) > vaultLimit {
+		return errors.New("密码保险箱已满，请删除不再使用的记录")
+	}
+	if err := writePrivate(path, db); err != nil {
+		return errors.New("密码保险箱未能保存，请检查磁盘空间与权限")
+	}
+	return nil
+}
+
 // trustedDevicesDir is where this computer's system user keeps the secrets of
 // "Remember me". It belongs to the user, not to one profile, so every copy of
 // an account that remembers this computer opens with it.

@@ -114,12 +114,9 @@ func (a *localAccount) withVault(ctx context.Context, mutate bool, fn func(*vaul
 	return plainVaultTransaction(ctx, path, mutate, fn)
 }
 
-// vaultTransaction reads the vault file at path, sealed with the vault key
-// of an account's master key, runs fn on it and, when mutate is set, seals
-// and saves the result. It holds the vault's file lock throughout.
-func vaultTransaction(ctx context.Context, accountKey []byte, path string, mutate bool, fn func(*vaultData) error) error {
-	if len(accountKey) != 32 || ctx.Err() != nil {
-		return errors.New("请先解锁 Cage")
+func vaultAEAD(accountKey []byte) (cipher.AEAD, error) {
+	if len(accountKey) != 32 {
+		return nil, errors.New("请先解锁 Cage")
 	}
 	mac := hmac.New(sha256.New, accountKey)
 	mac.Write([]byte(vaultDomain))
@@ -127,9 +124,38 @@ func vaultTransaction(ctx context.Context, accountKey []byte, path string, mutat
 	defer clear(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func sealVaultData(aead cipher.AEAD, path string, db vaultData) error {
+	plain, err := json.Marshal(db)
+	if err != nil {
 		return err
 	}
-	aead, err := cipher.NewGCM(block)
+	defer clear(plain)
+	if len(plain) > vaultLimit {
+		return errors.New("密码保险箱已满，请删除不再使用的记录")
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
+		return err
+	}
+	if err = writePrivate(path, vaultEnvelope{1, nonce, aead.Seal(nil, nonce, plain, []byte(vaultDomain))}); err != nil {
+		return errors.New("密码保险箱未能保存，请检查磁盘空间与权限")
+	}
+	return nil
+}
+
+// vaultTransaction reads the vault file at path, sealed with the vault key
+// of an account's master key, runs fn on it and, when mutate is set, seals
+// and saves the result. It holds the vault's file lock throughout.
+func vaultTransaction(ctx context.Context, accountKey []byte, path string, mutate bool, fn func(*vaultData) error) error {
+	if ctx.Err() != nil {
+		return errors.New("请先解锁 Cage")
+	}
+	aead, err := vaultAEAD(accountKey)
 	if err != nil {
 		return err
 	}
@@ -171,22 +197,7 @@ func vaultTransaction(ctx context.Context, accountKey []byte, path string, mutat
 	if ctx.Err() != nil {
 		return errors.New("操作已取消")
 	}
-	plain, err := json.Marshal(db)
-	if err != nil {
-		return err
-	}
-	defer clear(plain)
-	if len(plain) > vaultLimit {
-		return errors.New("密码保险箱已满，请删除不再使用的记录")
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err = rand.Read(nonce); err != nil {
-		return err
-	}
-	if err = writePrivate(path, vaultEnvelope{1, nonce, aead.Seal(nil, nonce, plain, []byte(vaultDomain))}); err != nil {
-		return errors.New("密码保险箱未能保存，请检查磁盘空间与权限")
-	}
-	return nil
+	return sealVaultData(aead, path, db)
 }
 
 func (db *vaultData) save(entry vaultEntry) error {
