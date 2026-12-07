@@ -1,22 +1,24 @@
 package hubserver
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/hubserver/mail"
 )
 
 func TestMailStatusNeverReturnsOAuthTokens(t *testing.T) {
 	s, _ := testServer(t)
-	store := mailStore{Version: 2, Accounts: []mailAccount{{
+	store := mail.Store{Version: 2, Accounts: []mail.Account{{
 		ID: "abc123", Provider: "gmail", Email: "person@gmail.com", Auth: "oauth",
 		RefreshToken: "refresh-secret", AccessToken: "access-secret",
 		Created: time.Now().UTC(),
 	}}}
-	if err := s.saveMailStore(store); err != nil {
+	if err := s.mailService().SaveStore(store); err != nil {
 		t.Fatal(err)
 	}
 	w := do(s, "GET", "/api/mail", "", true)
@@ -27,57 +29,13 @@ func TestMailStatusNeverReturnsOAuthTokens(t *testing.T) {
 		t.Fatalf("mail status exposed OAuth tokens: %s", w.Body.String())
 	}
 	var reply struct {
-		Accounts []mailAccountView `json:"accounts"`
+		Accounts []mail.AccountView `json:"accounts"`
 	}
-	if json.Unmarshal(w.Body.Bytes(), &reply) != nil || len(reply.Accounts) != 1 || !reply.Accounts[0].Authorized {
-		t.Fatalf("mail status = %s", w.Body.String())
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestGoogleOAuthCredentialsAcceptsDesktopClientJSON(t *testing.T) {
-	client, err := parseGoogleOAuthCredentials([]byte(`{
-		"installed": {
-			"client_id": "client.apps.googleusercontent.com",
-			"client_secret": "desktop-secret",
-			"redirect_uris": ["http://localhost"]
-		}
-	}`))
-	if err != nil || client.ClientID != "client.apps.googleusercontent.com" || client.ClientSecret != "desktop-secret" {
-		t.Fatalf("client = %+v, %v", client, err)
-	}
-	if _, err := parseGoogleOAuthCredentials([]byte(`{"web":{"client_id":"x"}}`)); err == nil {
-		t.Fatal("web client without desktop credentials was accepted")
-	}
-}
-
-func TestGmailHTMLBodyBecomesPlainTextWithoutScripts(t *testing.T) {
-	encoded := base64.RawURLEncoding.EncodeToString([]byte("<h1>Hello</h1><p>Visible text</p><script>alert('hidden')</script>"))
-	payload := &gmailPayload{
-		MIMEType: "text/html",
-		Body:     gmailBody{Data: encoded},
-	}
-	var plain, rich strings.Builder
-	var attachments []string
-	if collectGmailBody(payload, &plain, &rich, &attachments) {
-		t.Fatal("short body was marked truncated")
-	}
-	body := htmlText(rich.String())
-	if !strings.Contains(body, "Visible text") || strings.Contains(body, "hidden") {
-		t.Fatalf("body = %q", body)
-	}
-}
-
-func TestGmailMessageViewMapsUnreadAndDate(t *testing.T) {
-	message := gmailMessage{
-		ID: "mail-id", InternalDate: "1764890400000", LabelIDs: []string{"INBOX", "UNREAD"},
-		Payload: &gmailPayload{Headers: []gmailHeader{
-			{Name: "Subject", Value: "Subject"},
-			{Name: "From", Value: "Sender <sender@example.test>"},
-		}},
-	}
-	view := gmailMessageView(message, "account")
-	if view.ID != "mail-id" || !view.Unread || view.Subject != "Subject" || view.Date.IsZero() {
-		t.Fatalf("view = %+v", view)
+	if len(reply.Accounts) != 1 || !reply.Accounts[0].Authorized || reply.Accounts[0].Email != "person@gmail.com" {
+		t.Fatalf("accounts = %+v", reply.Accounts)
 	}
 }
 
@@ -97,7 +55,7 @@ func TestGoogleOAuthStartUsesLoopbackPKCEAndGmailReadScope(t *testing.T) {
 		ID  string `json:"id"`
 		URL string `json:"url"`
 	}
-	if json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply.ID == "" {
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.ID == "" || reply.URL == "" {
 		t.Fatalf("OAuth reply = %s", w.Body.String())
 	}
 	authURL, err := url.Parse(reply.URL)
@@ -106,7 +64,7 @@ func TestGoogleOAuthStartUsesLoopbackPKCEAndGmailReadScope(t *testing.T) {
 	}
 	query := authURL.Query()
 	if !strings.HasPrefix(query.Get("redirect_uri"), "http://127.0.0.1:") ||
-		query.Get("scope") != gmailReadScope ||
+		query.Get("scope") != mail.GmailReadScope ||
 		query.Get("code_challenge") == "" ||
 		query.Get("code_challenge_method") != "S256" {
 		t.Fatalf("authorization query = %+v", query)
@@ -114,46 +72,6 @@ func TestGoogleOAuthStartUsesLoopbackPKCEAndGmailReadScope(t *testing.T) {
 	cancel, _ := json.Marshal(map[string]string{"flow": reply.ID})
 	if w := do(s, "POST", "/api/mail/oauth/cancel", string(cancel), true); w.Code != 200 {
 		t.Fatalf("cancel OAuth: %d %s", w.Code, w.Body.String())
-	}
-}
-
-func TestSanitizeMailHTMLKeepsFormattingAndDropsActiveContent(t *testing.T) {
-	clean := sanitizeMailHTML(`<html><head><style>p{color:red}</style></head><body>
-		<p onclick="steal()">Hello <strong>world</strong></p>
-		<script>alert('hidden')</script>
-		<a href="javascript:alert(1)">bad</a>
-		<a href="https://example.test/x?a=1" style="color:red">good</a>
-		<img src="https://tracker.test/pixel.gif" alt="pixel">
-		<iframe src="https://evil.test"></iframe>
-		<blockquote>quoted</blockquote>
-	</body></html>`)
-	for _, want := range []string{"<p>Hello <strong>world</strong></p>", `href="https://example.test/x?a=1"`, `target="_blank"`, `rel="noreferrer noopener"`, "<blockquote>quoted</blockquote>"} {
-		if !strings.Contains(clean, want) {
-			t.Fatalf("sanitized HTML lost %q: %s", want, clean)
-		}
-	}
-	for _, unwanted := range []string{"script", "style", "onclick", "javascript:", "tracker.test", "evil.test", "alert", "color:red", "<img"} {
-		if strings.Contains(clean, unwanted) {
-			t.Fatalf("sanitized HTML kept %q: %s", unwanted, clean)
-		}
-	}
-}
-
-func TestSanitizeMailHTMLKeepsOnlyInlineImages(t *testing.T) {
-	png := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n"))
-	clean := sanitizeMailHTML(`<p><img src="` + png + `" alt="logo"><img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="></p>`)
-	if !strings.Contains(clean, `src="`+png+`"`) || !strings.Contains(clean, `alt="logo"`) {
-		t.Fatalf("inline image was dropped: %s", clean)
-	}
-	if strings.Contains(clean, "svg") || strings.Count(clean, "<img") != 1 {
-		t.Fatalf("svg image survived sanitizing: %s", clean)
-	}
-}
-
-func TestSanitizeMailHTMLClosesUnbalancedTags(t *testing.T) {
-	clean := sanitizeMailHTML(`<div><p>text<b>bold`)
-	if clean != "<div><p>text<b>bold</b></p></div>" {
-		t.Fatalf("unbalanced HTML = %q", clean)
 	}
 }
 
@@ -169,5 +87,74 @@ func TestGoogleCloudConsoleButtonsUseTheSystemBrowser(t *testing.T) {
 	}
 	if opened != "https://console.cloud.google.com/apis/library/gmail.googleapis.com" {
 		t.Fatalf("opened %q", opened)
+	}
+}
+
+func TestMailStoreAndOAuthCredentialsAreSealedAndMigrateLegacyPlaintext(t *testing.T) {
+	s, _ := testServer(t)
+	svc := s.mailService()
+	store := mail.Store{Version: 2, Accounts: []mail.Account{{
+		ID: "acct-1", Provider: "gmail", Email: "secret@gmail.com", Auth: "oauth",
+		RefreshToken: "refresh-token-plain", AccessToken: "access-token-plain",
+		Created: time.Now().UTC(),
+	}}}
+	if err := svc.SaveStore(store); err != nil {
+		t.Fatal(err)
+	}
+	rawMail, err := os.ReadFile(svc.StorePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"refresh-token-plain", "access-token-plain", "secret@gmail.com"} {
+		if strings.Contains(string(rawMail), secret) {
+			t.Fatalf("mail.json leaked plaintext %q: %s", secret, string(rawMail))
+		}
+	}
+	loadedStore, err := svc.LoadStore()
+	if err != nil || len(loadedStore.Accounts) != 1 || loadedStore.Accounts[0].RefreshToken != "refresh-token-plain" {
+		t.Fatalf("LoadStore failed: %+v, err=%v", loadedStore, err)
+	}
+
+	creds := `{"installed":{"client_id":"cid-plain.apps.googleusercontent.com","client_secret":"csec-plain"}}`
+	body, _ := json.Marshal(map[string]any{"action": "save", "credentials": creds})
+	if w := do(s, "POST", "/api/mail/oauth/config", string(body), true); w.Code != 200 {
+		t.Fatalf("save oauth: %d %s", w.Code, w.Body.String())
+	}
+	rawOAuth, err := os.ReadFile(svc.OAuthPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"cid-plain.apps.googleusercontent.com", "csec-plain"} {
+		if strings.Contains(string(rawOAuth), secret) {
+			t.Fatalf("google-oauth.json leaked plaintext %q: %s", secret, string(rawOAuth))
+		}
+	}
+	loadedOAuth, err := svc.LoadOAuthClient()
+	if err != nil || loadedOAuth.ClientID != "cid-plain.apps.googleusercontent.com" || loadedOAuth.ClientSecret != "csec-plain" {
+		t.Fatalf("LoadOAuthClient failed: %+v, err=%v", loadedOAuth, err)
+	}
+
+	// Legacy plaintext files should migrate transparently on load.
+	legacyMail, _ := json.Marshal(store)
+	if err := os.WriteFile(svc.StorePath(), legacyMail, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legacyOAuth := []byte(`{"installed":{"client_id":"legacy-cid","client_secret":"legacy-csec"}}`)
+	if err := os.WriteFile(svc.OAuthPath(), legacyOAuth, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	migratedStore, err := svc.LoadStore()
+	if err != nil || len(migratedStore.Accounts) != 1 || migratedStore.Accounts[0].AccessToken != "access-token-plain" {
+		t.Fatalf("legacy mail migrate failed: %+v, err=%v", migratedStore, err)
+	}
+	migratedOAuth, err := svc.LoadOAuthClient()
+	if err != nil || migratedOAuth.ClientID != "legacy-cid" || migratedOAuth.ClientSecret != "legacy-csec" {
+		t.Fatalf("legacy oauth migrate failed: %+v, err=%v", migratedOAuth, err)
+	}
+	if data, _ := os.ReadFile(svc.StorePath()); strings.Contains(string(data), "access-token-plain") {
+		t.Fatalf("legacy mail.json was not re-sealed on disk: %s", string(data))
+	}
+	if data, _ := os.ReadFile(svc.OAuthPath()); strings.Contains(string(data), "legacy-csec") {
+		t.Fatalf("legacy google-oauth.json was not re-sealed on disk: %s", string(data))
 	}
 }

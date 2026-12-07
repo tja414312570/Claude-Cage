@@ -26,6 +26,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/automation"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/hubserver/mail"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/mcpservice"
@@ -117,10 +118,9 @@ type Server struct {
 	inventory  inventorySnapshot
 	proxyStats proxySampleCache
 
-	hubSettingsMu  sync.Mutex
-	mailMu         sync.Mutex
-	mailOAuthMu    sync.Mutex
-	mailOAuthFlows map[string]*mailOAuthFlow
+	hubSettingsMu sync.Mutex
+	mailSvcMu     sync.Mutex
+	mailSvc       *mail.Service
 
 	desktopMu    sync.Mutex
 	desktopLocks map[string]*sync.Mutex
@@ -130,6 +130,7 @@ type Server struct {
 
 	vaultMu            sync.Mutex
 	vaultUnlockedUntil time.Time
+	vaultKey           []byte
 }
 
 // ticketLife is how long an entry address works. It is spent on first use,
