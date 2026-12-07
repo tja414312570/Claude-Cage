@@ -504,7 +504,8 @@ func TestMenuColumnMetadataAndBatchDelete(t *testing.T) {
 					"columns": [
 						{"key": "name", "title": "Name", "copyable": true, "group": "Basic"},
 						{"key": "secret", "title": "Secret", "secret": true, "hidden": true, "editable": true, "group": "Basic"},
-						{"key": "status", "title": "Status", "readonly": true, "tone": "positive", "filterable": true}
+						{"key": "status", "title": "Status", "readonly": true, "tone": "positive", "filterable": true},
+						{"key": "age", "title": "Age", "readonly": true}
 					]
 				}
 			}]
@@ -553,6 +554,32 @@ func TestMenuColumnMetadataAndBatchDelete(t *testing.T) {
 	}
 	if len(d.Records) != 1 || d.Records[0]["name"] != "u2" {
 		t.Fatalf("records after delete-many = %+v", d.Records)
+	}
+
+	// insert-many imports batch JSON records including readonly/numeric fields while ignoring unknown keys.
+	d, err = e.WriteMenuRecords("demo", "accounts", MenuWrite{
+		Action:   "insert-many",
+		Revision: d.Revision,
+		Items: []map[string]any{
+			{"name": "imp1", "secret": "s1", "status": "ok", "extra_field": "ignored"},
+			{"name": "imp2", "secret": "s2", "age": float64(7)},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Records) != 3 || d.Records[1]["name"] != "imp1" || d.Records[1]["status"] != "ok" || d.Records[2]["name"] != "imp2" || d.Records[2]["age"] != float64(7) {
+		t.Fatalf("records after insert-many = %+v", d.Records)
+	}
+	if _, err := e.WriteMenuRecords("demo", "accounts", MenuWrite{
+		Action: "insert-many", Revision: d.Revision, Items: []map[string]any{{"unknown": "x"}},
+	}); err == nil {
+		t.Fatal("expected error for item without valid declared fields")
+	}
+	if _, err := e.WriteMenuRecords("demo", "accounts", MenuWrite{
+		Action: "insert-many", Revision: d.Revision, Items: nil,
+	}); err == nil {
+		t.Fatal("expected error for empty items")
 	}
 }
 

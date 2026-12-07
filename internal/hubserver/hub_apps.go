@@ -501,7 +501,7 @@ func (s *Server) appMenuWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in apps.MenuWrite
-	if !readJSON(w, r, &in, 64<<10) {
+	if !readJSON(w, r, &in, 1<<20) {
 		return
 	}
 	d, err := e.WriteMenuRecords(r.PathValue("app"), r.PathValue("menu"), in)
