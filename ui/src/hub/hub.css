@@ -36,7 +36,7 @@ body { background: var(--chrome); color: var(--ink); font-family: system-ui, -ap
 .hub-intro .field-help { margin: 0; }
 .hub-intro-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .hub-section { display: flex; flex-direction: column; gap: 12px; border-top: 1px solid var(--line); padding-top: 18px; }
-.hub-panel > .hub-section:first-child { border-top: 0; padding-top: 0; }
+.hub-panel > .hub-section:first-child:not(.proxy-core-bar) { border-top: 0; padding-top: 0; }
 .hub-section h2 { margin: 0; font-size: 14px; }
 .hub-section .field-help { margin: 0; }
 .hub-row-form { display: flex; gap: 8px; flex-wrap: wrap; }
