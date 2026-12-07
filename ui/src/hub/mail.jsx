@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, FileJson, Inbox, LoaderCircle, LogIn, Mail, Paperclip, RefreshCw, Search, Trash2, UserRound } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, Copy, ExternalLink, FileJson, Inbox, LoaderCircle, LogIn, Mail, Paperclip, RefreshCw, Search, Settings2, Trash2, UserRound, X } from "lucide-react";
 import { activeInterfaceLanguage, useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { formatBytes } from "../instances-model.mjs";
 import { hubApi } from "./api.mjs";
+import { copyToClipboard } from "./clipboard.mjs";
 import { usePageShown } from "./page-cache.mjs";
 
 const CJK = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
@@ -97,6 +98,19 @@ function renderMailBody(text) {
   });
 }
 
+function extractVerificationCode(message) {
+  if (!message) return "";
+  const clean = value => String(value || "")
+    .replace(/[\u200B-\u200F\u034F\u00AD\uFEFF]/g, "")
+    .replace(/\s+/g, " ");
+  const htmlText = String(message.html || "").replace(/<[^>]+>/g, " ");
+  const haystack = [message.subject, clean(message.body), clean(htmlText)].filter(Boolean).join("\n");
+  const forward = haystack.match(/(?:verification\s*code|one-?time(?:\s*login)?\s*code|otp|passcode|login\s*code|security\s*code|your\s*code|code\s*is|验证码|校验码|动态码)[^\dA-Za-z]{0,40}(\d{4,8})\b/i);
+  if (forward) return forward[1];
+  const reverse = haystack.match(/\b(\d{4,8})\b[^\n]{0,40}(?:verification\s*code|验证码|校验码|动态码)/i);
+  return reverse ? reverse[1] : "";
+}
+
 export function MailPage({ active = true }) {
   const tr = useTranslation();
   const [data, setData] = useState(null);
@@ -113,8 +127,10 @@ export function MailPage({ active = true }) {
   const [consoleOpening, setConsoleOpening] = useState("");
   const [deleting, setDeleting] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [codeCopied, setCodeCopied] = useState(false);
   const mounted = useRef(true);
   const helpShown = useRef(false);
+  const copyTimer = useRef(null);
 
   const loadAccounts = useCallback(async () => {
     try {
@@ -176,8 +192,20 @@ export function MailPage({ active = true }) {
   useEffect(() => {
     mounted.current = true;
     loadAccounts();
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
   }, [loadAccounts]);
+
+  useEffect(() => {
+    if (!helpOpen) return undefined;
+    const onKey = event => {
+      if (event.key === "Escape" && !configBusy && !deleting) setHelpOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [helpOpen, configBusy, deleting]);
 
   useEffect(() => {
     if (account) loadMessages(account, "");
@@ -230,6 +258,7 @@ export function MailPage({ active = true }) {
     setLoading(`message-${item.id}`);
     setError("");
     setRawView(false);
+    setCodeCopied(false);
     try {
       const reply = await hubApi(`/mail/messages/${encodeURIComponent(item.id)}?account=${encodeURIComponent(account)}`);
       if (mounted.current) setSelected(reply);
@@ -309,6 +338,7 @@ export function MailPage({ active = true }) {
     try {
       await hubApi("/mail", { action: "delete", id: account });
       setConfirmRemove(false);
+      setHelpOpen(false);
       setMessages([]);
       setSelected(null);
       await loadAccounts();
@@ -324,6 +354,23 @@ export function MailPage({ active = true }) {
     loadMessages(account, query);
   };
 
+  const clearSearch = () => {
+    setQuery("");
+    loadMessages(account, "");
+  };
+
+  const verificationCode = useMemo(() => extractVerificationCode(selected), [selected]);
+  const copyVerificationCode = async () => {
+    if (!verificationCode) return;
+    if (await copyToClipboard(verificationCode)) {
+      setCodeCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => {
+        if (mounted.current) setCodeCopied(false);
+      }, 1500);
+    }
+  };
+
   const accounts = data?.accounts || [];
   const current = accounts.find(item => item.id === account);
   const oauthConfigured = Boolean(data?.oauth?.configured);
@@ -331,67 +378,100 @@ export function MailPage({ active = true }) {
     <div className="hub-panel hub-mail-page">
       <section className="hub-mail-toolbar">
         <div className="hub-mail-accounts">
-          {accounts.map(item => (
-            <button className={`hub-mail-account ${item.id === account ? "selected" : ""}`} key={item.id} title={item.email} onClick={() => setAccount(item.id)}>
-              <UserRound size={15} />
-              <span>
-                <strong>{item.email}</strong>
-                <small>{item.last_error ? localizeBackendMessage(item.last_error, tr) : item.authorized ? item.last_login ? tr("上次登录 {0}", new Date(item.last_login).toLocaleString(activeInterfaceLanguage())) : tr("已授权") : tr("需要重新授权")}</small>
-              </span>
-            </button>
-          ))}
-          {current && <button className="icon-button hub-delete" title={tr("删除邮箱")} aria-label={tr("删除邮箱")} disabled={deleting} onClick={() => setConfirmRemove(true)}><Trash2 size={15} /></button>}
-          {account && <span className="hub-mail-badge">{tr("{0} 封邮件 · {1} 封未读", mailbox.total, mailbox.unseen)}</span>}
+          {accounts.map(item => {
+            const loginTooltip = item.authorized && item.last_login
+              ? `${item.email} · ${tr("上次登录 {0}", new Date(item.last_login).toLocaleString(activeInterfaceLanguage()))}`
+              : item.email;
+            const alertText = item.last_error
+              ? localizeBackendMessage(item.last_error, tr)
+              : !item.authorized
+                ? tr("需要重新授权")
+                : "";
+            return (
+              <button className={`hub-mail-account ${item.id === account ? "selected" : ""}`} key={item.id} title={loginTooltip} onClick={() => setAccount(item.id)}>
+                <UserRound size={14} aria-hidden="true" />
+                <span>
+                  <strong>{item.email}</strong>
+                  {alertText && <small className="hub-mail-account-alert">{alertText}</small>}
+                </span>
+              </button>
+            );
+          })}
+          {account && <span className="hub-mail-badge">{tr("{0} 封 · {1} 未读", mailbox.total, mailbox.unseen)}</span>}
         </div>
-        {account && current?.authorized && (
-          <form className="hub-mail-search" onSubmit={search}>
-            <Search size={15} />
-            <input aria-label={tr("搜索邮件")} placeholder={tr("搜索邮件")} value={query} onChange={e => setQuery(e.target.value)} />
-            <button className="quiet-button" type="submit">{tr("搜索")}</button>
-            <button className="quiet-button" type="button" disabled={loading === "messages"} onClick={() => loadMessages(account, query)}>{loading === "messages" ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}{tr("刷新收件箱")}</button>
-          </form>
-        )}
         <div className="hub-mail-toolbar-actions">
-          <button className="quiet-button" type="button" aria-expanded={helpOpen} onClick={() => setHelpOpen(value => !value)}><FileJson size={15} />{tr("设置与帮助")}</button>
-          <button className="primary" type="button" onClick={startOAuth} disabled={oauthBusy}><LogIn size={15} />{oauthBusy ? tr("等待 Google 授权…") : tr("登录 Gmail")}</button>
+          <button className="quiet-button" type="button" aria-expanded={helpOpen} onClick={() => { setConfirmRemove(false); setHelpOpen(true); }}>
+            <Settings2 size={14} aria-hidden="true" />{tr("OAuth 配置")}
+          </button>
+          <button className={accounts.length === 0 ? "primary" : "quiet-button"} type="button" onClick={startOAuth} disabled={oauthBusy}>
+            <LogIn size={14} aria-hidden="true" />{oauthBusy ? tr("等待 Google 授权…") : (accounts.length === 0 ? tr("登录 Gmail") : tr("添加邮箱"))}
+          </button>
         </div>
       </section>
 
-      <p className="field-help hub-mail-readonly">{tr("邮箱为只读：Cage 只读取邮件，不会发送、回复或修改任何邮件。")}</p>
-
       {helpOpen && (
-        <section className="hub-mail-help">
-          <p className="field-help">{tr("邮箱账户属于整台电脑，实例共用。当前支持 Gmail 收件箱查看。")}</p>
-          <p className="hub-callout">{tr("Gmail 使用浏览器 OAuth 授权，只申请只读权限。Cage 不接收 Google 密码，也不使用应用专用密码。授权令牌只保存在本机 mail.json。")}</p>
-          {!oauthConfigured && (
-            <div className="hub-callout">
-              <span>{tr("首次使用需要一个 Google Cloud OAuth 桌面应用客户端。启用 Gmail API，创建桌面应用，然后导入下载的 JSON。")}</span>
-              <button className="quiet-button" type="button" onClick={() => setConfigOpen(true)}><FileJson size={14} />{tr("导入 OAuth JSON")}</button>
+        <div className="hub-mail-modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !configBusy && !deleting) setHelpOpen(false); }}>
+          <section className="hub-mail-modal" role="dialog" aria-modal="true" aria-label={tr("OAuth 配置")}>
+            <header className="hub-mail-modal-header">
+              <h2>{tr("OAuth 配置")}</h2>
+              <button type="button" className="icon-button" disabled={configBusy || deleting} aria-label={tr("关闭")} title={tr("关闭")} onClick={() => setHelpOpen(false)}>
+                <X size={18} />
+              </button>
+            </header>
+            <div className="hub-mail-modal-body">
+              <p className="field-help">{tr("邮箱账户属于整台电脑，实例共用。当前支持 Gmail 收件箱查看。")}</p>
+              <p className="hub-callout">{tr("Gmail 使用浏览器 OAuth 授权，只申请只读权限。Cage 不接收 Google 密码，也不使用应用专用密码。授权令牌只保存在本机 mail.json。")}</p>
+              {!oauthConfigured && (
+                <div className="hub-callout">
+                  <span>{tr("首次使用需要一个 Google Cloud OAuth 桌面应用客户端。启用 Gmail API，创建桌面应用，然后导入下载的 JSON。")}</span>
+                  <button className="quiet-button" type="button" onClick={() => setConfigOpen(true)}><FileJson size={14} />{tr("导入 OAuth JSON")}</button>
+                </div>
+              )}
+              <div className="hub-mail-help-actions">
+                <button className="quiet-button" type="button" onClick={() => setConfigOpen(value => !value)}><FileJson size={14} />{tr("OAuth 客户端")}</button>
+              </div>
+              {configOpen && (
+                <form className="hub-mail-login" onSubmit={saveOAuthConfig}>
+                  <input type="file" accept=".json,application/json" aria-label={tr("Google OAuth 客户端 JSON")} onChange={e => setConfigFile(e.target.files?.[0] || null)} />
+                  <span className="field-help">{tr("文件来自 Google Cloud Console → APIs & Services → Credentials → OAuth client ID → Desktop app。")}</span>
+                  <button className="primary" type="submit" disabled={configBusy || !configFile}>{configBusy ? <LoaderCircle size={14} className="spin" /> : <FileJson size={14} />}{tr("保存客户端配置")}</button>
+                  <button className="quiet-button" type="button" disabled={configBusy} onClick={() => setConfigOpen(false)}>{tr("取消")}</button>
+                </form>
+              )}
+              {configOpen && (
+                <div className="hub-oauth-steps">
+                  <strong>{tr("如何获取 OAuth JSON？")}</strong>
+                  <ol>
+                    <li>{tr("在 Google Cloud 选择或创建项目。")}</li>
+                    <li><span>{tr("启用 Gmail API。")}</span><button className="quiet-button" type="button" disabled={Boolean(consoleOpening)} onClick={() => openConsole("gmail")}>{consoleOpening === "gmail" ? <LoaderCircle size={13} className="spin" /> : <ExternalLink size={13} />}{tr("打开 Gmail API")}</button></li>
+                    <li><span>{tr("配置 OAuth 同意屏幕；测试状态时把目标 Gmail 加为测试用户。")}</span><button className="quiet-button" type="button" disabled={Boolean(consoleOpening)} onClick={() => openConsole("consent")}>{consoleOpening === "consent" ? <LoaderCircle size={13} className="spin" /> : <ExternalLink size={13} />}{tr("打开同意屏幕")}</button></li>
+                    <li><span>{tr("创建凭据 → OAuth 客户端 ID → 桌面应用，然后下载 JSON。")}</span><button className="quiet-button" type="button" disabled={Boolean(consoleOpening)} onClick={() => openConsole("credentials")}>{consoleOpening === "credentials" ? <LoaderCircle size={13} className="spin" /> : <ExternalLink size={13} />}{tr("创建 OAuth 客户端")}</button></li>
+                  </ol>
+                </div>
+              )}
+              {current && (
+                <div className="hub-mail-modal-danger">
+                  {confirmRemove ? (
+                    <div className="hub-callout">
+                      <span>{tr("删除邮箱账户“{0}”？本机保存的 OAuth 授权也会一起删除。", current.email)}</span>
+                      <div className="hub-form-actions">
+                        <button className="quiet-button" type="button" disabled={deleting} onClick={() => setConfirmRemove(false)}>{tr("取消")}</button>
+                        <button className="primary danger" type="button" disabled={deleting} onClick={removeAccount}>{tr("确认删除")}</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="hub-mail-modal-danger-row">
+                      <span>{current.email}</span>
+                      <button className="quiet-button hub-delete" type="button" disabled={deleting} onClick={() => setConfirmRemove(true)}>
+                        <Trash2 size={14} aria-hidden="true" />{tr("删除邮箱")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
-          )}
-          <div className="hub-mail-help-actions">
-            <button className="quiet-button" type="button" onClick={() => setConfigOpen(value => !value)}><FileJson size={15} />{tr("OAuth 客户端")}</button>
-          </div>
-          {configOpen && (
-            <form className="hub-mail-login" onSubmit={saveOAuthConfig}>
-              <input type="file" accept=".json,application/json" aria-label={tr("Google OAuth 客户端 JSON")} onChange={e => setConfigFile(e.target.files?.[0] || null)} />
-              <span className="field-help">{tr("文件来自 Google Cloud Console → APIs & Services → Credentials → OAuth client ID → Desktop app。")}</span>
-              <button className="primary" type="submit" disabled={configBusy || !configFile}>{configBusy ? <LoaderCircle size={14} className="spin" /> : <FileJson size={14} />}{tr("保存客户端配置")}</button>
-              <button className="quiet-button" type="button" disabled={configBusy} onClick={() => setConfigOpen(false)}>{tr("取消")}</button>
-            </form>
-          )}
-          {configOpen && (
-            <div className="hub-oauth-steps">
-              <strong>{tr("如何获取 OAuth JSON？")}</strong>
-              <ol>
-                <li>{tr("在 Google Cloud 选择或创建项目。")}</li>
-                <li><span>{tr("启用 Gmail API。")}</span><button className="quiet-button" type="button" disabled={Boolean(consoleOpening)} onClick={() => openConsole("gmail")}>{consoleOpening === "gmail" ? <LoaderCircle size={13} className="spin" /> : <ExternalLink size={13} />}{tr("打开 Gmail API")}</button></li>
-                <li><span>{tr("配置 OAuth 同意屏幕；测试状态时把目标 Gmail 加为测试用户。")}</span><button className="quiet-button" type="button" disabled={Boolean(consoleOpening)} onClick={() => openConsole("consent")}>{consoleOpening === "consent" ? <LoaderCircle size={13} className="spin" /> : <ExternalLink size={13} />}{tr("打开同意屏幕")}</button></li>
-                <li><span>{tr("创建凭据 → OAuth 客户端 ID → 桌面应用，然后下载 JSON。")}</span><button className="quiet-button" type="button" disabled={Boolean(consoleOpening)} onClick={() => openConsole("credentials")}>{consoleOpening === "credentials" ? <LoaderCircle size={13} className="spin" /> : <ExternalLink size={13} />}{tr("创建 OAuth 客户端")}</button></li>
-              </ol>
-            </div>
-          )}
-        </section>
+          </section>
+        </div>
       )}
 
       {oauthBusy && <p className="hub-notice" role="status">{tr("请在浏览器完成 Google 授权。")}<button className="text-button" type="button" onClick={cancelOAuth}>{tr("取消等待")}</button></p>}
@@ -400,16 +480,6 @@ export function MailPage({ active = true }) {
       {error && <p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
       {notice && <p className="hub-notice" role="status">{notice}</p>}
 
-      {confirmRemove && current && (
-        <div className="hub-callout">
-          <span>{tr("删除邮箱账户“{0}”？本机保存的 OAuth 授权也会一起删除。", current.email)}</span>
-          <div className="hub-form-actions">
-            <button className="quiet-button" type="button" disabled={deleting} onClick={() => setConfirmRemove(false)}>{tr("取消")}</button>
-            <button className="primary danger" type="button" disabled={deleting} onClick={removeAccount}>{tr("确认删除")}</button>
-          </div>
-        </div>
-      )}
-
       {!account ? (
         <section className="hub-mail-empty"><Inbox size={30} /><strong>{tr("还没有连接邮箱")}</strong><span>{tr("登录 Gmail 后可以在这里查看收件箱。")}</span></section>
       ) : !current?.authorized ? (
@@ -417,18 +487,34 @@ export function MailPage({ active = true }) {
       ) : (
         <div className="hub-mail-layout">
           <section className="hub-mail-list" aria-label={tr("邮件列表")}>
-            {loading === "messages" && <p className="hub-mail-list-status"><LoaderCircle size={14} className="spin" />{tr("正在读取 Gmail 收件箱…")}</p>}
-            {loading !== "messages" && messages.length === 0 && <p className="hub-mail-list-status">{tr("没有找到邮件。")}</p>}
-            {messages.map(item => (
-              <button className={`hub-mail-row ${item.unread ? "unread" : ""} ${selected?.id === item.id ? "selected" : ""}`} key={item.id} onClick={() => openMessage(item)}>
-                <span className="hub-mail-row-head">
-                  <strong title={item.from}>{senderName(item.from) || tr("未知发件人")}</strong>
-                  <time dateTime={item.date || ""}>{shortTime(item.date, tr)}</time>
-                </span>
-                <span className="hub-mail-subject">{item.subject}</span>
-                {item.snippet && <span className="hub-mail-snippet">{cleanSnippet(item.snippet)}</span>}
+            <div className="hub-mail-list-head">
+              <form className="hub-mail-list-search" onSubmit={search}>
+                <Search size={14} aria-hidden="true" />
+                <input type="text" aria-label={tr("搜索邮件")} placeholder={tr("搜索邮件")} value={query} onChange={e => setQuery(e.target.value)} />
+                {query && (
+                  <button type="button" className="icon-button hub-mail-search-clear" aria-label={tr("清除搜索")} title={tr("清除搜索")} onClick={clearSearch}>
+                    <X size={13} />
+                  </button>
+                )}
+              </form>
+              <button className="icon-button" type="button" aria-label={tr("刷新")} title={tr("刷新")} disabled={loading === "messages"} onClick={() => loadMessages(account, query)}>
+                {loading === "messages" ? <LoaderCircle size={15} className="spin" /> : <RefreshCw size={15} />}
               </button>
-            ))}
+            </div>
+            <div className="hub-mail-list-body">
+              {loading === "messages" && <p className="hub-mail-list-status"><LoaderCircle size={14} className="spin" />{tr("正在读取 Gmail 收件箱…")}</p>}
+              {loading !== "messages" && messages.length === 0 && <p className="hub-mail-list-status">{tr("没有找到邮件。")}</p>}
+              {messages.map(item => (
+                <button className={`hub-mail-row ${item.unread ? "unread" : ""} ${selected?.id === item.id ? "selected" : ""}`} key={item.id} onClick={() => openMessage(item)}>
+                  <span className="hub-mail-row-head">
+                    <strong title={item.from}>{senderName(item.from) || tr("未知发件人")}</strong>
+                    <time dateTime={item.date || ""}>{shortTime(item.date, tr)}</time>
+                  </span>
+                  <span className="hub-mail-subject">{item.subject}</span>
+                  {item.snippet && <span className="hub-mail-snippet">{cleanSnippet(item.snippet)}</span>}
+                </button>
+              ))}
+            </div>
           </section>
           <section className="hub-mail-detail" aria-label={tr("邮件内容")}>
             {!selected && !loading.startsWith("message-") && <div className="hub-mail-empty"><Mail size={30} /><span>{tr("选择一封邮件查看内容。")}</span></div>}
@@ -436,13 +522,31 @@ export function MailPage({ active = true }) {
             {selected && (
               <>
                 <header className="hub-mail-detail-head">
-                  <h2>{selected.subject}</h2>
-                  <dl className="hub-mail-headers">
-                    <dt>{tr("发件人")}</dt><dd>{selected.from || "—"}</dd>
-                    <dt>{tr("收件人")}</dt><dd>{selected.to || "—"}</dd>
-                    <dt>{tr("时间")}</dt><dd>{selected.date ? new Date(selected.date).toLocaleString(activeInterfaceLanguage()) : "—"}</dd>
-                    <dt>{tr("大小")}</dt><dd>{selected.size ? formatBytes(selected.size) : "—"}</dd>
-                  </dl>
+                  <div className="hub-mail-detail-title-row">
+                    <h2>{selected.subject}</h2>
+                    <div className="hub-mail-detail-actions">
+                      {verificationCode && (
+                        <button type="button" className="quiet-button hub-mail-code-btn" onClick={copyVerificationCode}>
+                          {codeCopied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                          {codeCopied ? tr("已复制验证码") : tr("复制验证码 {0}", verificationCode)}
+                        </button>
+                      )}
+                      {selected.html && (
+                        <div className="hub-mail-segmented" role="group">
+                          <button type="button" className={`hub-mail-seg-btn${!rawView ? " active" : ""}`} aria-pressed={!rawView} onClick={() => setRawView(false)}>{tr("排版")}</button>
+                          <button type="button" className={`hub-mail-seg-btn${rawView ? " active" : ""}`} aria-pressed={rawView} onClick={() => setRawView(true)}>{tr("纯文本")}</button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="hub-mail-detail-meta-primary">
+                    <strong>{selected.from || "—"}</strong>
+                    <time>{selected.date ? new Date(selected.date).toLocaleString(activeInterfaceLanguage()) : "—"}</time>
+                  </div>
+                  <div className="hub-mail-detail-meta-secondary">
+                    <span>{tr("收件人")}：{selected.to || "—"}</span>
+                    {selected.size ? <span> · {formatBytes(selected.size)}</span> : null}
+                  </div>
                   {selected.attachments?.length > 0 && (
                     <div className="hub-mail-attachments">
                       <Paperclip size={14} />
@@ -452,12 +556,6 @@ export function MailPage({ active = true }) {
                 </header>
                 {selected.truncated && <p className="hub-warning">{tr("正文较长，这里只显示前 2 MB。")}</p>}
                 <div className="hub-mail-body">
-                  {selected.html && (
-                    <div className="hub-mail-view-toggle" role="group">
-                      <button className="quiet-button" type="button" aria-pressed={!rawView} onClick={() => setRawView(false)}>{tr("显示邮件排版")}</button>
-                      <button className="quiet-button" type="button" aria-pressed={rawView} onClick={() => setRawView(true)}>{tr("显示原始文本")}</button>
-                    </div>
-                  )}
                   {!selected.html && <div className="hub-mail-text">{renderMailBody(selected.body)}</div>}
                   {selected.html && (rawView
                     ? <pre className="hub-mail-raw">{selected.body}</pre>

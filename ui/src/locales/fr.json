@@ -4619,5 +4619,13 @@
   "支持上传或粘贴 JSON / CSV 文件（CSV 可直接导入本页导出的文件）": "Importez ou collez un fichier JSON / CSV (les fichiers CSV exportés depuis cette page peuvent être réimportés directement)",
   "选择文件 (JSON / CSV)": "Choisir un fichier (JSON / CSV)",
   "文件格式无效": "Format de fichier invalide",
-  "未在文件中找到有效记录": "Aucun enregistrement valide trouvé dans le fichier"
+  "未在文件中找到有效记录": "Aucun enregistrement valide trouvé dans le fichier",
+  "添加邮箱": "Ajouter un compte",
+  "OAuth 配置": "Configuration OAuth",
+  "清除搜索": "Effacer la recherche",
+  "排版": "Mis en forme",
+  "纯文本": "Texte brut",
+  "复制验证码 {0}": "Copier le code {0}",
+  "已复制验证码": "Code copié",
+  "{0} 封 · {1} 未读": "{0} messages · {1} non lus"
 }
