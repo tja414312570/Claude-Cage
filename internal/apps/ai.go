@@ -350,3 +350,86 @@ func (e *Engine) aiClient() *http.Client {
 	}
 	return e.aiDefault
 }
+
+// ProviderTestResult summarizes a lightweight connectivity check against a
+// configured AI provider.
+type ProviderTestResult struct {
+	OK        bool   `json:"ok"`
+	LatencyMS int64  `json:"latency_ms"`
+	Model     string `json:"model"`
+	Message   string `json:"message"`
+}
+
+// TestProvider verifies that the stored provider configuration and API key can
+// complete a minimal chat completion call.
+func (e *Engine) TestProvider(ctx context.Context, id string) (ProviderTestResult, error) {
+	id = strings.TrimSpace(id)
+	e.mu.Lock()
+	list, err := e.loadProviders()
+	e.mu.Unlock()
+	if err != nil {
+		return ProviderTestResult{}, err
+	}
+	var p *Provider
+	for i := range list {
+		if list[i].ID == id {
+			p = &list[i]
+			break
+		}
+	}
+	if p == nil {
+		return ProviderTestResult{}, fmt.Errorf("没有 AI 服务“%s”", id)
+	}
+	if p.APIKey == "" {
+		return ProviderTestResult{}, fmt.Errorf("AI 服务“%s”还没有填写 API Key", p.Name)
+	}
+	body, err := json.Marshal(map[string]any{
+		"model":      p.Model,
+		"messages":   []map[string]string{{"role": "user", "content": "ping"}},
+		// OpenAI Responses-compatible backends enforce a minimum of 16 output tokens.
+		"max_tokens": 16,
+	})
+	if err != nil {
+		return ProviderTestResult{}, err
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(testCtx, http.MethodPost, p.BaseURL+"/chat/completions", bytes.NewReader(body))
+	if err != nil {
+		return ProviderTestResult{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	started := time.Now()
+	resp, err := e.aiClient().Do(req)
+	latency := time.Since(started).Milliseconds()
+	if err != nil {
+		msg := strings.ReplaceAll(err.Error(), p.APIKey, "******")
+		return ProviderTestResult{OK: false, LatencyMS: latency, Model: p.Model, Message: msg}, nil
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		return ProviderTestResult{OK: true, LatencyMS: latency, Model: p.Model, Message: "连接正常"}, nil
+	}
+	var errReply struct {
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &errReply)
+	msg := strings.TrimSpace(string(raw))
+	if errReply.Error != nil && errReply.Error.Message != "" {
+		msg = errReply.Error.Message
+	}
+	msg = strings.ReplaceAll(msg, p.APIKey, "******")
+	if len(msg) > 200 {
+		msg = msg[:200]
+	}
+	if msg == "" {
+		msg = fmt.Sprintf("HTTP %d", resp.StatusCode)
+	} else {
+		msg = fmt.Sprintf("HTTP %d：%s", resp.StatusCode, msg)
+	}
+	return ProviderTestResult{OK: false, LatencyMS: latency, Model: p.Model, Message: msg}, nil
+}

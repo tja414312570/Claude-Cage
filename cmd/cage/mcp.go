@@ -89,7 +89,8 @@ func runMCP(args []string, stdout, stderr io.Writer) int {
 	m, hub := hubserver.Managers(root, "")
 	server := &cagemcp.Server{
 		Instances: m, Proxies: hub, Root: root,
-		Call: cagemcp.LocalCaller, TargetCall: cagemcp.LocalTargetCaller,
+		UseHubCommands: true,
+		Call:           cagemcp.LocalCaller, TargetCall: cagemcp.LocalTargetCaller,
 		Request: cagemcp.LocalRequester, DialSocket: cagemcp.LocalSocketDialer,
 	}
 	if err = server.Run(ctx, &mcp.StdioTransport{}); err != nil && ctx.Err() == nil {

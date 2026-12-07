@@ -29,13 +29,17 @@ const (
 	PermBrowser         = "browser.control"
 	PermNetwork         = "network"
 	PermAI              = "ai"
+	PermUIWindow        = "ui.window"
+	PermUITopmost       = "ui.topmost"
+	PermInstanceInject  = "instance.inject"
 	// PermMCP drives Cage through its MCP server, exactly as an external AI
 	// tool would: every MCP tool, including sensitive and destructive ones.
 	PermMCP = "mcp"
 )
 
 var knownPermissions = map[string]bool{
-	PermInstancesRead: true, PermInstancesManage: true, PermBrowser: true, PermNetwork: true, PermAI: true, PermMCP: true,
+	PermInstancesRead: true, PermInstancesManage: true, PermBrowser: true, PermNetwork: true, PermAI: true,
+	PermUIWindow: true, PermUITopmost: true, PermInstanceInject: true, PermMCP: true,
 }
 
 var (
@@ -52,19 +56,84 @@ type Manifest struct {
 	Version     string   `json:"version"`
 	Description string   `json:"description"`
 	Author      string   `json:"author,omitempty"`
+	Readme      string   `json:"readme,omitempty"`
+	Icon        string   `json:"icon,omitempty"`
+	WindowIcon  string   `json:"windowIcon,omitempty"`
 	Permissions []string `json:"permissions"`
 	// Network lists the hosts http.fetch may reach, such as api.example.com
 	// or *.example.com. It needs the network permission.
 	Network     []string   `json:"network,omitempty"`
+	Entries     *Entries   `json:"entries,omitempty"`
 	Contributes Contribute `json:"contributes"`
 }
 
-// Contribute is what the app adds to the Hub.
+// Entries declares an app's explicit user-facing entry points, independent of
+// runtime permissions, triggers, or instance contributions.
+type Entries struct {
+	Launch   *EntrySpec `json:"launch,omitempty"`
+	Settings *EntrySpec `json:"settings,omitempty"`
+}
+
+// EntrySpec points to an action or an app-owned HTML page.
+type EntrySpec struct {
+	Action  string `json:"action,omitempty"`
+	Page    string `json:"page,omitempty"`
+	Title   string `json:"title,omitempty"`
+	Width   int    `json:"width,omitempty"`
+	Height  int    `json:"height,omitempty"`
+	Topmost bool   `json:"topmost,omitempty"`
+}
+
+// StatusBarItem registers an entry in the Hub bottom status bar.
+type StatusBarItem struct {
+	ID     string `json:"id"`
+	Title  string `json:"title"`
+	Icon   string `json:"icon,omitempty"`
+	Action string `json:"action,omitempty"`
+	Page   string `json:"page,omitempty"`
+}
+
+// DeclaredSchedule declares a recurring background task shipped by an app.
+type DeclaredSchedule struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Action       string `json:"action"`
+	EveryMinutes int    `json:"every_minutes,omitempty"`
+	At           string `json:"at,omitempty"`
+}
+
+// DeclaredEvent declares a Hub/instance event subscription shipped by an app.
+type DeclaredEvent struct {
+	ID              string `json:"id"`
+	Title           string `json:"title"`
+	Event           string `json:"event"`
+	Action          string `json:"action"`
+	CooldownSeconds int    `json:"cooldown_seconds,omitempty"`
+}
+
+// TriggersSpec declares background schedules and event subscriptions.
+type TriggersSpec struct {
+	Schedules []DeclaredSchedule `json:"schedules,omitempty"`
+	Events    []DeclaredEvent    `json:"events,omitempty"`
+}
+
+// InstanceContribute declares extensions injected by the Hub into scoped instances.
+type InstanceContribute struct {
+	DefaultScope string            `json:"defaultScope,omitempty"`
+	MCPServers   []json.RawMessage `json:"mcpServers,omitempty"`
+	Views        []json.RawMessage `json:"views,omitempty"`
+	DesktopApps  []json.RawMessage `json:"desktopApps,omitempty"`
+	URIHandlers  []json.RawMessage `json:"uriHandlers,omitempty"`
+}
+
+// Contribute is what the app adds to the Hub and scoped instances.
 type Contribute struct {
-	Actions  []Action  `json:"actions"`
-	Settings []Setting `json:"settings,omitempty"`
-	// Menus are entries the Hub lists while the app is enabled (menus.go).
-	Menus []Menu `json:"menus,omitempty"`
+	Actions   []Action            `json:"actions,omitempty"`
+	Settings  []Setting           `json:"settings,omitempty"`
+	Menus     []Menu              `json:"menus,omitempty"`
+	StatusBar []StatusBarItem     `json:"statusBar,omitempty"`
+	Triggers  *TriggersSpec       `json:"triggers,omitempty"`
+	Instance  *InstanceContribute `json:"instance,omitempty"`
 }
 
 // Action is one runnable entry point.
@@ -201,8 +270,25 @@ func (m Manifest) validate() error {
 		return errors.New("description 不能为空，最多 500 个字符")
 	case len([]rune(m.Author)) > 80:
 		return errors.New("author 最多 80 个字符")
+	case m.Readme != "":
+		if err := validateReadmePath(m.Readme); err != nil {
+			return err
+		}
 	case m.Permissions == nil:
 		return errors.New("permissions 必须写明，没有就写空列表")
+	}
+	if m.Permissions == nil {
+		return errors.New("permissions 必须写明，没有就写空列表")
+	}
+	if m.Icon != "" {
+		if err := validateIconPath(m.Icon); err != nil {
+			return fmt.Errorf("icon：%w", err)
+		}
+	}
+	if m.WindowIcon != "" {
+		if err := validateIconPath(m.WindowIcon); err != nil {
+			return fmt.Errorf("windowIcon：%w", err)
+		}
 	}
 	seen := map[string]bool{}
 	for _, p := range m.Permissions {
@@ -230,7 +316,8 @@ func (m Manifest) validate() error {
 		}
 		hosts[h] = true
 	}
-	if len(m.Contributes.Actions) == 0 || len(m.Contributes.Actions) > 20 {
+	hasPageEntry := m.Entries != nil && ((m.Entries.Launch != nil && m.Entries.Launch.Page != "") || (m.Entries.Settings != nil && m.Entries.Settings.Page != ""))
+	if len(m.Contributes.Actions) == 0 && m.Contributes.Instance == nil && !hasPageEntry || len(m.Contributes.Actions) > 20 {
 		return errors.New("contributes.actions 需要 1 到 20 个操作")
 	}
 	ids := map[string]bool{}
@@ -242,6 +329,31 @@ func (m Manifest) validate() error {
 			return fmt.Errorf("操作“%s”重复", a.ID)
 		}
 		ids[a.ID] = true
+	}
+	if m.Entries != nil {
+		if m.Entries.Launch != nil {
+			if err := m.Entries.Launch.validate(ids); err != nil {
+				return fmt.Errorf("entries.launch：%w", err)
+			}
+		}
+		if m.Entries.Settings != nil {
+			if err := m.Entries.Settings.validate(ids); err != nil {
+				return fmt.Errorf("entries.settings：%w", err)
+			}
+		}
+	}
+	if err := validateStatusBar(m.Contributes.StatusBar, ids); err != nil {
+		return err
+	}
+	if err := validateTriggers(m.Contributes.Triggers, ids); err != nil {
+		return err
+	}
+	if inst := m.Contributes.Instance; inst != nil {
+		switch inst.DefaultScope {
+		case "", "all", "none":
+		default:
+			return errors.New("contributes.instance.defaultScope 只能是 all 或 none")
+		}
 	}
 	if err := m.Contributes.validateMenus(); err != nil {
 		return err
@@ -266,6 +378,134 @@ func (m Manifest) validate() error {
 		ids[s.ID] = true
 	}
 	return nil
+}
+
+func validateReadmePath(p string) error {
+	if err := checkRelative(p); err != nil {
+		return fmt.Errorf("readme %w", err)
+	}
+	switch strings.ToLower(path.Ext(p)) {
+	case ".md", ".markdown":
+		return nil
+	default:
+		return errors.New("readme 必须是 .md 或 .markdown 文件")
+	}
+}
+
+func validateHTMLPage(p string) error {
+	if err := checkRelative(p); err != nil {
+		return fmt.Errorf("page %w", err)
+	}
+	switch strings.ToLower(path.Ext(p)) {
+	case ".html", ".htm":
+		return nil
+	default:
+		return errors.New("page 必须是 .html 或 .htm 文件")
+	}
+}
+
+func (e EntrySpec) validate(actions map[string]bool) error {
+	if (e.Action == "" && e.Page == "") || (e.Action != "" && e.Page != "") {
+		return errors.New("需要指定 action 或 page 中的一项")
+	}
+	if e.Action != "" && !actions[e.Action] {
+		return fmt.Errorf("action“%s”不是应用的操作", e.Action)
+	}
+	if e.Page != "" {
+		if err := validateHTMLPage(e.Page); err != nil {
+			return err
+		}
+	}
+	if len([]rune(e.Title)) > 80 {
+		return errors.New("title 最多 80 个字符")
+	}
+	if e.Width != 0 && (e.Width < 320 || e.Width > 1600) || e.Height != 0 && (e.Height < 240 || e.Height > 1200) {
+		return errors.New("窗口尺寸需在 320..1600 x 240..1200 之间")
+	}
+	return nil
+}
+
+func validateStatusBar(items []StatusBarItem, actions map[string]bool) error {
+	if len(items) > 5 {
+		return errors.New("contributes.statusBar 最多 5 项")
+	}
+	seen := map[string]bool{}
+	for _, item := range items {
+		switch {
+		case !localID.MatchString(item.ID) || seen[item.ID]:
+			return fmt.Errorf("statusBar“%s”的 id 无效或重复", item.ID)
+		case strings.TrimSpace(item.Title) == "" || len([]rune(item.Title)) > 40:
+			return fmt.Errorf("statusBar“%s”需要 title，最多 40 个字符", item.ID)
+		case item.Action == "" && item.Page == "":
+			return fmt.Errorf("statusBar“%s”需要 action 或 page", item.ID)
+		case item.Action != "" && !actions[item.Action]:
+			return fmt.Errorf("statusBar“%s”的 action“%s”不是应用的操作", item.ID, item.Action)
+		}
+		if item.Page != "" {
+			if err := validateHTMLPage(item.Page); err != nil {
+				return fmt.Errorf("statusBar“%s”：%w", item.ID, err)
+			}
+		}
+		seen[item.ID] = true
+	}
+	return nil
+}
+
+func validateTriggers(t *TriggersSpec, actions map[string]bool) error {
+	if t == nil {
+		return nil
+	}
+	if len(t.Schedules) > 20 || len(t.Events) > 20 {
+		return errors.New("contributes.triggers 最多 20 项")
+	}
+	seen := map[string]bool{}
+	for _, s := range t.Schedules {
+		switch {
+		case !localID.MatchString(s.ID) || seen[s.ID]:
+			return fmt.Errorf("定时任务“%s”的 id 无效或重复", s.ID)
+		case strings.TrimSpace(s.Title) == "" || len([]rune(s.Title)) > 80:
+			return fmt.Errorf("定时任务“%s”需要 title", s.ID)
+		case !actions[s.Action]:
+			return fmt.Errorf("定时任务“%s”的 action“%s”不是应用的操作", s.ID, s.Action)
+		case s.EveryMinutes <= 0 && strings.TrimSpace(s.At) == "":
+			return fmt.Errorf("定时任务“%s”需要 every_minutes 或 at", s.ID)
+		}
+		seen[s.ID] = true
+	}
+	seenEv := map[string]bool{}
+	for _, ev := range t.Events {
+		switch {
+		case !localID.MatchString(ev.ID) || seenEv[ev.ID]:
+			return fmt.Errorf("事件触发“%s”的 id 无效或重复", ev.ID)
+		case strings.TrimSpace(ev.Title) == "" || len([]rune(ev.Title)) > 80:
+			return fmt.Errorf("事件触发“%s”需要 title", ev.ID)
+		case strings.TrimSpace(ev.Event) == "":
+			return fmt.Errorf("事件触发“%s”需要 event", ev.ID)
+		case !actions[ev.Action]:
+			return fmt.Errorf("事件触发“%s”的 action“%s”不是应用的操作", ev.ID, ev.Action)
+		}
+		seenEv[ev.ID] = true
+	}
+	return nil
+}
+
+// ReferencedPages lists every static HTML entry page declared in the manifest.
+func (m Manifest) ReferencedPages() []string {
+	var pages []string
+	if m.Entries != nil {
+		if m.Entries.Launch != nil && m.Entries.Launch.Page != "" {
+			pages = append(pages, m.Entries.Launch.Page)
+		}
+		if m.Entries.Settings != nil && m.Entries.Settings.Page != "" {
+			pages = append(pages, m.Entries.Settings.Page)
+		}
+	}
+	for _, item := range m.Contributes.StatusBar {
+		if item.Page != "" {
+			pages = append(pages, item.Page)
+		}
+	}
+	return pages
 }
 
 func (a Action) validate() error {
@@ -342,6 +582,18 @@ func validateInputs(inputs []Input) error {
 }
 
 // checkRelative accepts a clean relative path inside the app folder.
+func validateIconPath(p string) error {
+	if err := checkRelative(p); err != nil {
+		return err
+	}
+	switch strings.ToLower(path.Ext(p)) {
+	case ".png", ".ico", ".svg", ".webp", ".jpg", ".jpeg":
+		return nil
+	default:
+		return fmt.Errorf("“%s”必须是 png/ico/svg/webp/jpg 图片文件", p)
+	}
+}
+
 func checkRelative(p string) error {
 	platformPath := filepath.FromSlash(p)
 	drivePath := len(p) >= 2 && p[1] == ':' &&

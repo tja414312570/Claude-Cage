@@ -24,12 +24,13 @@ const controlFile = "mcp-http.json"
 // Record is the local endpoint descriptor. Token is only used by the local
 // shutdown endpoint and never appears in client configuration.
 type Record struct {
-	Port      int       `json:"port"`
-	PID       int       `json:"pid"`
-	Token     string    `json:"token"`
-	URL       string    `json:"url"`
-	HealthURL string    `json:"health_url"`
-	Started   time.Time `json:"started"`
+	Port        int       `json:"port"`
+	PID         int       `json:"pid"`
+	Token       string    `json:"token"`
+	URL         string    `json:"url"`
+	HealthURL   string    `json:"health_url"`
+	Started     time.Time `json:"started"`
+	AuthVersion int       `json:"auth_version,omitempty"`
 }
 
 func Path(root string) string { return filepath.Join(root, "hub", controlFile) }
@@ -44,8 +45,12 @@ func Read(root string) (Record, error) {
 		return record, errors.New("MCP HTTP control record is invalid")
 	}
 	address, err := url.Parse(record.URL)
-	if err != nil || address.Scheme != "http" || !isLoopbackHost(address.Hostname()) || address.Path != "/mcp" ||
+	if err != nil || address.Scheme != "http" || !isLoopbackHost(address.Hostname()) || address.User != nil ||
+		address.Path != "/mcp" || address.RawQuery != "" || address.Fragment != "" ||
 		record.Port < 1 || record.Port > 65535 || record.PID < 1 || record.Token == "" {
+		return Record{}, errors.New("MCP HTTP control record is invalid")
+	}
+	if address.Port() != fmt.Sprint(record.Port) || record.HealthURL != "http://"+address.Host+"/health" {
 		return Record{}, errors.New("MCP HTTP control record is invalid")
 	}
 	return record, nil
@@ -76,7 +81,8 @@ func Healthy(ctx context.Context, record Record) error {
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 3 * time.Second}
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
 		return err
@@ -94,7 +100,8 @@ func Shutdown(ctx context.Context, record Record) error {
 		return err
 	}
 	request.Header.Set("Authorization", "Bearer "+record.Token)
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(request)
 	if err != nil {
 		return err

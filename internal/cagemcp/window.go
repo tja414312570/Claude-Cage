@@ -16,6 +16,10 @@ type windowInstances interface {
 	ArrangeInstanceWindow(selector string, center, topmost bool) (instances.WindowState, error)
 }
 
+type hubWindowRaiser interface {
+	RaiseHubWindow() (instances.WindowState, error)
+}
+
 type windowStateInput struct {
 	Instance string `json:"instance" jsonschema:"instance id, name or unique id prefix"`
 }
@@ -68,4 +72,17 @@ func (s *Server) registerWindowTools(server *mcp.Server) {
 		}
 		return jsonResult(st)
 	})
+	if raiser, ok := w.(hubWindowRaiser); ok {
+		mcp.AddTool(server, &mcp.Tool{
+			Name: "hub_window_raise",
+			Description: "Temporarily surface the Cage 管理中心 (Hub) desktop window to the top of the z-order so the user sees it " +
+				"without locking permanent TopMost (other windows can still cover it).",
+		}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			st, err := raiser.RaiseHubWindow()
+			if err != nil {
+				return nil, nil, err
+			}
+			return jsonResult(st)
+		})
+	}
 }

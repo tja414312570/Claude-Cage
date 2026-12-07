@@ -17,7 +17,7 @@ import (
 const hubHelp = `cage hub   Global management: every instance, proxy management and system
 settings, before any instance's workbench. Instance workbenches open from it.
 
-  cage hub              Start global management when needed and open it in the browser
+  cage hub              Open global management (native window when available)
   cage hub --json       Start it when needed and print its one-time entry address
   cage hub status       Whether it runs
   cage hub stop         Stop it; instances and the shared proxy core keep running
@@ -56,6 +56,15 @@ func runHub(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	case len(args) == 0 || len(args) == 1 && args[0] == "--json":
+		if len(args) == 0 {
+			if _, native := hubserver.DesktopShellPath(); native {
+				if err := hubserver.LaunchHubShell(root); err != nil {
+					return fail(err)
+				}
+				fmt.Fprintln(stdout, "已打开 Cage 管理中心。")
+				return 0
+			}
+		}
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
 		ctx, stop := context.WithTimeout(ctx, 30*time.Second)

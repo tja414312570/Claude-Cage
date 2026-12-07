@@ -1,9 +1,26 @@
 package cagemcp
 
 import (
+	"context"
+
+	"github.com/Lee-xeo/Claude-Cage/internal/hubserver"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/operations"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func (s *Server) executeCommand(ctx context.Context, command hubserver.Command) (operations.Operation, error) {
+	command.Source = "mcp"
+	return hubserver.ExecuteCommand(ctx, s.Root, "", command)
+}
+
+func (s *Server) commandResult(ctx context.Context, command hubserver.Command) (*mcp.CallToolResult, any, error) {
+	op, err := s.executeCommand(ctx, command)
+	if err != nil {
+		return nil, nil, err
+	}
+	return jsonResult(op)
+}
 
 // beginRecord writes the durable operation record of one MCP job, the same
 // kind of record the Hub writes, so an MCP start, stop or delete shows up in

@@ -66,10 +66,11 @@ type Launcher func() (*Process, error)
 
 // Engine installs and runs apps for one Cage root.
 type Engine struct {
-	Root      string
-	Instances Instances
-	Call      AgentCaller
-	Launch    Launcher
+	Root              string
+	Instances         Instances
+	Call              AgentCaller
+	Launch            Launcher
+	InstanceLifecycle func(ctx context.Context, action, instance string) error
 	// HTTP serves http.fetch; nil uses a client that refuses private
 	// addresses. AI serves ai.chat; nil uses a plain client.
 	HTTP *http.Client
@@ -109,11 +110,16 @@ type Engine struct {
 	// done holds one channel per running run, closed when the run ends.
 	// OnRunFinished is called with a copy of the finished run, outside the
 	// lock; automation uses it instead of polling.
-	done         map[string]chan struct{}
+	done          map[string]chan struct{}
 	OnRunFinished func(Run)
 
 	// questions holds the question each running run is waiting on, if any.
 	questions map[string]*pendingQuestion
+
+	// viewMu guards single-instance UI view leases per app.
+	viewMu          sync.Mutex
+	viewLeases      map[string]*viewLease
+	displacedLeases map[string]map[string]*ViewLeaseHolder
 }
 
 // New makes an engine. base ends every run when it is done.
@@ -499,6 +505,48 @@ func (e *Engine) Cancel(id string) error {
 	return nil
 }
 
+// DeleteRun removes a finished run record and its logs/artifacts from disk.
+func (e *Engine) DeleteRun(id string) error {
+	if id == "" || strings.ContainsAny(id, `/\`) {
+		return errors.New("运行记录 ID 无效")
+	}
+	e.mu.Lock()
+	e.load()
+	r, ok := e.runs[id]
+	if !ok {
+		e.mu.Unlock()
+		return errors.New("没有这个运行记录")
+	}
+	if r.State == StateRunning {
+		e.mu.Unlock()
+		return errors.New("运行尚未结束，无法删除")
+	}
+	delete(e.runs, id)
+	e.mu.Unlock()
+	return os.RemoveAll(e.dir("runs", id))
+}
+
+// ClearRuns removes all finished run records (optionally scoped to one app).
+func (e *Engine) ClearRuns(app string) (int, error) {
+	e.mu.Lock()
+	e.load()
+	var ids []string
+	for id, r := range e.runs {
+		if r.State == StateRunning {
+			continue
+		}
+		if app == "" || r.App == app {
+			ids = append(ids, id)
+			delete(e.runs, id)
+		}
+	}
+	e.mu.Unlock()
+	for _, id := range ids {
+		_ = os.RemoveAll(e.dir("runs", id))
+	}
+	return len(ids), nil
+}
+
 // ArtifactPath is the file of one artifact of a run.
 func (e *Engine) ArtifactPath(id, name string) (string, string, error) {
 	e.mu.Lock()
@@ -610,7 +658,7 @@ func (e *Engine) startRun(name, actionID string, inputs map[string]any, trigger 
 			}
 		}
 	}
-	return e.start(m, dir, actionID, inputs, trigger)
+	return e.start(m, dir, actionID, inputs, trigger, view.GrantedPermissions, view.GrantedNetwork)
 }
 
 // RunFolder runs an action straight from a folder, for `cage app run`
@@ -624,10 +672,10 @@ func (e *Engine) RunFolder(dir, actionID string, inputs map[string]any) (Run, er
 		return Run{}, err
 	}
 	defer e.releaseStart(m.Name)
-	return e.start(m, dir, actionID, inputs, nil)
+	return e.start(m, dir, actionID, inputs, nil, m.Permissions, m.Network)
 }
 
-func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, trigger *TriggerRef) (Run, error) {
+func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, trigger *TriggerRef, grantedPerms, grantedNet []string) (Run, error) {
 	action, err := m.Action(actionID)
 	if err != nil {
 		return Run{}, err
@@ -723,7 +771,16 @@ func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, t
 		cancel()
 		return snapshot, nil
 	}
-	rc := &runCtx{e: e, run: r, m: m, dir: dir, settings: settings, secrets: secrets, sem: make(chan struct{}, maxCallsPerRun)}
+	grantedSet := make(map[string]bool, len(grantedPerms))
+	for _, p := range grantedPerms {
+		grantedSet[p] = true
+	}
+	rc := &runCtx{
+		e: e, run: r, m: m, dir: dir, settings: settings, secrets: secrets,
+		sem:        make(chan struct{}, maxCallsPerRun),
+		granted:    grantedSet,
+		grantedNet: append([]string{}, grantedNet...),
+	}
 	go e.drive(ctx, cancel, rc, proc, message{
 		T: "start", Code: code, Filename: action.Script, Inputs: inputs,
 		App: &runApp{Name: m.Name, Title: m.Title(), Version: m.Version, Action: action.ID, RunID: r.ID},

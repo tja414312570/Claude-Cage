@@ -12,6 +12,9 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -44,7 +47,8 @@ func newMCPHTTPServer(root string) *cagemcp.Server {
 	manager, proxies := hubserver.Managers(root, "")
 	return &cagemcp.Server{
 		Instances: manager, Proxies: proxies, Root: root,
-		Call: cagemcp.LocalCaller, TargetCall: cagemcp.LocalTargetCaller,
+		UseHubCommands: true,
+		Call:           cagemcp.LocalCaller, TargetCall: cagemcp.LocalTargetCaller,
 		Request: cagemcp.LocalRequester, DialSocket: cagemcp.LocalSocketDialer,
 	}
 }
@@ -77,7 +81,7 @@ func runMCPHTTP(args []string, stdout, stderr io.Writer) int {
 	token := newMCPHTTPToken()
 	server := newMCPHTTPServer(root)
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", server.HTTPHandler())
+	mux.Handle("/mcp", authenticatedMCPHTTP(root, server))
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, `{"status":"ok"}`+"\n")
@@ -87,9 +91,10 @@ func runMCPHTTP(args []string, stdout, stderr io.Writer) int {
 	}
 	record := mcpservice.Record{
 		Port: port, PID: os.Getpid(), Token: token,
-		URL:       fmt.Sprintf("http://127.0.0.1:%d/mcp", port),
-		HealthURL: fmt.Sprintf("http://127.0.0.1:%d/health", port),
-		Started:   time.Now().UTC(),
+		AuthVersion: 1,
+		URL:         fmt.Sprintf("http://127.0.0.1:%d/mcp", port),
+		HealthURL:   fmt.Sprintf("http://127.0.0.1:%d/health", port),
+		Started:     time.Now().UTC(),
 	}
 	mux.HandleFunc("POST /shutdown", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
@@ -122,6 +127,35 @@ func runMCPHTTP(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	return fail(err)
+}
+
+func authenticatedMCPHTTP(root string, server *cagemcp.Server) http.Handler {
+	var mu sync.Mutex
+	handlers := make(map[string]http.Handler)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+		if !ok || !strings.EqualFold(scheme, "Bearer") {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "MCP client credential required", http.StatusUnauthorized)
+			return
+		}
+		client, ok := mcpservice.AuthenticateClient(root, token)
+		if !ok {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "MCP client credential invalid or revoked", http.StatusUnauthorized)
+			return
+		}
+		slices.Sort(client.Scopes)
+		key := strings.Join(client.Scopes, ",")
+		mu.Lock()
+		handler := handlers[key]
+		if handler == nil {
+			handler = server.ScopedHTTPHandler(client.Scopes)
+			handlers[key] = handler
+		}
+		mu.Unlock()
+		handler.ServeHTTP(w, r)
+	})
 }
 
 func listenMCPHTTP(preferred int) (net.Listener, int, error) {

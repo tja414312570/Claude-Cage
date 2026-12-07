@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -24,15 +25,26 @@ import (
 //	providers.json       AI providers with their keys (sealed, private file)
 //	store/<name>.json    each app's own key-value store
 //	runs/<id>/           run.json, log.jsonl, artifacts/
+// InstanceScope selects which Cage instances an app injects into or listens on.
+type InstanceScope struct {
+	Mode      string   `json:"mode"`
+	Instances []string `json:"instances,omitempty"`
+}
+
 type appState struct {
-	Enabled  bool              `json:"enabled"`
-	Granted  []string          `json:"granted"`
-	Network  []string          `json:"granted_network"`
-	Settings map[string]string `json:"settings,omitempty"`
-	Source   string            `json:"source,omitempty"`
+	Enabled             bool              `json:"enabled"`
+	Granted             []string          `json:"granted"`
+	Network             []string          `json:"granted_network"`
+	Reviewed            bool              `json:"reviewed,omitempty"`
+	ReviewedPermissions []string          `json:"reviewed_permissions,omitempty"`
+	ReviewedNetwork     []string          `json:"reviewed_network,omitempty"`
+	Scope               *InstanceScope    `json:"scope,omitempty"`
+	Settings            map[string]string `json:"settings,omitempty"`
+	Source              string            `json:"source,omitempty"`
 	// Fingerprint pins the files the user granted. Files edited afterwards
 	// no longer match, and the grant stops applying.
 	Fingerprint string    `json:"fingerprint,omitempty"`
+	InstalledAt time.Time `json:"installed_at,omitempty"`
 	Updated     time.Time `json:"updated"`
 }
 
@@ -158,13 +170,54 @@ func (e *Engine) saveSecrets(s secretFile) error {
 	return sealed.Seal(e.dir("secrets.json"), key, secretsDomain, sealedLimit, s)
 }
 
-// granted reports whether the user agreed to exactly what the app declares
-// now. An update that asks for more is not granted until agreed again.
+// granted reports whether the user reviewed the app's current declared
+// permissions and network hosts. An update that adds or changes declared
+// permissions is not granted until reviewed again.
 func granted(m Manifest, st *appState) bool {
 	if st == nil {
 		return false
 	}
-	return sameSet(m.Permissions, st.Granted) && sameSet(m.Network, st.Network)
+	if sameSet(m.Permissions, st.Granted) && sameSet(m.Network, st.Network) {
+		return true
+	}
+	return st.Reviewed &&
+		sameSet(m.Permissions, st.ReviewedPermissions) &&
+		sameSet(m.Network, st.ReviewedNetwork) &&
+		isSubset(st.Granted, m.Permissions) &&
+		isSubset(st.Network, m.Network)
+}
+
+func isSubset(sub, sup []string) bool {
+	if len(sub) == 0 {
+		return true
+	}
+	set := make(map[string]bool, len(sup))
+	for _, s := range sup {
+		set[s] = true
+	}
+	for _, s := range sub {
+		if !set[s] {
+			return false
+		}
+	}
+	return true
+}
+
+func intersectOrdered(declared, allowed []string) []string {
+	if len(allowed) == 0 {
+		return []string{}
+	}
+	set := make(map[string]bool, len(allowed))
+	for _, s := range allowed {
+		set[s] = true
+	}
+	out := make([]string, 0, len(allowed))
+	for _, d := range declared {
+		if set[d] {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 func sameSet(a, b []string) bool {
@@ -185,23 +238,47 @@ func sameSet(a, b []string) bool {
 
 // AppView is an installed app as the Hub shows it.
 type AppView struct {
-	Name        string        `json:"name"`
-	Title       string        `json:"title"`
-	Version     string        `json:"version"`
-	Description string        `json:"description"`
-	Author      string        `json:"author,omitempty"`
-	Permissions []string      `json:"permissions"`
-	Network     []string      `json:"network"`
-	Actions     []Action      `json:"actions"`
-	Settings    []SettingView `json:"settings"`
-	Enabled     bool          `json:"enabled"`
-	Granted     bool          `json:"granted"`
-	Source      string        `json:"source,omitempty"`
+	Name               string          `json:"name"`
+	Title              string          `json:"title"`
+	Version            string          `json:"version"`
+	Description        string          `json:"description"`
+	Author             string          `json:"author,omitempty"`
+	Readme             string          `json:"readme,omitempty"`
+	IconURL            string          `json:"icon_url,omitempty"`
+	WindowIconURL      string          `json:"window_icon_url,omitempty"`
+	Permissions        []string        `json:"permissions"`
+	Network            []string        `json:"network"`
+	GrantedPermissions []string        `json:"granted_permissions"`
+	GrantedNetwork     []string        `json:"granted_network"`
+	Entries            *Entries        `json:"entries,omitempty"`
+	HasLaunch          bool            `json:"has_launch"`
+	HasSettings        bool            `json:"has_settings"`
+	HasTriggers        bool            `json:"has_triggers"`
+	Triggers           *TriggersSpec   `json:"triggers,omitempty"`
+	HasInstance        bool            `json:"has_instance"`
+	StatusBar          []StatusBarItem `json:"status_bar,omitempty"`
+	MenuTitles         []string        `json:"menu_titles,omitempty"`
+	Scope              InstanceScope   `json:"scope"`
+	Actions            []Action        `json:"actions"`
+	Settings           []SettingView   `json:"settings"`
+	Enabled            bool            `json:"enabled"`
+	Granted            bool            `json:"granted"`
+	Source             string          `json:"source,omitempty"`
+	InstalledAt        *time.Time      `json:"installed_at,omitempty"`
+	UpdatedAt          *time.Time      `json:"updated_at,omitempty"`
 	// Linked is the folder a linked app runs from (hot reload).
 	Linked string `json:"linked,omitempty"`
 	// Integrity is set when the files no longer match the granted ones.
 	Integrity string `json:"integrity,omitempty"`
 	Error     string `json:"error,omitempty"`
+}
+
+// StatusBarView is one status-bar item contributed by an enabled app.
+type StatusBarView struct {
+	App      string `json:"app"`
+	AppTitle string `json:"app_title"`
+	IconURL  string `json:"icon_url,omitempty"`
+	StatusBarItem
 }
 
 // SettingView never carries a secret's value.
@@ -212,7 +289,13 @@ type SettingView struct {
 }
 
 func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
-	v := AppView{Name: name, Title: name, Permissions: []string{}, Network: []string{}, Actions: []Action{}, Settings: []SettingView{}, Linked: e.LinkedPath(name)}
+	v := AppView{
+		Name: name, Title: name,
+		Permissions: []string{}, Network: []string{},
+		GrantedPermissions: []string{}, GrantedNetwork: []string{},
+		Actions: []Action{}, Settings: []SettingView{},
+		Linked: e.LinkedPath(name),
+	}
 	m, err := LoadManifest(e.appDir(name))
 	if err != nil {
 		v.Error = err.Error()
@@ -223,9 +306,66 @@ func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
 		return v
 	}
 	v.Title, v.Version, v.Description, v.Author = m.Title(), m.Version, m.Description, m.Author
+	v.Readme = loadAppReadme(e.appDir(name), m.Readme)
+	if m.Icon != "" {
+		if _, err := resolveAppFile(e.appDir(name), m.Icon); err == nil {
+			v.IconURL = "/api/apps/icon/" + url.PathEscape(name)
+		}
+	}
+	winIconRel := m.WindowIcon
+	if winIconRel == "" {
+		winIconRel = m.Icon
+	}
+	if winIconRel != "" {
+		if _, err := resolveAppFile(e.appDir(name), winIconRel); err == nil {
+			v.WindowIconURL = "/api/apps/icon/" + url.PathEscape(name) + "?kind=window"
+		}
+	}
 	v.Permissions = append(v.Permissions, m.Permissions...)
 	v.Network = append(v.Network, m.Network...)
 	v.Actions = m.Contributes.Actions
+	v.HasTriggers = m.Contributes.Triggers != nil && (len(m.Contributes.Triggers.Schedules) > 0 || len(m.Contributes.Triggers.Events) > 0)
+	v.Triggers = m.Contributes.Triggers
+	v.HasInstance = m.Contributes.Instance != nil
+	if len(m.Contributes.StatusBar) > 0 {
+		v.StatusBar = append([]StatusBarItem{}, m.Contributes.StatusBar...)
+	}
+	if len(m.Contributes.Menus) > 0 {
+		v.MenuTitles = make([]string, 0, len(m.Contributes.Menus))
+		for _, menu := range m.Contributes.Menus {
+			v.MenuTitles = append(v.MenuTitles, menu.Title)
+		}
+	}
+	if m.Entries != nil {
+		entriesCopy := *m.Entries
+		v.Entries = &entriesCopy
+		v.HasLaunch = entriesCopy.Launch != nil
+		v.HasSettings = entriesCopy.Settings != nil || len(m.Contributes.Settings) > 0
+	} else {
+		var inferred *EntrySpec
+		for _, a := range m.Contributes.Actions {
+			if a.Window != nil {
+				inferred = &EntrySpec{Action: a.ID, Title: a.Title, Width: a.Window.Width, Height: a.Window.Height, Topmost: a.Window.Topmost}
+				break
+			}
+		}
+		if inferred == nil && len(m.Contributes.Actions) > 0 && !v.HasTriggers && !v.HasInstance {
+			a := m.Contributes.Actions[0]
+			inferred = &EntrySpec{Action: a.ID, Title: a.Title}
+		}
+		if inferred != nil {
+			v.Entries = &Entries{Launch: inferred}
+			v.HasLaunch = true
+		}
+		v.HasSettings = len(m.Contributes.Settings) > 0
+	}
+	if st != nil && st.Scope != nil {
+		v.Scope = InstanceScope{Mode: st.Scope.Mode, Instances: append([]string{}, st.Scope.Instances...)}
+	} else if v.HasInstance && m.Contributes.Instance.DefaultScope != "none" {
+		v.Scope = InstanceScope{Mode: "all"}
+	} else {
+		v.Scope = InstanceScope{Mode: "none"}
+	}
 	for _, s := range m.Contributes.Settings {
 		sv := SettingView{Setting: s}
 		if s.Type == "secret" {
@@ -239,6 +379,18 @@ func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
 	if st != nil {
 		v.Enabled = st.Enabled
 		v.Source = st.Source
+		installed := st.InstalledAt
+		if installed.IsZero() {
+			installed = st.Updated
+		}
+		if !installed.IsZero() {
+			t := installed
+			v.InstalledAt = &t
+		}
+		if !st.Updated.IsZero() {
+			t := st.Updated
+			v.UpdatedAt = &t
+		}
 	}
 	v.Granted = granted(m, st)
 	// A grant covers the files the user saw, so edited files end it. A linked
@@ -248,6 +400,10 @@ func (e *Engine) view(name string, st *appState, secrets secretFile) AppView {
 			v.Granted = false
 			v.Integrity = "应用文件在授权后被修改，请重新确认权限"
 		}
+	}
+	if v.Granted && st != nil {
+		v.GrantedPermissions = intersectOrdered(m.Permissions, st.Granted)
+		v.GrantedNetwork = intersectOrdered(m.Network, st.Network)
 	}
 	return v
 }
@@ -343,10 +499,79 @@ func (e *Engine) Grant(name string) (AppView, error) {
 	return e.changeState(name, func(m Manifest, st *appState) error {
 		st.Granted = append([]string{}, m.Permissions...)
 		st.Network = append([]string{}, m.Network...)
+		st.Reviewed = true
+		st.ReviewedPermissions = append([]string{}, m.Permissions...)
+		st.ReviewedNetwork = append([]string{}, m.Network...)
 		st.Fingerprint = current
 		st.Enabled = true
 		return nil
 	})
+}
+
+// SetPermissions saves the exact subset of declared permissions and network
+// hosts the user chose for this app, marks it reviewed, and enables it if this
+// is the initial review.
+func (e *Engine) SetPermissions(name string, perms, network []string) (AppView, error) {
+	current, err := fingerprint(e.appDir(name))
+	if err != nil {
+		return AppView{}, err
+	}
+	return e.changeState(name, func(m Manifest, st *appState) error {
+		if !isSubset(perms, m.Permissions) {
+			return errors.New("包含应用未声明的权限")
+		}
+		if !isSubset(network, m.Network) {
+			return errors.New("包含应用未声明的网络主机")
+		}
+		wasGranted := granted(m, st)
+		cleanPerms := intersectOrdered(m.Permissions, perms)
+		hasNet := false
+		for _, p := range cleanPerms {
+			if p == PermNetwork {
+				hasNet = true
+				break
+			}
+		}
+		var cleanNet []string
+		if hasNet {
+			cleanNet = intersectOrdered(m.Network, network)
+		} else {
+			cleanNet = []string{}
+		}
+		st.Granted = cleanPerms
+		st.Network = cleanNet
+		st.Reviewed = true
+		st.ReviewedPermissions = append([]string{}, m.Permissions...)
+		st.ReviewedNetwork = append([]string{}, m.Network...)
+		st.Fingerprint = current
+		if !wasGranted {
+			st.Enabled = true
+		}
+		return nil
+	})
+}
+
+// grantOnePermission persistently grants one declared permission and/or network
+// host after the user chooses "always allow" during a dynamic permission prompt.
+func (e *Engine) grantOnePermission(name, perm, host string) error {
+	current, err := fingerprint(e.appDir(name))
+	if err != nil {
+		return err
+	}
+	_, err = e.changeState(name, func(m Manifest, st *appState) error {
+		if perm != "" && m.Has(perm) && !isSubset([]string{perm}, st.Granted) {
+			st.Granted = intersectOrdered(m.Permissions, append(st.Granted, perm))
+		}
+		if host != "" && isSubset([]string{host}, m.Network) && !isSubset([]string{host}, st.Network) {
+			st.Network = intersectOrdered(m.Network, append(st.Network, host))
+		}
+		st.Reviewed = true
+		st.ReviewedPermissions = append([]string{}, m.Permissions...)
+		st.ReviewedNetwork = append([]string{}, m.Network...)
+		st.Fingerprint = current
+		return nil
+	})
+	return err
 }
 
 // Revoke takes the grant back: the app is disabled and has to be granted
@@ -374,6 +599,7 @@ func (e *Engine) Revoke(name string) (AppView, error) {
 		s.Apps[name] = st
 	}
 	st.Granted, st.Network, st.Fingerprint, st.Enabled = nil, nil, "", false
+	st.Reviewed, st.ReviewedPermissions, st.ReviewedNetwork = false, nil, nil
 	st.Updated = time.Now().UTC()
 	if err = e.saveState(s); err != nil {
 		return AppView{}, err
@@ -542,4 +768,282 @@ func (e *Engine) retire(name string) (string, error) {
 		return "", err
 	}
 	return dst, nil
+}
+
+// SetScope updates which instances an installed app applies to.
+func (e *Engine) SetScope(name string, scope InstanceScope) (AppView, error) {
+	switch scope.Mode {
+	case "all", "selected", "none":
+	default:
+		return AppView{}, errors.New("实例范围只能是 all、selected 或 none")
+	}
+	var cleanInstances []string
+	if scope.Mode == "selected" {
+		seen := map[string]bool{}
+		for _, id := range scope.Instances {
+			id = strings.TrimSpace(id)
+			if id == "" || len(id) > 80 || seen[id] {
+				continue
+			}
+			seen[id] = true
+			cleanInstances = append(cleanInstances, id)
+		}
+	}
+	return e.changeState(name, func(_ Manifest, st *appState) error {
+		st.Scope = &InstanceScope{Mode: scope.Mode, Instances: cleanInstances}
+		return nil
+	})
+}
+
+// StatusBarItems lists permanent status bar items registered by enabled, granted apps.
+func (e *Engine) StatusBarItems() ([]StatusBarView, error) {
+	appsList, err := e.List()
+	if err != nil {
+		return nil, err
+	}
+	out := []StatusBarView{}
+	for _, a := range appsList {
+		if !a.Enabled || !a.Granted || len(a.StatusBar) == 0 {
+			continue
+		}
+		for _, item := range a.StatusBar {
+			out = append(out, StatusBarView{App: a.Name, AppTitle: a.Title, IconURL: a.IconURL, StatusBarItem: item})
+		}
+	}
+	return out, nil
+}
+
+// PagePath resolves an enabled app's static UI asset inside its folder.
+func (e *Engine) PagePath(name, rel string) (string, error) {
+	view, err := e.App(name)
+	if err != nil {
+		return "", err
+	}
+	if !view.Granted || !view.Enabled {
+		return "", errors.New("应用未授权或已停用")
+	}
+	return resolveAppFile(e.appDir(name), rel)
+}
+
+// IconPath resolves an installed app's icon ("app" or "window") inside its folder.
+func (e *Engine) IconPath(name, kind string) (string, error) {
+	if _, err := e.App(name); err != nil {
+		return "", err
+	}
+	m, err := LoadManifest(e.appDir(name))
+	if err != nil {
+		return "", err
+	}
+	rel := m.Icon
+	if kind == "window" && m.WindowIcon != "" {
+		rel = m.WindowIcon
+	}
+	if rel == "" {
+		return "", errors.New("应用没有配置图标")
+	}
+	if err := validateIconPath(rel); err != nil {
+		return "", err
+	}
+	return resolveAppFile(e.appDir(name), rel)
+}
+
+// UIState returns the persisted shared UI state JSON object for an installed app.
+func (e *Engine) UIState(name string) (json.RawMessage, error) {
+	view, err := e.App(name)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	data, err := os.ReadFile(e.dir("ui-state", view.Name+".json"))
+	if errors.Is(err, os.ErrNotExist) || len(data) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(data), nil
+}
+
+// SaveUIState persists an app's UI preferences/selection state atomically on the Hub
+// so desktop AppWindow and browser tabs stay synchronized.
+func (e *Engine) SaveUIState(name string, raw json.RawMessage) error {
+	view, err := e.App(name)
+	if err != nil {
+		return err
+	}
+	if !json.Valid(raw) {
+		return errors.New("界面状态格式无效")
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return writePrivate(e.dir("ui-state", view.Name+".json"), raw)
+}
+
+const viewLeaseTTL = 10 * time.Second
+
+type viewLease struct {
+	ClientID    string
+	ClientLabel string
+	HeartbeatAt time.Time
+}
+
+// ViewLeaseInput is sent by an app workbench view to claim, renew, or release
+// the single-active-window lease for an app.
+type ViewLeaseInput struct {
+	Action      string `json:"action"`
+	ClientID    string `json:"client_id"`
+	ClientLabel string `json:"client_label,omitempty"`
+	Force       bool   `json:"force,omitempty"`
+}
+
+// ViewLeaseHolder describes the client currently owning an app's singleton UI.
+type ViewLeaseHolder struct {
+	ClientID    string    `json:"client_id"`
+	ClientLabel string    `json:"client_label"`
+	HeartbeatAt time.Time `json:"heartbeat_at"`
+}
+
+// ViewLeaseStatus reports lease ownership or remote takeover back to the view.
+type ViewLeaseStatus struct {
+	Owner     bool             `json:"owner"`
+	Displaced bool             `json:"displaced,omitempty"`
+	Holder    *ViewLeaseHolder `json:"holder,omitempty"`
+}
+
+// ViewLeaseAction enforces single-instance UI mode per app with optional remote
+// migration/takeover.
+func (e *Engine) ViewLeaseAction(appName string, in ViewLeaseInput) (ViewLeaseStatus, error) {
+	view, err := e.App(appName)
+	if err != nil {
+		return ViewLeaseStatus{}, err
+	}
+	clientID := strings.TrimSpace(in.ClientID)
+	if clientID == "" {
+		return ViewLeaseStatus{}, errors.New("缺少窗口标识")
+	}
+	clientLabel := strings.TrimSpace(in.ClientLabel)
+	if clientLabel == "" {
+		clientLabel = "未知窗口"
+	}
+
+	now := time.Now()
+	e.viewMu.Lock()
+	defer e.viewMu.Unlock()
+	if e.viewLeases == nil {
+		e.viewLeases = map[string]*viewLease{}
+	}
+	if e.displacedLeases == nil {
+		e.displacedLeases = map[string]map[string]*ViewLeaseHolder{}
+	}
+
+	cur := e.viewLeases[view.Name]
+	if cur != nil && now.Sub(cur.HeartbeatAt) > viewLeaseTTL {
+		delete(e.viewLeases, view.Name)
+		cur = nil
+	}
+
+	holderOf := func(l *viewLease) *ViewLeaseHolder {
+		if l == nil {
+			return nil
+		}
+		return &ViewLeaseHolder{ClientID: l.ClientID, ClientLabel: l.ClientLabel, HeartbeatAt: l.HeartbeatAt}
+	}
+
+	switch in.Action {
+	case "claim":
+		if cur == nil || cur.ClientID == clientID {
+			if e.displacedLeases[view.Name] != nil {
+				delete(e.displacedLeases[view.Name], clientID)
+			}
+			cur = &viewLease{ClientID: clientID, ClientLabel: clientLabel, HeartbeatAt: now}
+			e.viewLeases[view.Name] = cur
+			return ViewLeaseStatus{Owner: true, Holder: holderOf(cur)}, nil
+		}
+		if !in.Force {
+			return ViewLeaseStatus{Owner: false, Holder: holderOf(cur)}, nil
+		}
+		if e.displacedLeases[view.Name] == nil {
+			e.displacedLeases[view.Name] = map[string]*ViewLeaseHolder{}
+		}
+		next := &viewLease{ClientID: clientID, ClientLabel: clientLabel, HeartbeatAt: now}
+		e.displacedLeases[view.Name][cur.ClientID] = holderOf(next)
+		delete(e.displacedLeases[view.Name], clientID)
+		e.viewLeases[view.Name] = next
+		return ViewLeaseStatus{Owner: true, Holder: holderOf(next)}, nil
+
+	case "heartbeat":
+		if cur != nil && cur.ClientID == clientID {
+			cur.ClientLabel = clientLabel
+			cur.HeartbeatAt = now
+			return ViewLeaseStatus{Owner: true, Holder: holderOf(cur)}, nil
+		}
+		if disp := e.displacedLeases[view.Name]; disp != nil {
+			if by := disp[clientID]; by != nil {
+				return ViewLeaseStatus{Owner: false, Displaced: true, Holder: by}, nil
+			}
+		}
+		if cur != nil {
+			return ViewLeaseStatus{Owner: false, Displaced: true, Holder: holderOf(cur)}, nil
+		}
+		// Lease expired quietly with no takeover: let the active window reclaim it.
+		cur = &viewLease{ClientID: clientID, ClientLabel: clientLabel, HeartbeatAt: now}
+		e.viewLeases[view.Name] = cur
+		return ViewLeaseStatus{Owner: true, Holder: holderOf(cur)}, nil
+
+	case "release":
+		if cur != nil && cur.ClientID == clientID {
+			delete(e.viewLeases, view.Name)
+		}
+		return ViewLeaseStatus{Owner: false, Holder: holderOf(e.viewLeases[view.Name])}, nil
+
+	default:
+		return ViewLeaseStatus{}, errors.New("未知窗口租约操作")
+	}
+}
+
+func resolveAppFile(root, rel string) (string, error) {
+	rel = strings.TrimPrefix(strings.ReplaceAll(rel, "\\", "/"), "/")
+	if err := checkRelative(rel); err != nil {
+		return "", err
+	}
+	full := filepath.Join(root, filepath.FromSlash(rel))
+	rCheck, err := filepath.Rel(root, full)
+	if err != nil || strings.HasPrefix(rCheck, "..") {
+		return "", errors.New("页面路径无效")
+	}
+	info, err := os.Lstat(full)
+	if err != nil {
+		return "", errors.New("页面不存在")
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", errors.New("页面路径无效")
+	}
+	return full, nil
+}
+
+func loadAppReadme(root, declared string) string {
+	candidates := []string{"README.md", "readme.md"}
+	if declared != "" {
+		candidates = []string{declared}
+	}
+	const maxReadmeBytes = 128 << 10
+	for _, rel := range candidates {
+		p, err := resolveAppFile(root, rel)
+		if err != nil {
+			continue
+		}
+		info, err := os.Lstat(p)
+		if err != nil || info.Size() > maxReadmeBytes {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if s := strings.TrimSpace(string(data)); s != "" {
+			return s
+		}
+	}
+	return ""
 }

@@ -73,6 +73,16 @@ func (e *Engine) InstallLink(dir string) (AppView, error) {
 			return AppView{}, fmt.Errorf("操作“%s”：%w", a.ID, err)
 		}
 	}
+	for _, p := range m.ReferencedPages() {
+		if _, err := resolveAppFile(abs, p); err != nil {
+			return AppView{}, fmt.Errorf("页面 %s 不存在", p)
+		}
+	}
+	if m.Readme != "" {
+		if _, err := resolveAppFile(abs, m.Readme); err != nil {
+			return AppView{}, fmt.Errorf("说明文档 %s 不存在", m.Readme)
+		}
+	}
 	staging := e.dir("staging", fmt.Sprintf("%s-%d", m.Name, time.Now().UnixNano()))
 	defer os.RemoveAll(staging)
 	if err := os.MkdirAll(staging, 0o700); err != nil {

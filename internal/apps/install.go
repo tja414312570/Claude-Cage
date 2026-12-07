@@ -85,7 +85,7 @@ func (e *Engine) InstallCatalog(name string) (AppView, error) {
 	if !appName.MatchString(name) {
 		return AppView{}, errors.New("应用名称无效")
 	}
-	// A catalog folder may be named for people (e.g. "mcp功能测试"); the app
+	// A catalog folder may be named for people; the app
 	// is found by the name in its app.json.
 	cat := e.catalog()
 	folder := ""
@@ -238,6 +238,93 @@ func (e *Engine) InstallDir(dir string) (AppView, error) {
 	return e.install(files, "folder")
 }
 
+// ExportZip packages an installed (or hot-reloaded) app directory into a zip
+// archive whose format matches InstallZip, returning the suggested file name.
+func (e *Engine) ExportZip(name string, w io.Writer) (string, error) {
+	view, err := e.App(name)
+	if err != nil {
+		return "", err
+	}
+	dir := e.appDir(view.Name)
+	m, err := LoadManifest(dir)
+	if err != nil {
+		return "", err
+	}
+	files := map[string][]byte{}
+	var total int64
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == "node_modules" || d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		base := d.Name()
+		if base == ".DS_Store" || strings.EqualFold(base, "Thumbs.db") {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		slash := filepath.ToSlash(rel)
+		if err := checkRelative(slash); err != nil {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		if len(data) > maxPackageFile {
+			return fmt.Errorf("文件超过 10 MB：%s", slash)
+		}
+		if total += int64(len(data)); total > maxUnpacked || len(files) >= maxFiles {
+			return errors.New("应用目录超过 50 MB 或 500 个文件")
+		}
+		files[slash] = data
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if _, ok := files[ManifestFile]; !ok {
+		return "", errors.New("缺少 app.json")
+	}
+	names := make([]string, 0, len(files))
+	for k := range files {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+
+	zw := zip.NewWriter(w)
+	for _, k := range names {
+		hdr := &zip.FileHeader{
+			Name:     k,
+			Method:   zip.Deflate,
+			Modified: time.Now().UTC(),
+		}
+		entry, err := zw.CreateHeader(hdr)
+		if err != nil {
+			_ = zw.Close()
+			return "", err
+		}
+		if _, err := entry.Write(files[k]); err != nil {
+			_ = zw.Close()
+			return "", err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%s-%s.zip", m.Name, m.Version), nil
+}
+
 // install writes files as an app. The previous version moves to removed/;
 // its grant stays only if the new version asks for nothing more.
 func (e *Engine) install(files map[string][]byte, source string) (AppView, error) {
@@ -255,6 +342,16 @@ func (e *Engine) install(files map[string][]byte, source string) (AppView, error
 	for _, a := range m.Contributes.Actions {
 		if _, ok := files[a.Script]; !ok {
 			return AppView{}, fmt.Errorf("操作“%s”的脚本 %s 不存在", a.ID, a.Script)
+		}
+	}
+	for _, p := range m.ReferencedPages() {
+		if _, ok := files[p]; !ok {
+			return AppView{}, fmt.Errorf("页面 %s 不存在", p)
+		}
+	}
+	if m.Readme != "" {
+		if _, ok := files[m.Readme]; !ok {
+			return AppView{}, fmt.Errorf("说明文档 %s 不存在", m.Readme)
 		}
 	}
 	portableNames := map[string]string{}
@@ -328,7 +425,11 @@ func (e *Engine) commit(m Manifest, staging, source string) (AppView, error) {
 			s.Apps[m.Name] = st
 		}
 		st.Source = source
-		st.Updated = time.Now().UTC()
+		now := time.Now().UTC()
+		if st.InstalledAt.IsZero() {
+			st.InstalledAt = now
+		}
+		st.Updated = now
 		if !granted(m, st) {
 			st.Enabled = false
 			st.Fingerprint = ""

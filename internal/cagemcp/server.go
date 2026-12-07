@@ -124,9 +124,10 @@ func LocalRequester(ctx context.Context, configPath string, target workbench.Age
 type Server struct {
 	Instances Instances
 	// Proxies is proxy management; nil leaves its tools out.
-	Proxies Proxies
-	Root    string
-	Call    Caller
+	Proxies        Proxies
+	Root           string
+	UseHubCommands bool
+	Call           Caller
 	// TargetCall distinguishes the local workload from the desktop controller.
 	// Call remains for embedders and tests that only use local operations.
 	TargetCall TargetCaller
@@ -149,7 +150,19 @@ func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {
 // for a loopback-only local endpoint; the SDK's DNS-rebinding protections stay
 // enabled.
 func (s *Server) HTTPHandler() http.Handler {
+	return s.scopedHTTPHandler(nil)
+}
+
+// ScopedHTTPHandler is used after the HTTP listener authenticates a client.
+func (s *Server) ScopedHTTPHandler(scopes []string) http.Handler {
+	return s.scopedHTTPHandler(append([]string{}, scopes...))
+}
+
+func (s *Server) scopedHTTPHandler(scopes []string) http.Handler {
 	server := s.build()
+	if scopes != nil {
+		server.AddReceivingMiddleware(scopeMiddleware(scopes))
+	}
 	return mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{
@@ -256,6 +269,9 @@ func tail(text string, limit int) string {
 // ---- instances ----
 
 type createInput struct {
+	instances.SettingsSpec
+	Base string `json:"base,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 	Name  string `json:"name" jsonschema:"name of the new instance"`
 	Proxy string `json:"proxy" jsonschema:"id or name of the proxy (from proxy_status) all of the instance's traffic leaves through"`
 }
@@ -272,12 +288,14 @@ type setGroupInput struct {
 	Group    string `json:"group" jsonschema:"the group it joins; empty takes it out of its group"`
 }
 type selectorInput struct {
-	Instance string `json:"instance" jsonschema:"instance id, name, or a unique start of its id"`
+	Instance  string `json:"instance" jsonschema:"instance id, name, or a unique start of its id"`
+	RequestID string `json:"request_id,omitempty" jsonschema:"stable request ID for retry after missing a reply"`
 }
 type cloneInput struct {
-	Instance string `json:"instance" jsonschema:"stopped instance to copy"`
-	Name     string `json:"name" jsonschema:"name of the copy"`
-	Proxy    string `json:"proxy" jsonschema:"id or name of the proxy the copy uses"`
+	Instance  string `json:"instance" jsonschema:"stopped instance to copy"`
+	Name      string `json:"name" jsonschema:"name of the copy"`
+	Proxy     string `json:"proxy" jsonschema:"id or name of the proxy the copy uses"`
+	RequestID string `json:"request_id,omitempty"`
 }
 type renameInput struct {
 	Instance string `json:"instance"`
@@ -286,6 +304,7 @@ type renameInput struct {
 type deleteInput struct {
 	Instance    string `json:"instance"`
 	ConfirmName string `json:"confirm_name" jsonschema:"the instance's exact name; deleting removes its virtual disk and logins for good"`
+	RequestID   string `json:"request_id,omitempty"`
 }
 
 func (s *Server) registerInstanceTools(server *mcp.Server) {
@@ -304,6 +323,11 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		Name:        "instance_create",
 		Description: "Make an empty instance bound to a proxy of proxy management. Starting it for the first time builds its environment; all of its traffic leaves through the proxy.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createInput) (*mcp.CallToolResult, any, error) {
+		if s.UseHubCommands {
+			inst, err := hubserver.CreatePlatformInstance(ctx, s.Root, in.Name, in.Proxy, in.Base, in.RequestID, in.SettingsSpec)
+			if err != nil { return nil, nil, err }
+			return jsonResult(inst)
+		}
 		inst, err := s.Instances.Create(in.Name, in.Proxy)
 		if err != nil {
 			return nil, nil, err
@@ -357,6 +381,9 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		op := op
 		mcp.AddTool(server, &mcp.Tool{Name: op.name, Description: op.description},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in selectorInput) (*mcp.CallToolResult, any, error) {
+				if s.UseHubCommands {
+					return s.commandResult(ctx, hubserver.Command{Action: op.kind, Instance: in.Instance, RequestID: in.RequestID})
+				}
 				inst, err := s.resolve(in.Instance)
 				if err != nil {
 					return nil, nil, err
@@ -377,6 +404,9 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		Description: "Rebuild a broken instance as a clean environment while keeping its instance id, name and proxy. Its virtual disk, logins and profile settings are replaced. The instance stays stopped afterward.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &reinitializeDestructive},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in selectorInput) (*mcp.CallToolResult, any, error) {
+		if s.UseHubCommands {
+			return s.commandResult(ctx, hubserver.Command{Action: "reinitialize", Instance: in.Instance, RequestID: in.RequestID})
+		}
 		inst, err := s.resolve(in.Instance)
 		if err != nil {
 			return nil, nil, err
@@ -417,6 +447,9 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		Name:        "instance_clone",
 		Description: "Copy a stopped instance's virtual machine into a new instance bound to the given proxy, with a new machine identity.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in cloneInput) (*mcp.CallToolResult, any, error) {
+		if s.UseHubCommands {
+			return s.commandResult(ctx, hubserver.Command{Action: "clone", Instance: in.Instance, Name: in.Name, Proxy: in.Proxy, RequestID: in.RequestID})
+		}
 		inst, err := s.resolve(in.Instance)
 		if err != nil {
 			return nil, nil, err
@@ -450,6 +483,9 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		}
 		if in.ConfirmName != inst.Name {
 			return nil, nil, fmt.Errorf("confirm_name must equal the instance name %q", inst.Name)
+		}
+		if s.UseHubCommands {
+			return s.commandResult(ctx, hubserver.Command{Action: "delete", Instance: inst.ID, RequestID: in.RequestID})
 		}
 		finish := s.beginRecord("delete", inst)
 		runErr := s.Instances.Delete(ctx, inst.ID)

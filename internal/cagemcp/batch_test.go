@@ -64,6 +64,9 @@ func (b *batchInstances) Stop(_ context.Context, sel string, _, _ io.Writer) err
 }
 
 func (b *batchInstances) Delete(ctx context.Context, id string) error {
+	if b.running[id] {
+		return errors.New("实例仍在运行")
+	}
 	if id == b.failID {
 		return errors.New("磁盘被占用")
 	}
@@ -158,7 +161,7 @@ func TestInstanceBatchCreateUsesTheHubNaming(t *testing.T) {
 	}
 }
 
-func TestInstanceBatchDeleteConfirmsStopsAndContinues(t *testing.T) {
+func TestInstanceBatchDeleteRefusesRunningAndContinues(t *testing.T) {
 	fake := &batchInstances{
 		fakeInstances: &fakeInstances{list: []instances.Instance{{ID: "aa11", Name: "one"}, {ID: "bb22", Name: "two"}, {ID: "cc33", Name: "three"}}},
 		running:       map[string]bool{"bb22": true},
@@ -185,13 +188,14 @@ func TestInstanceBatchDeleteConfirmsStopsAndContinues(t *testing.T) {
 	if err := json.Unmarshal([]byte(firstText(t, r)), &reply); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(fake.stopped, ",") != "bb22" {
-		t.Fatalf("stopped %v, want only the running instance", fake.stopped)
+	if len(fake.stopped) != 0 {
+		t.Fatalf("deletion stopped a running instance: %v", fake.stopped)
 	}
-	if strings.Join(fake.deleted, ",") != "aa11,bb22" || len(reply.Deleted) != 2 {
+	if strings.Join(fake.deleted, ",") != "aa11" || len(reply.Deleted) != 1 {
 		t.Fatalf("deleted %v reply %+v", fake.deleted, reply.Deleted)
 	}
-	if len(reply.Failed) != 1 || reply.Failed[0].Name != "three" || !strings.Contains(reply.Failed[0].Error, "磁盘被占用") {
+	if len(reply.Failed) != 2 || reply.Failed[0].Name != "two" || reply.Failed[1].Name != "three" ||
+		!strings.Contains(reply.Failed[1].Error, "磁盘被占用") {
 		t.Fatalf("failed %+v", reply.Failed)
 	}
 }

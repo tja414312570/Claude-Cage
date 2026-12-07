@@ -14,7 +14,8 @@ import (
 // fakeWindows adds window placement to the fake instance manager.
 type fakeWindows struct {
 	*fakeInstances
-	arranged []string
+	arranged   []string
+	hubRaised  int
 }
 
 func (f *fakeWindows) InstanceWindowState(sel string) (instances.WindowState, error) {
@@ -25,6 +26,11 @@ func (f *fakeWindows) InstanceWindowState(sel string) (instances.WindowState, er
 func (f *fakeWindows) ArrangeInstanceWindow(sel string, center, topmost bool) (instances.WindowState, error) {
 	f.arranged = append(f.arranged, sel+" "+map[bool]string{true: "center", false: "keep"}[center]+" "+map[bool]string{true: "top", false: "normal"}[topmost])
 	return instances.WindowState{Open: true, Visible: true, Topmost: topmost, Centered: center}, nil
+}
+
+func (f *fakeWindows) RaiseHubWindow() (instances.WindowState, error) {
+	f.hubRaised++
+	return instances.WindowState{Open: true, PID: 100, Visible: true, Topmost: false, Title: "Cage 管理中心"}, nil
 }
 
 func TestWindowToolsReadAndArrangeTheInstanceWindow(t *testing.T) {
@@ -57,6 +63,10 @@ func TestWindowToolsReadAndArrangeTheInstanceWindow(t *testing.T) {
 	}
 	if fake.arranged[1] != "work keep normal" {
 		t.Fatalf("arrange %v", fake.arranged)
+	}
+	r, err = run(t, s, "hub_window_raise", map[string]any{})
+	if err != nil || r.IsError || fake.hubRaised != 1 || !strings.Contains(firstText(t, r), `"topmost": false`) {
+		t.Fatalf("hub_window_raise %v %+v raised=%d", err, r, fake.hubRaised)
 	}
 	// show asks the Cage window to switch to the tab; without it, only the
 	// browser's own active tab changes.

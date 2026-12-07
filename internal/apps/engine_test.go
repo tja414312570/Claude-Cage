@@ -557,6 +557,39 @@ func TestZipInstallRefusesEscapesAndAcceptsATopFolder(t *testing.T) {
 	}
 }
 
+func TestExportZipRoundTrip(t *testing.T) {
+	e, _, _ := newTestEngine(t, fstest.MapFS{})
+	m := strings.Replace(manifest("", "", 60), `"demo"`, `"roundtrip"`, 1)
+	var src bytes.Buffer
+	zw := zip.NewWriter(&src)
+	for name, body := range map[string]string{
+		"app.json":    m,
+		"src/main.ts": "export default () => 42",
+	} {
+		w, _ := zw.Create(name)
+		io.WriteString(w, body)
+	}
+	zw.Close()
+	if _, err := e.InstallZip(&src); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	filename, err := e.ExportZip("roundtrip", &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filename != "roundtrip-1.0.0.zip" {
+		t.Fatalf("unexpected filename %q", filename)
+	}
+
+	e2, _, _ := newTestEngine(t, fstest.MapFS{})
+	v, err := e2.InstallZip(&buf)
+	if err != nil || v.Name != "roundtrip" || v.Source != "file" {
+		t.Fatalf("re-install from ExportZip failed: %+v %v", v, err)
+	}
+}
+
 func TestCompileStaysInsideTheAppFolder(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "app")

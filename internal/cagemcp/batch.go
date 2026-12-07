@@ -2,8 +2,7 @@ package cagemcp
 
 // Batch tools mirror the Hub's batch actions: instance batch-create and
 // proxy batch-create/batch-delete call the same production functions, and
-// instance batch delete follows the Hub page (stop a running instance, then
-// delete it, one by one; a failure does not stop the others).
+// instance batch delete follows the same stopped-only policy as the Hub.
 
 import (
 	"context"
@@ -20,9 +19,12 @@ import (
 )
 
 type instanceBatchCreateInput struct {
-	Proxies []string `json:"proxies" jsonschema:"proxy ids or names from proxy_status; each gets count new instances"`
-	Count   int      `json:"count,omitempty" jsonschema:"instances per proxy, 1-20, default 1; at most 200 in total"`
-	Prefix  string   `json:"prefix,omitempty" jsonschema:"name prefix, default cage; names continue from prefix-01 and never collide"`
+	instances.SettingsSpec
+	Proxies   []string `json:"proxies" jsonschema:"proxy ids or names from proxy_status; each gets count new instances"`
+	Count     int      `json:"count,omitempty" jsonschema:"instances per proxy, 1-20, default 1; at most 200 in total"`
+	Prefix    string   `json:"prefix,omitempty" jsonschema:"name prefix, default cage; names continue from prefix-01 and never collide"`
+	Base      string   `json:"base,omitempty" jsonschema:"base template revision; omit to use the current default"`
+	RequestID string   `json:"request_id,omitempty" jsonschema:"stable idempotency key to recover the same result on a retry"`
 }
 
 type instanceBatchDeleteInput struct {
@@ -105,8 +107,19 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 		Name: "instance_batch_create",
 		Description: "Create count empty instances for each selected proxy, the same as the Hub's batch create. " +
 			"Names are generated as prefix-01, prefix-02… Returns created instances and per-instance failures; one failure does not stop the others.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in instanceBatchCreateInput) (*mcp.CallToolResult, any, error) {
-		created, failed, err := hubserver.BatchCreateInstances(s.Instances, in.Proxies, in.Count, in.Prefix)
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceBatchCreateInput) (*mcp.CallToolResult, any, error) {
+		var created []instances.Instance
+		var failed []hubserver.BatchInstanceFailure
+		var err error
+		if s.UseHubCommands {
+			created, failed, err = hubserver.CreatePlatformBatch(ctx, s.Root, in.Proxies, in.Count, in.Prefix, in.Base, in.RequestID, in.SettingsSpec)
+		} else if in.Base != "" {
+			return nil, nil, errors.New("selecting a template revision requires a Hub")
+		} else if in.Features != nil || in.Resources != nil {
+			created, failed, err = hubserver.BatchCreateInstancesFrom(s.Instances, in.Proxies, in.Count, in.Prefix, "", in.SettingsSpec)
+		} else {
+			created, failed, err = hubserver.BatchCreateInstances(s.Instances, in.Proxies, in.Count, in.Prefix)
+		}
 		if err != nil {
 			return nil, nil, err
 		}
@@ -115,7 +128,7 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "instance_batch_delete",
 		Description: "Permanently delete several instances with their virtual disks, logins and settings, the same as the Hub's batch delete: " +
-			"a running instance is stopped first. confirm_names must list the exact name of every selected instance. Ask the user first.",
+			"running instances are refused; stop them separately. confirm_names must list the exact name of every selected instance. Ask the user first.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceBatchDeleteInput) (*mcp.CallToolResult, any, error) {
 		if len(in.Instances) == 0 {
@@ -142,12 +155,6 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 		if !sameNames(names, in.ConfirmNames) {
 			return nil, nil, fmt.Errorf("confirm_names must list exactly these instance names: %q", names)
 		}
-		running := map[string]bool{}
-		if list, err := s.Instances.List(ctx); err == nil {
-			for _, info := range list {
-				running[info.ID] = info.StateError == "" && info.State.Running()
-			}
-		}
 		deleted := []batchDeleted{}
 		failed := []batchDeleteFailure{}
 		for _, inst := range selected {
@@ -155,16 +162,14 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 				failed = append(failed, batchDeleteFailure{Instance: inst.ID, Name: inst.Name, Error: ctx.Err().Error()})
 				continue
 			}
-			var out strings.Builder
-			if running[inst.ID] {
-				if err := s.Instances.Stop(ctx, inst.ID, &out, &out); err != nil {
-					failed = append(failed, batchDeleteFailure{Instance: inst.ID, Name: inst.Name, Error: fmt.Sprintf("stop: %v\n%s", err, tail(out.String(), 500))})
-					continue
-				}
+			var deleteErr error
+			if s.UseHubCommands {
+				_, deleteErr = s.executeCommand(ctx, hubserver.Command{Action: "delete", Instance: inst.ID})
+			} else {
+				finish := s.beginRecord("delete", inst)
+				deleteErr = s.Instances.Delete(ctx, inst.ID)
+				endRecord(finish, deleteErr, "")
 			}
-			finish := s.beginRecord("delete", inst)
-			deleteErr := s.Instances.Delete(ctx, inst.ID)
-			endRecord(finish, deleteErr, out.String())
 			if deleteErr != nil {
 				failed = append(failed, batchDeleteFailure{Instance: inst.ID, Name: inst.Name, Error: deleteErr.Error()})
 				continue
@@ -206,9 +211,14 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 						continue
 					}
 					var output strings.Builder
-					finish := s.beginRecord(action.kind, inst)
-					runErr := action.run(ctx, inst.ID, &output, &output)
-					endRecord(finish, runErr, output.String())
+					var runErr error
+					if s.UseHubCommands {
+						_, runErr = s.executeCommand(ctx, hubserver.Command{Action: action.kind, Instance: inst.ID})
+					} else {
+						finish := s.beginRecord(action.kind, inst)
+						runErr = action.run(ctx, inst.ID, &output, &output)
+						endRecord(finish, runErr, output.String())
+					}
 					if runErr != nil {
 						failed = append(failed, batchDeleteFailure{Instance: inst.ID, Name: inst.Name, Error: fmt.Sprintf("%v\n%s", runErr, tail(output.String(), 500))})
 						continue

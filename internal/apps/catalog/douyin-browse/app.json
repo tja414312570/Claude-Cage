@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "在运行中的实例里打开抖音网页版，点击“推荐”，停留几秒后截图；可选用 AI 判断页面是否在播放视频。",
   "author": "Cage",
+  "readme": "README.md",
   "permissions": ["instances.read", "browser.control", "ai"],
   "contributes": {
     "actions": [

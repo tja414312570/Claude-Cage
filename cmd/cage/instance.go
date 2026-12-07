@@ -74,27 +74,20 @@ func takeFlag(args []string, name string) (rest []string, value string, ok bool)
 	return rest, value, true
 }
 
-// runInstanceAction runs one long instance action and writes the same durable
-// operation record the Hub writes, so a command-line start, stop or delete
-// shows up in the Hub's operations page. The output still goes to the
-// terminal; a record that cannot be written never fails the action.
-func runInstanceAction(ctx context.Context, root, kind, selector string, m *instances.Manager, stdout, stderr io.Writer,
-	run func(context.Context, string, io.Writer, io.Writer) error) error {
-	inst, err := m.Resolve(selector)
-	if err != nil {
-		return err
+func runInstanceAction(ctx context.Context, root string, out io.Writer, command hubserver.Command) (operations.Operation, error) {
+	lastOutput, lastMessage := "", ""
+	command.Source = "cli"
+	command.Progress = func(op operations.Operation) {
+		if op.Message != "" && op.Message != lastMessage {
+			fmt.Fprintln(out, op.Message)
+			lastMessage = op.Message
+		}
+		if op.Output != lastOutput {
+			fmt.Fprint(out, strings.TrimPrefix(op.Output, lastOutput))
+			lastOutput = op.Output
+		}
 	}
-	var captured strings.Builder
-	out, errOut := io.MultiWriter(stdout, &captured), io.MultiWriter(stderr, &captured)
-	var finish func(error, string)
-	if _, done, beginErr := operations.NewRecorder(root).Begin(kind, inst.ID, inst.Name, operations.OriginCLI); beginErr == nil {
-		finish = done
-	}
-	runErr := run(ctx, inst.ID, out, errOut)
-	if finish != nil {
-		finish(runErr, captured.String())
-	}
-	return runErr
+	return hubserver.ExecuteCommand(ctx, root, "", command)
 }
 
 func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
@@ -131,44 +124,22 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 			return usage("create NAME --proxy PROXY")
 		}
 		var inst instances.Instance
-		if inst, runErr = m.Create(names[0], proxy); runErr == nil {
+		if inst, runErr = hubserver.CreatePlatformInstance(ctx, root, names[0], proxy, "", "", instances.SettingsSpec{}); runErr == nil {
 			fmt.Fprintf(stdout, "已创建实例“%s”（%s）。运行 cage instance start %s 构建并启动它。\n", inst.Name, inst.ID, inst.ID)
 		}
-	case "start":
+	case "start", "stop", "restart":
 		if len(rest) != 1 {
-			return usage("start SELECTOR")
+			return usage(command + " SELECTOR")
 		}
-		runErr = runInstanceAction(ctx, root, "start", rest[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) error {
-			return m.Start(ctx, id, out, errOut)
-		})
-	case "stop":
-		if len(rest) != 1 {
-			return usage("stop SELECTOR")
-		}
-		runErr = runInstanceAction(ctx, root, "stop", rest[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) error {
-			return m.Stop(ctx, id, out, errOut)
-		})
-	case "restart":
-		if len(rest) != 1 {
-			return usage("restart SELECTOR")
-		}
-		runErr = runInstanceAction(ctx, root, "restart", rest[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) error {
-			if err := m.Stop(ctx, id, out, errOut); err != nil {
-				return err
-			}
-			return m.Start(ctx, id, out, errOut)
-		})
+		_, runErr = runInstanceAction(ctx, root, stdout, hubserver.Command{Action: command, Instance: rest[0]})
 	case "reinitialize":
 		if len(rest) != 1 {
 			return usage("reinitialize SELECTOR")
 		}
-		var inst instances.Instance
-		runErr = runInstanceAction(ctx, root, "reinitialize", rest[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) (err error) {
-			inst, err = m.Reinitialize(ctx, id, out, errOut)
-			return err
-		})
-		if runErr == nil {
-			fmt.Fprintf(stdout, "实例“%s”（%s）已重新初始化，代理保持不变；启动后使用当前基础环境。\n", inst.Name, inst.ID)
+		op, err := runInstanceAction(ctx, root, stdout, hubserver.Command{Action: "reinitialize", Instance: rest[0]})
+		runErr = err
+		if err == nil {
+			fmt.Fprintf(stdout, "实例“%s”（%s）已重新初始化，代理保持不变；启动后使用当前基础环境。\n", op.InstanceName, op.InstanceID)
 		}
 	case "open":
 		if len(rest) != 1 {
@@ -188,13 +159,10 @@ func runInstance(args []string, in *os.File, stdout, stderr io.Writer) int {
 		if !ok || len(names) != 2 || proxy == "" {
 			return usage("clone SELECTOR NAME --proxy PROXY")
 		}
-		var inst instances.Instance
-		runErr = runInstanceAction(ctx, root, "clone", names[0], m, stdout, stderr, func(ctx context.Context, id string, out, errOut io.Writer) (err error) {
-			inst, err = m.Clone(ctx, id, names[1], proxy)
-			return err
-		})
-		if runErr == nil {
-			fmt.Fprintf(stdout, "已复制为实例“%s”（%s），它有新的机器标识，经所选代理联网。\n", inst.Name, inst.ID)
+		op, err := runInstanceAction(ctx, root, stdout, hubserver.Command{Action: "clone", Instance: names[0], Name: names[1], Proxy: proxy})
+		runErr = err
+		if err == nil {
+			fmt.Fprintf(stdout, "已复制为实例“%s”（%s），它有新的机器标识，经所选代理联网。\n", names[1], op.ResultInstance)
 		}
 	case "clone-vm":
 		// Internal: `clone` runs it in a child process, because it changes
@@ -339,15 +307,7 @@ func deleteInstance(ctx context.Context, root string, m *instances.Manager, args
 			return errors.New("名称不符，已取消")
 		}
 	}
-	var captured strings.Builder
-	var finish func(error, string)
-	if _, done, beginErr := operations.NewRecorder(root).Begin("delete", inst.ID, inst.Name, operations.OriginCLI); beginErr == nil {
-		finish = done
-	}
-	deleteErr := m.Delete(ctx, inst.ID)
-	if finish != nil {
-		finish(deleteErr, captured.String())
-	}
+	_, deleteErr := runInstanceAction(ctx, root, out, hubserver.Command{Action: "delete", Instance: inst.ID})
 	if deleteErr != nil {
 		return deleteErr
 	}

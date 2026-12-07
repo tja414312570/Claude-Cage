@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -23,14 +24,18 @@ import (
 
 // runCtx is what one run's calls are served with.
 type runCtx struct {
-	e        *Engine
-	run      *Run
-	m        Manifest
-	dir      string
-	settings map[string]string
-	secrets  map[string]string
-	sem      chan struct{}
-	mcp      mcpSession
+	e          *Engine
+	run        *Run
+	m          Manifest
+	dir        string
+	settings   map[string]string
+	secrets    map[string]string
+	sem        chan struct{}
+	mcp        mcpSession
+	permMu     sync.Mutex
+	askPermMu  sync.Mutex
+	granted    map[string]bool
+	grantedNet []string
 }
 
 func (rc *runCtx) redact(s string) string { return rc.e.redactRun(rc.run, s) }
@@ -48,11 +53,135 @@ func decode[T any](params json.RawMessage) (T, error) {
 	return v, nil
 }
 
+func (rc *runCtx) hasGranted(p string) bool {
+	rc.permMu.Lock()
+	defer rc.permMu.Unlock()
+	return rc.granted[p]
+}
+
+func (rc *runCtx) grantSessionPerm(p string) {
+	rc.permMu.Lock()
+	defer rc.permMu.Unlock()
+	if rc.granted == nil {
+		rc.granted = map[string]bool{}
+	}
+	rc.granted[p] = true
+}
+
+func (rc *runCtx) hasGrantedHost(host string) bool {
+	rc.permMu.Lock()
+	defer rc.permMu.Unlock()
+	return hostAllowed(rc.grantedNet, host)
+}
+
+func (rc *runCtx) grantSessionHost(entry string) {
+	rc.permMu.Lock()
+	defer rc.permMu.Unlock()
+	for _, existing := range rc.grantedNet {
+		if existing == entry {
+			return
+		}
+	}
+	rc.grantedNet = append(rc.grantedNet, entry)
+}
+
+// matchingNetworkEntry finds the declared network rule matching host (preferring
+// an exact match over a wildcard entry).
+func matchingNetworkEntry(list []string, host string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	for _, h := range list {
+		if h == host {
+			return h
+		}
+	}
+	for _, h := range list {
+		if strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:]) {
+			return h
+		}
+	}
+	return ""
+}
+
+func (rc *runCtx) requestPermission(perm, host string) error {
+	rc.askPermMu.Lock()
+	defer rc.askPermMu.Unlock()
+	if host == "" && rc.hasGranted(perm) {
+		return nil
+	}
+	if host != "" && rc.hasGrantedHost(host) {
+		return nil
+	}
+	if rc.run.Trigger != nil {
+		if host != "" {
+			return fmt.Errorf("未授予访问网站 %s 的权限，请在应用中心的“权限管理”中开启", host)
+		}
+		return fmt.Errorf("未授予权限 %s，请在应用中心的“权限管理”中开启", perm)
+	}
+	msg := fmt.Sprintf("应用“%s”正在请求权限 %s。是否允许？", rc.m.Title(), perm)
+	if host != "" {
+		msg = fmt.Sprintf("应用“%s”正在请求访问网站 %s。是否允许？", rc.m.Title(), host)
+	}
+	answer, err := rc.e.ask(rc.run, Question{
+		ID:      newID(),
+		Title:   "动态权限申请",
+		Message: msg,
+		Options: []QuestionOption{
+			{Value: "allow_once", Label: "仅本次允许", Description: "仅在当前运行内生效，结束后自动收回"},
+			{Value: "allow_always", Label: "始终允许", Description: "保存到权限管理，后续运行不再询问"},
+			{Value: "deny", Label: "拒绝", Description: "拒绝本次权限请求"},
+		},
+		AskedAt: time.Now().UTC(),
+	}, 2*time.Minute)
+	if err != nil {
+		if host != "" {
+			return fmt.Errorf("未授予访问网站 %s 的权限：%v", host, err)
+		}
+		return fmt.Errorf("未授予权限 %s：%v", perm, err)
+	}
+	switch answer {
+	case "allow_once":
+		if host != "" {
+			rc.grantSessionHost(matchingNetworkEntry(rc.m.Network, host))
+		} else {
+			rc.grantSessionPerm(perm)
+		}
+		return nil
+	case "allow_always":
+		if host != "" {
+			entry := matchingNetworkEntry(rc.m.Network, host)
+			rc.grantSessionHost(entry)
+			_ = rc.e.grantOnePermission(rc.m.Name, PermNetwork, entry)
+		} else {
+			rc.grantSessionPerm(perm)
+			_ = rc.e.grantOnePermission(rc.m.Name, perm, "")
+		}
+		return nil
+	default:
+		if host != "" {
+			return fmt.Errorf("用户拒绝了访问网站 %s 的权限", host)
+		}
+		return fmt.Errorf("用户拒绝了权限 %s", perm)
+	}
+}
+
 func (rc *runCtx) need(p string) error {
 	if !rc.m.Has(p) {
 		return fmt.Errorf("应用没有声明权限 %s", p)
 	}
-	return nil
+	if rc.hasGranted(p) {
+		return nil
+	}
+	return rc.requestPermission(p, "")
+}
+
+func (rc *runCtx) ensureHost(host string) error {
+	if !hostAllowed(rc.m.Network, host) {
+		return fmt.Errorf("应用没有在 network 里声明主机 %s", host)
+	}
+	if rc.hasGrantedHost(host) {
+		return nil
+	}
+	return rc.requestPermission(PermNetwork, host)
 }
 
 // methodPermission is the permission each call needs; "" needs none.
@@ -360,8 +489,18 @@ func (rc *runCtx) instances(ctx context.Context, op string, params json.RawMessa
 			verb = "停止"
 		}
 		rc.e.log(rc.run, "info", fmt.Sprintf("%s实例“%s”…", verb, inst.Name))
-		if err := run(callCtx, inst.ID, &limited{w: &out, n: 64 << 10}, &limited{w: &out, n: 64 << 10}); err != nil {
-			return nil, fmt.Errorf("%v %s", err, tail(out.String(), 600))
+		var runErr error
+		if rc.e.InstanceLifecycle != nil {
+			action := "start"
+			if op == "stop" {
+				action = "stop"
+			}
+			runErr = rc.e.InstanceLifecycle(callCtx, action, inst.ID)
+		} else {
+			runErr = run(callCtx, inst.ID, &limited{w: &out, n: 64 << 10}, &limited{w: &out, n: 64 << 10})
+		}
+		if runErr != nil {
+			return nil, fmt.Errorf("%v %s", runErr, tail(out.String(), 600))
 		}
 		v, _, err = rc.find(ctx, inst.ID)
 		return v, err
@@ -674,8 +813,8 @@ func (rc *runCtx) fetch(ctx context.Context, params json.RawMessage) (any, error
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
 		return nil, errors.New("url 需要是 http 或 https 地址")
 	}
-	if !hostAllowed(rc.m.Network, u.Hostname()) {
-		return nil, fmt.Errorf("应用没有在 network 里声明主机 %s", u.Hostname())
+	if err := rc.ensureHost(u.Hostname()); err != nil {
+		return nil, err
 	}
 	method := strings.ToUpper(in.Method)
 	if method == "" {
@@ -725,8 +864,8 @@ func (rc *runCtx) fetch(ctx context.Context, params json.RawMessage) (any, error
 		if r.URL.Scheme != "https" && r.URL.Scheme != "http" {
 			return fmt.Errorf("重定向到了不支持的地址 %s", r.URL)
 		}
-		if !hostAllowed(rc.m.Network, r.URL.Hostname()) {
-			return fmt.Errorf("重定向到了未声明的主机 %s", r.URL.Hostname())
+		if err := rc.ensureHost(r.URL.Hostname()); err != nil {
+			return fmt.Errorf("重定向：%w", err)
 		}
 		return nil
 	}
