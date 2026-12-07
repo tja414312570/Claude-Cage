@@ -2,7 +2,6 @@ package hubserver
 
 import (
 	"archive/tar"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -18,6 +17,9 @@ import (
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/diagnostics"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
+	"github.com/Lee-xeo/Claude-Cage/internal/host"
+	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
 )
@@ -45,6 +47,8 @@ var instanceExportFiles = map[string]bool{
 	"network-intent.json":  true,
 	"initialization.json":  true,
 	"default-plugins.json": true,
+	"features.json":        true,
+	"resource-limits.json": true,
 }
 
 func (s *Server) instanceExport(w http.ResponseWriter, r *http.Request) {
@@ -53,14 +57,16 @@ func (s *Server) instanceExport(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	profile := s.Instances.Profile(inst)
-	if running, err := s.Instances.Controller.State(r.Context(), profile); err != nil {
+	if err := s.Instances.WithStopped(r.Context(), inst.ID, func(locked instances.Instance) error {
+		s.exportStoppedInstance(w, locked)
+		return nil
+	}); err != nil {
 		requestError(w, err)
-		return
-	} else if running.Running() {
-		requestError(w, errors.New("请先停止实例，再导出"))
-		return
 	}
+}
+
+func (s *Server) exportStoppedInstance(w http.ResponseWriter, inst instances.Instance) {
+	profile := s.Instances.Profile(inst)
 	vmName := cage.InstanceName(profile, cage.EnvironmentDir(profile))
 	vmRoot, err := cage.ProfileLimaHome(profile, false)
 	if err != nil {
@@ -70,6 +76,17 @@ func (s *Server) instanceExport(w http.ResponseWriter, r *http.Request) {
 	vmRoot = filepath.Join(vmRoot, vmName)
 	if _, err := os.Stat(filepath.Join(vmRoot, "lima.yaml")); err != nil {
 		requestError(w, errors.New("实例还没有虚拟机，无法导出"))
+		return
+	}
+	config, err := cage.Load(s.Instances.ConfigPath(inst))
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	config.ProxyURL, config.ProxyRevision = "", ""
+	configData, err := json.Marshal(config)
+	if err != nil {
+		requestError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-cageenv")
@@ -96,10 +113,16 @@ func (s *Server) instanceExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := writeArchiveFile(tw, "profile/config.json", filepath.Join(profile, "config.json"), digests); err != nil {
+	const configName = "profile/config.json"
+	if err := tw.WriteHeader(&tar.Header{Name: configName, Size: int64(len(configData)), Mode: 0o600}); err != nil {
 		diagnostics.Log("error", "hub", "导出实例配置失败："+err.Error())
 		return
 	}
+	if _, err := tw.Write(configData); err != nil {
+		diagnostics.Log("error", "hub", "导出实例配置失败："+err.Error())
+		return
+	}
+	digests[configName] = archiveDigest(configData)
 	if err := walkArchiveTree(tw, filepath.Join(profile, "plugins"), "profile/plugins", digests); err != nil {
 		diagnostics.Log("error", "hub", "导出插件失败："+err.Error())
 		return
@@ -190,7 +213,7 @@ func walkArchiveTree(tw *tar.Writer, root, prefix string, digests map[string]str
 }
 
 func cleanArchivePath(name string) (string, error) {
-	if name == "" || strings.Contains(name, "\\") || path.IsAbs(name) {
+	if name == "" || strings.ContainsAny(name, "\\:") || path.IsAbs(name) {
 		return "", errors.New("实例包包含无效路径")
 	}
 	clean := path.Clean(name)
@@ -205,6 +228,13 @@ func safeArchiveTarget(root, rel string) (string, error) {
 	check, err := filepath.Rel(root, target)
 	if err != nil || check == ".." || strings.HasPrefix(check, ".."+string(filepath.Separator)) {
 		return "", errors.New("实例包包含越界路径")
+	}
+	for parent := target; parent != root && parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+		if info, err := os.Lstat(parent); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("实例包不能覆盖或穿过链接")
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
 	}
 	return target, nil
 }
@@ -232,15 +262,13 @@ func (s *Server) instanceImport(w http.ResponseWriter, r *http.Request) {
 		requestError(w, errors.New("实例包版本不受支持"))
 		return
 	}
-	inst, err := s.Instances.Create(name, proxy)
+	inst, err := s.Instances.PrepareImport(name, proxy)
 	if err != nil {
 		requestError(w, err)
 		return
 	}
 	cleanup := func(cause error) {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Minute)
-		defer cancel()
-		if deleteErr := s.Instances.Delete(ctx, inst.ID); deleteErr != nil {
+		if deleteErr := s.Instances.AbortImport(inst); deleteErr != nil {
 			cause = errors.Join(cause, fmt.Errorf("清理未完成的导入实例失败：%w", deleteErr))
 		}
 		requestError(w, cause)
@@ -255,6 +283,8 @@ func (s *Server) instanceImport(w http.ResponseWriter, r *http.Request) {
 	digests := map[string]string{}
 	var checksums map[string]string
 	var exportedConfig []byte
+	var guestProfileStage string
+	seen := map[string]bool{"format.json": true}
 	for {
 		header, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -269,9 +299,11 @@ func (s *Server) instanceImport(w http.ResponseWriter, r *http.Request) {
 			cleanup(err)
 			return
 		}
-		if name == "format.json" {
-			continue
+		if seen[name] {
+			cleanup(errors.New("实例包包含重复文件"))
+			return
 		}
+		seen[name] = true
 		if name == "sha256.json" {
 			if header.Size > 4<<20 {
 				cleanup(errors.New("实例包校验清单过大"))
@@ -288,6 +320,19 @@ func (s *Server) instanceImport(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(name, "profile/"):
 			rel := strings.TrimPrefix(name, "profile/")
+			if rel == guestprofile.Filename {
+				if header.Typeflag != tar.TypeReg || header.Size > 8192 {
+					cleanup(errors.New("实例包中的客机账户配置无效"))
+					return
+				}
+				guestProfileStage, err = os.MkdirTemp(profile, ".import-guest-")
+				if err != nil {
+					cleanup(err)
+					return
+				}
+				target = filepath.Join(guestProfileStage, guestprofile.Filename)
+				break
+			}
 			if rel == "config.json" {
 				if header.Size > 128<<10 {
 					cleanup(errors.New("实例配置过大"))
@@ -364,29 +409,39 @@ func (s *Server) instanceImport(w http.ResponseWriter, r *http.Request) {
 		cleanup(errors.New("实例包校验失败，文件可能已损坏"))
 		return
 	}
+	if guestProfileStage != "" {
+		stagedProfile := filepath.Join(guestProfileStage, guestprofile.Filename)
+		if err := host.ProtectFile(stagedProfile); err != nil {
+			cleanup(err)
+			return
+		}
+		importedProfile, err := guestprofile.Load(guestProfileStage)
+		if err != nil || importedProfile == nil {
+			cleanup(errors.Join(errors.New("实例包中的客机账户配置无效"), err))
+			return
+		}
+		if err := guestprofile.Replace(profile, importedProfile); err != nil {
+			cleanup(err)
+			return
+		}
+		if err := os.Remove(stagedProfile); err != nil {
+			cleanup(err)
+			return
+		}
+		if err := os.Remove(guestProfileStage); err != nil {
+			cleanup(err)
+			return
+		}
+	}
 	if len(exportedConfig) > 0 {
 		if err := mergeImportedConfig(s.Instances.ConfigPath(inst), exportedConfig); err != nil {
 			cleanup(err)
 			return
 		}
 	}
-	if err := s.Instances.ReidentifyVM(r.Context(), inst.ID); err != nil {
+	if err := s.Instances.CommitImport(r.Context(), inst, format.Group, format.Tags); err != nil {
 		cleanup(err)
 		return
-	}
-	// The labels of the exported instance come back with it; an older package
-	// has none and the new instance simply stays unlabelled.
-	if format.Group != "" {
-		if _, err = s.Instances.SetGroup(inst.ID, format.Group); err != nil {
-			cleanup(err)
-			return
-		}
-	}
-	if len(format.Tags) > 0 {
-		if _, err = s.Instances.SetTags(inst.ID, format.Tags); err != nil {
-			cleanup(err)
-			return
-		}
 	}
 	imported, err := s.Instances.Resolve(inst.ID)
 	if err != nil {
@@ -435,7 +490,8 @@ func sameDigests(got, want map[string]string) bool {
 }
 
 func safeSymlink(target string) bool {
-	return target != "" && !filepath.IsAbs(target) && !strings.HasPrefix(target, "/") && !strings.Contains(target, "..")
+	return target != "" && !strings.ContainsAny(target, "\\:") && !filepath.IsAbs(target) &&
+		!strings.HasPrefix(target, "/") && !strings.Contains(target, "..")
 }
 
 func mergeImportedConfig(dest string, data []byte) error {

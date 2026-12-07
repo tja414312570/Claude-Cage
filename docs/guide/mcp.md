@@ -6,14 +6,15 @@ Cage 提供两种本地接入方式：
 - **stdio**：`cage mcp` 由客户端作为子进程启动，通过标准输入输出通信，不打开端口。标准输出只用于 MCP 协议。
 - **Streamable HTTP**：`cage mcp start` 在 `127.0.0.1:3001` 启动独立服务，客户端填写 `http://127.0.0.1:3001/mcp`。端口被占用时会依次尝试后续端口；实际 URL 可在管理中心的“系统设置”中复制。
 
-管理中心 → 系统设置 → `MCP · Streamable HTTP` 提供运行状态、启动/停止按钮和可直接复制的客户端 JSON：
+在管理中心 → 系统设置 → `MCP · Streamable HTTP` 启动服务，为每个客户端输入名称并选择授权。默认只读；实例操作、桌面、终端、邮件和保险箱须显式授权，「全部」还允许通用 API 和破坏性工具。签发时可以复制带凭证的 JSON；离开页面后无法再次显示明文，可以重新签发并撤销旧客户端。旧版无凭证的 HTTP 配置需要重新授权。stdio 仍随本机客户端启动：
 
 ```json
 {
   "mcpServers": {
     "Cage": {
       "type": "streamable_http",
-      "url": "http://127.0.0.1:3001/mcp"
+      "url": "http://127.0.0.1:3001/mcp",
+      "headers": { "Authorization": "Bearer CLIENT_TOKEN" }
     }
   }
 }
@@ -45,8 +46,8 @@ args = ["mcp"]
 | 工具 | 作用 |
 | --- | --- |
 | `instance_list` / `instance_create` / `instance_start` / `instance_stop` / `instance_restart` / `instance_reinitialize` / `instance_clone` / `instance_set_proxy` / `instance_rename` / `instance_delete` | 管理实例。新建和复制要指定代理；重新初始化保留编号、名称和代理并重建干净环境；删除要给出实例的准确名称（`confirm_name`）。 |
-| `instance_batch_create` | 与 Hub 的批量新建相同：给每个选中的代理建 `count` 个实例（每个代理 1 到 20 个，一次最多 200 个），名称按 `prefix-01`、`prefix-02`… 顺延，不与已有实例重名。返回成功的实例和逐个失败原因。 |
-| `instance_batch_delete` | 与 Hub 的批量删除相同：运行中的实例先停止再删除，一个失败不影响其他。`confirm_names` 要列出所有选中实例的准确名称。 |
+| `instance_batch_create` | 与 Hub 的批量新建相同。给每个选中的代理建 `count` 个实例（每个代理 1 到 20 个，一次最多 200 个），名称按 `prefix-01`、`prefix-02`… 顺延。可用 `base` 选择模板版本，通过 `features` 和 `resources` 给整批实例应用同一套设置。返回成功的实例和逐个失败原因。 |
+| `instance_batch_delete` | 与 Hub 一样，只删除已停止实例，运行中的实例单独报错，不会隐式停机。`confirm_names` 要列出所有选中实例的准确名称。 |
 | `instance_open` | 打开或调出实例的本机 Cage 窗口（与 Hub 的“打开”相同，可用 `CAGE_DESKTOP_SHELL` 指定窗口程序）。没有本机窗口的平台上用 Hub 的同一个启动方式。 |
 | `instance_focus` / `instance_topmost` | 把实例窗口调到前台；置顶或取消置顶。 |
 | `instance_close_window` | 只关闭实例窗口，虚拟机继续运行。 |

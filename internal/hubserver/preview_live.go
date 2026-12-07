@@ -2,14 +2,15 @@ package hubserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
 	"github.com/gorilla/websocket"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
+	"github.com/Lee-xeo/Claude-Cage/internal/rfb"
 )
 
 func (s *Server) livePreviewInstance(r *http.Request) (instances.Instance, error) {
@@ -27,38 +28,25 @@ func (s *Server) livePreviewInstance(r *http.Request) (instances.Instance, error
 	return inst, nil
 }
 
-// instancePreviewCredentials returns the per-session VNC password. The Hub
-// session and Origin checks already protected this request; no workbench
-// input channel or control token is exposed.
+// Older Hub pages still check this address before connecting. Authentication
+// now terminates in the Hub rather than distributing the guest password.
 func (s *Server) instancePreviewCredentials(w http.ResponseWriter, r *http.Request) {
-	inst, err := s.livePreviewInstance(r)
+	_, err := s.livePreviewInstance(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-	defer cancel()
-	controller, err := openDirectController(ctx, s.Instances.Profile(inst))
-	if err != nil {
-		http.Error(w, "实时预览连接失败："+err.Error(), http.StatusBadGateway)
-		return
-	}
-	raw, _, err := controller.do(ctx, http.MethodGet, "/api/vnc-credentials", nil)
-	if err != nil {
-		http.Error(w, "实时预览连接失败："+err.Error(), http.StatusBadGateway)
-		return
-	}
-	var credentials desktopCredentials
-	if json.Unmarshal(raw, &credentials) != nil || credentials.Password == "" {
-		http.Error(w, "实例没有返回实时画面凭证", http.StatusBadGateway)
-		return
-	}
-	jsonReply(w, map[string]string{"password": credentials.Password})
+	jsonReply(w, map[string]string{"password": ""})
 }
 
-// instancePreviewVNC proxies the same RFB stream as the instance window. The
-// browser side uses noVNC in view-only mode, and a covering button prevents
-// pointer events from reaching the RFB surface.
+type previewSocket struct{ *websocket.Conn }
+
+func (s previewSocket) WriteMessage(kind int, data []byte) error {
+	_ = s.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return s.Conn.WriteMessage(kind, data)
+}
+
+// instancePreviewVNC allows framebuffer updates without granting control.
 func (s *Server) instancePreviewVNC(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("Origin") != s.origin {
 		http.Error(w, "Origin refused", http.StatusForbidden)
@@ -70,8 +58,8 @@ func (s *Server) instancePreviewVNC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	upstream, _, _, err := s.openDesktopVNC(ctx, inst, desktopTarget{Target: "browser"})
-	cancel()
+	defer cancel()
+	upstream, password, _, err := s.openDesktopVNC(ctx, inst, desktopTarget{Target: "browser"})
 	if err != nil {
 		http.Error(w, "实时预览连接失败："+err.Error(), http.StatusBadGateway)
 		return
@@ -91,26 +79,26 @@ func (s *Server) instancePreviewVNC(w http.ResponseWriter, r *http.Request) {
 	defer client.Close()
 	client.SetReadLimit(1 << 20)
 	upstream.SetReadLimit(4 << 20)
+	deadline, _ := ctx.Deadline()
+	_ = client.SetReadDeadline(deadline)
+	_ = upstream.SetReadDeadline(deadline)
+	browser := rfb.NewSocket(previewSocket{client})
+	guest := rfb.NewSocket(previewSocket{upstream})
+	if err := rfb.InitPreview(ctx, browser, guest, password); err != nil {
+		return
+	}
+	_ = client.SetReadDeadline(time.Time{})
+	_ = upstream.SetReadDeadline(time.Time{})
 
 	done := make(chan struct{}, 2)
-	copyMessages := func(dst, src *websocket.Conn) {
+	go func() {
 		defer func() { done <- struct{}{} }()
-		for {
-			kind, data, err := src.ReadMessage()
-			if err != nil {
-				return
-			}
-			if kind != websocket.BinaryMessage && kind != websocket.TextMessage {
-				continue
-			}
-			_ = dst.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if dst.WriteMessage(kind, data) != nil {
-				return
-			}
-		}
-	}
-	go copyMessages(upstream, client)
-	go copyMessages(client, upstream)
+		_ = rfb.ForwardPreviewUpdates(guest, browser)
+	}()
+	go func() {
+		defer func() { done <- struct{}{} }()
+		_, _ = io.Copy(browser, guest)
+	}()
 
 	<-done
 	_ = client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))

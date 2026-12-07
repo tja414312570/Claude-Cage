@@ -29,6 +29,8 @@ export function ProxiesPage({ initialTab = "", storageRoot = "", active = true }
   const [notice, setNotice] = useState(""), [busy, setBusy] = useState("");
   const [confirm, setConfirm] = useState("");
   const [nodeDelays, setNodeDelays] = useState(() => storedNodeDelays(storageRoot));
+  const [exitDelays, setExitDelays] = useState({});
+  const [verified, setVerified] = useState({});
   const [tab, setTab] = useState(() => (tabs.some(([id]) => id === initialTab) ? initialTab : "exits"));
   const mounted = useRef(true);
   const pickedTab = useRef(false);
@@ -97,21 +99,31 @@ export function ProxiesPage({ initialTab = "", storageRoot = "", active = true }
     </div>
   );
   const proxies = status.proxies || [];
+  const problemCount = proxies.filter(p => p.problem).length;
   const coreState = !status.core_available ? tr("代理核心缺失") : proxies.length === 0 ? tr("未运行：还没有代理") : status.running ? tr("运行中") : status.stage ? tr("未运行（{0}）", status.stage) : tr("未运行");
   const confirmCore = () => {
     const action = confirm;
     setConfirm("");
     send("core", { action });
   };
+  const switchTab = id => {
+    setTab(id);
+    history.pushState(null, "", `#proxies/${id}`);
+    setError("");
+    setNotice("");
+  };
 
   return (
     <div className="hub-panel">
-      <section className="hub-section">
+      <section className="hub-section proxy-core-bar">
         <div className="hub-item-main">
           <span className={`hub-dot ${status.running ? "running" : proxies.length ? "unknown" : "stopped"}`} aria-hidden="true" />
-          <div className="hub-item-info">
-            <strong>{tr("代理核心")} · {coreState}{status.version ? ` · ${status.version}` : ""}</strong>
-            <span className="hub-meta">{tr("{0} 个代理，{1} 个节点。所有实例共用这一个代理核心；实例停止时不会关闭代理端口。", proxies.length, status.node_count)}</span>
+          <div className="hub-item-info proxy-core-info" title={tr("所有实例共用这一个代理核心；实例停止时不会关闭代理端口。")}>
+            <div className="proxy-core-headline">
+              <strong>{tr("代理核心")} · {coreState}{status.version ? ` · ${status.version}` : ""}</strong>
+              <span className="proxy-core-counts">{tr("{0} 个代理 · {1} 个节点", proxies.length, status.node_count)}</span>
+              {problemCount > 0 && <span className="hub-badge failed">{tr("{0} 个异常", problemCount)}</span>}
+            </div>
             {!status.core_available && <span className="hub-warning">{localizeBackendMessage(status.core_error, tr)}</span>}
           </div>
           <div className="hub-actions">
@@ -125,7 +137,7 @@ export function ProxiesPage({ initialTab = "", storageRoot = "", active = true }
 
       <div role="tablist" aria-label={tr("代理管理")} className="proxy-tabs hub-tabs">
         {tabs.map(([id, label]) => (
-          <button key={id} role="tab" aria-selected={tab === id} onClick={() => { setTab(id); history.pushState(null, "", `#proxies/${id}`); setError(""); setNotice(""); }}>{tr(label)}</button>
+          <button key={id} role="tab" aria-selected={tab === id} onClick={() => switchTab(id)}>{tr(label)}</button>
         ))}
       </div>
 
@@ -133,24 +145,48 @@ export function ProxiesPage({ initialTab = "", storageRoot = "", active = true }
       {readError && <p className="hub-error" role="alert">{readError}</p>}
       {error && <p className="hub-error" role="alert">{error}</p>}
 
-      {tab === "exits" && <ExitsTab status={status} send={send} busy={busy} setError={setError} nodeDelays={nodeDelays} onNodeDelay={rememberNodeDelay} onBatch={() => setTab("nodes")} />}
-      {tab === "nodes" && <NodesTab status={status} send={send} busy={busy} setError={setError} delays={nodeDelays} onDelay={rememberNodeDelay} />}
+      {tab === "exits" && (
+        <ExitsTab
+          status={status}
+          send={send}
+          busy={busy}
+          setError={setError}
+          active={active && visible}
+          nodeDelays={nodeDelays}
+          onNodeDelay={rememberNodeDelay}
+          exitDelays={exitDelays}
+          onExitDelay={(id, val) => setExitDelays(d => ({ ...d, [id]: val }))}
+          verified={verified}
+          onVerified={(id, val) => setVerified(v => {
+            if (val === undefined) {
+              if (!(id in v)) return v;
+              const next = { ...v };
+              delete next[id];
+              return next;
+            }
+            return { ...v, [id]: val };
+          })}
+          onBatch={() => switchTab("nodes")}
+          onSources={() => switchTab("sources")}
+        />
+      )}
+      {tab === "nodes" && <NodesTab status={status} send={send} busy={busy} setError={setError} delays={nodeDelays} onDelay={rememberNodeDelay} onViewExits={() => switchTab("exits")} onSources={() => switchTab("sources")} />}
       {tab === "sources" && <SourcesTab status={status} send={send} busy={busy} />}
-      {tab === "connections" && <ConnectionsTab status={status} />}
+      {tab === "connections" && <ConnectionsTab status={status} active={active && visible && tab === "connections"} />}
       {tab === "diagnostics" && <DiagnosticsTab />}
       {confirm && (
         <Modal
-          title={confirm === "stop" ? "停止代理核心？" : "重启代理核心？"}
+          title={confirm === "stop" ? tr("停止代理核心？") : tr("重启代理核心？")}
           onClose={busy ? undefined : () => setConfirm("")}
           footer={<>
             <button disabled={!!busy} onClick={() => setConfirm("")}>{tr("取消")}</button>
-            <button className="primary danger" disabled={!!busy} onClick={confirmCore}>{tr(confirm === "stop" ? "停止" : "重启")}</button>
+            <button className="primary danger" disabled={!!busy} onClick={confirmCore}>{confirm === "stop" ? tr("停止") : tr("重启")}</button>
           </>}
         >
           <div className="modal-body">
-            <p>{tr(confirm === "stop"
-              ? "停止后所有代理端口会关闭，所有实例和基础环境都会断网。"
-              : "重启会暂时关闭所有代理端口，所有实例和基础环境会暂时断网。")}</p>
+            <p>{confirm === "stop"
+              ? tr("停止后所有代理端口会关闭，所有实例和基础环境都会断网。")
+              : tr("重启会暂时关闭所有代理端口，所有实例和基础环境会暂时断网。")}</p>
           </div>
         </Modal>
       )}

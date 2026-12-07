@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Activity, Blocks, KeyRound, Layers, Mail, Network, Settings } from "lucide-react";
 import { applyInterfaceLanguage, prepareInterfaceLanguage, useTranslation } from "../interface-language.mjs";
-import { hubApi, openSession } from "./api.mjs";
+import { hubApi, openSession, reconnectHub, subscribeHubConnection } from "./api.mjs";
 import { InstancesPage } from "./instances";
 import { InstanceSettingsPage } from "./instance-settings";
 import { ProxiesPage } from "./proxies";
@@ -52,6 +52,8 @@ function Hub() {
     ? { name: decodeURIComponent(initialHash[1] || ""), action: decodeURIComponent(initialHash[2] || ""), run: decodeURIComponent(initialHash[3] || "") }
     : null;
   const [state, setState] = useState({ ready: false, error: "" });
+  const [disconnected, setDisconnected] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   // A hash change between two runs of the same app window leaves the page
   // state untouched; the tick re-reads the address for the window's runId.
   const [, setHashTick] = useState(0);
@@ -62,7 +64,7 @@ function Hub() {
   const [hub, setHub] = useState(null);
   const [later, setLater] = useState(() => sessionStorage.getItem("cage-hub-setup-later") === "1");
   const [forceSetup, setForceSetup] = useState(false);
-  const { menus, ready: menusReady } = useAppMenus();
+  const { menus, ready: menusReady } = useAppMenus(state.ready);
   const activeKey = page === "app-menu" && appMenu ? `app-menu/${appMenu.app}/${appMenu.menu}` : page;
   const [visited, setVisited] = useState(() => [activeKey]);
   useEffect(() => {
@@ -100,19 +102,57 @@ function Hub() {
     if (!menus.some(m => m.app === appMenu.app && m.id === appMenu.menu)) navigate("apps");
   }, [menusReady, menus, page, appMenu]);
 
+  useEffect(() => {
+    const mode = hub?.settings?.theme || "system";
+    const mql = window.matchMedia?.("(prefers-color-scheme: dark)");
+    const syncTheme = () => {
+      const resolved = mode === "system" ? (mql?.matches ? "dark" : "light") : mode;
+      if (resolved === "dark") {
+        document.documentElement.dataset.theme = "dark";
+        document.documentElement.style.colorScheme = "dark";
+      } else {
+        delete document.documentElement.dataset.theme;
+        document.documentElement.style.colorScheme = "light";
+      }
+    };
+    syncTheme();
+    if (mode !== "system" || !mql) return undefined;
+    mql.addEventListener?.("change", syncTheme);
+    return () => mql.removeEventListener?.("change", syncTheme);
+  }, [hub?.settings?.theme]);
+
   const applyLanguage = async info => {
     const catalog = await prepareInterfaceLanguage(info.active_language);
     await applyInterfaceLanguage({ language: info.language, active: info.active_language }, catalog);
   };
 
+  const acceptHub = async info => {
+    await applyLanguage(info).catch(() => {});
+    setHub(info);
+    setState({ ready: true, error: "" });
+    const native = window.cageNativeBridge || window.webkit?.messageHandlers?.cage;
+    void native?.postMessage({ action: "workbenchReady" })?.catch(() => {});
+  };
+  const reconnect = async () => {
+    if (connecting) return;
+    setConnecting(true);
+    setState(previous => ({ ...previous, error: "" }));
+    try {
+      const info = await reconnectHub();
+      if (info) await acceptHub(info);
+    } catch (error) {
+      setState(previous => ({ ...previous, error: error.message }));
+    } finally {
+      setConnecting(false);
+    }
+  };
+  useEffect(() => subscribeHubConnection(setDisconnected), []);
+
   useEffect(() => {
     (async () => {
       try {
         await openSession();
-        const info = await hubApi("/hub");
-        await applyLanguage(info).catch(() => {});
-        setHub(info);
-        setState({ ready: true, error: "" });
+        await acceptHub(await hubApi("/hub"));
       } catch (e) {
         setState({ ready: false, error: e.message });
       }
@@ -139,23 +179,30 @@ function Hub() {
     };
   }, []);
 
+  const reconnectButton = <button type="button" className="quiet-button" disabled={connecting} onClick={reconnect}>
+    {connecting ? tr("正在连接…") : tr("重新连接")}
+  </button>;
+  const connectionNotice = disconnected && <div className="hub-callout hub-connection-notice" role="status">
+    <span>{state.error || tr("连接中断")}</span>{reconnectButton}
+  </div>;
   if (!state.ready) {
     return (
       <main className="hub-start" role={state.error ? "alert" : "status"}>
         <img src={logo} alt="" width="56" height="56" />
         <p>{state.error || tr("正在打开管理中心…")}</p>
+        {state.error && reconnectButton}
       </main>
     );
   }
-  if (settingsInstance) return <InstanceSettingsPage id={settingsInstance} />;
-  if (appWindow) return <AppWindowPage name={appWindow.name} actionId={appWindow.action} runId={appWindow.run} />;
+  if (settingsInstance) return <>{connectionNotice}<InstanceSettingsPage id={settingsInstance} /></>;
+  if (appWindow) return <>{connectionNotice}<AppWindowPage name={appWindow.name} actionId={appWindow.action} runId={appWindow.run} /></>;
   // Then the base environment every instance is copied from.
   if (baseSetupVisible(hub, later, forceSetup)) {
-    return <BaseSetup
+    return <>{connectionNotice}<BaseSetup
       storageRoot={hub.root}
       onDone={async () => { setForceSetup(false); setHub(await hubApi("/hub")); }}
       onLater={() => { sessionStorage.setItem("cage-hub-setup-later", "1"); setLater(true); setForceSetup(false); }}
-    />;
+    /></>;
   }
   // Every page that has been opened stays mounted; only the active one is
   // shown, and it is told when it becomes visible again so it can refresh.
@@ -171,7 +218,7 @@ function Hub() {
       case "operations": return <OperationsPage active={active} />;
       case "proxies": return <ProxiesPage active={active} initialTab={subpage} storageRoot={hub?.root || ""} />;
       case "vault": return <VaultPage active={active} />;
-      case "system": return <SystemPage active={active} hub={hub} onLanguage={async info => { await applyLanguage(info); setHub(info); }} />;
+      case "system": return <SystemPage active={active} initialTab={subpage} hub={hub} onLanguage={async info => { await applyLanguage(info); setHub(info); }} onHubChange={setHub} />;
       default: return null;
     }
   };
@@ -202,6 +249,7 @@ function Hub() {
       <main className="hub-main" aria-labelledby="hub-title">
         <header className="hub-header"><h1 id="hub-title">{page === "app-menu" ? tr(menuLabel) : labels[page]}</h1></header>
         <div className="hub-content" ref={contentRef}>
+          {connectionNotice}
           {page === "instances" && !hub?.base_ready && (
             <div className="hub-panel"><div className="hub-callout">
               <span>{tr("基础环境尚未准备好。实例要从基础环境复制系统和软件，请先完成首次设置。")}</span>

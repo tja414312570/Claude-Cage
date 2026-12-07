@@ -35,12 +35,12 @@ function SelectBox({ checked, indeterminate = false, disabled, onChange, label }
     checked={checked} disabled={disabled} onChange={onChange} />;
 }
 
-function ConfigStepper({ value, min, max, onChange, suffix, disabled }) {
+function ConfigStepper({ value, min, max, onChange, suffix, disabled, label }) {
   const clamp = next => Math.min(max, Math.max(min, Number(next) || min));
   return (
     <div className={`settings-stepper ${disabled ? "disabled" : ""}`}>
       <button type="button" aria-label="−" disabled={disabled} onClick={() => onChange(clamp(Number(value) - 1))}><Minus size={14} /></button>
-      <input type="number" min={min} max={max} value={value} disabled={disabled} onChange={event => onChange(clamp(event.target.value))} />
+      <input type="number" aria-label={label} min={min} max={max} value={value} disabled={disabled} onChange={event => onChange(clamp(event.target.value))} />
       <span>{suffix}</span>
       <button type="button" aria-label="+" disabled={disabled} onClick={() => onChange(clamp(Number(value) + 1))}><Plus size={14} /></button>
     </div>
@@ -78,13 +78,10 @@ function Preview({ item, visible, onOpen, unavailableLabel = "" }) {
       retryTimer = setTimeout(() => setAttempt(value => value + 1), Math.min(1000 * 2 ** (attempt % 3), 5000));
     };
     setConnection("connecting");
-    (async () => {
+    (() => {
       try {
-        const { password } = await hubApi(`/instances/${item.id}/preview-credentials`);
         if (disposed || !container.current) return;
-        client = new RFB(container.current, runtimeSocketURL(`/instances/${item.id}/preview-vnc`), {
-          credentials: { password },
-        });
+        client = new RFB(container.current, runtimeSocketURL(`/instances/${item.id}/preview-vnc`));
         client.viewOnly = true;
         client.focusOnClick = false;
         client.scaleViewport = true;
@@ -112,7 +109,7 @@ function Preview({ item, visible, onOpen, unavailableLabel = "" }) {
   return (
     <div className="hub-live-preview" title={tr("打开工作台")} onClick={event => {
       event.preventDefault();
-      onOpen(item);
+      if (event.detail <= 1) onOpen(item, true);
     }}>
       <div ref={container} className="hub-live-frame" aria-hidden="true" />
       {connection !== "connected" && (
@@ -309,6 +306,7 @@ export function InstancesPage({ onProxies, active = true }) {
   const [items, setItems] = useState(null), [proxies, setProxies] = useState([]);
   const [baseVersions, setBaseVersions] = useState([]);
   const [error, setError] = useState(""), [notice, setNotice] = useState(""), [sending, setSending] = useState(false);
+  const [listError, setListError] = useState("");
   const [openingId, setOpeningId] = useState("");
   const [openReady, setOpenReady] = useState(null);
   const [filterName, setFilterName] = useState(""), [filterProxy, setFilterProxy] = useState(""), [filterStatus, setFilterStatus] = useState("");
@@ -401,7 +399,7 @@ export function InstancesPage({ onProxies, active = true }) {
       setProxies(status.proxies || []);
       setCoreRunning(Boolean(status.running));
       setBaseVersions((base.versions || []).filter(version => version.ready));
-      setError("");
+      setListError("");
       // Fetch the exit IP of every bound proxy as soon as the list is read;
       // the hub skips proxies another page already measured.
       if (status.running) {
@@ -411,7 +409,7 @@ export function InstancesPage({ onProxies, active = true }) {
         }
       }
     } catch (e) {
-      if (mounted.current) setError(tr("无法读取实例列表：{0}", e.message));
+      if (mounted.current) setListError(tr("无法读取实例列表：{0}", e.message));
     } finally {
       inflight.current = false;
     }
@@ -440,7 +438,7 @@ export function InstancesPage({ onProxies, active = true }) {
     setNotice("");
     setOpenReady(null);
     try {
-      const reply = await hubApi("/instances", body);
+      const reply = await hubApi("/instances", { request_id: crypto.randomUUID(), ...body });
       await load();
       return reply || {};
     } catch (e) {
@@ -482,7 +480,7 @@ export function InstancesPage({ onProxies, active = true }) {
         },
         features: clone(defaults.features),
       });
-      setCreateConfig(spec);
+      setCreateConfig({ ...spec, requestId: crypto.randomUUID?.() || `${Date.now()}-${Math.random()}` });
     } catch (e) {
       setError(e.message);
     }
@@ -513,64 +511,42 @@ export function InstancesPage({ onProxies, active = true }) {
     });
   };
 
-  const applyConfigToIDs = async ids => {
-    const failures = [];
-    let cursor = 0;
-    const worker = async () => {
-      for (;;) {
-        const index = cursor++;
-        if (index >= ids.length) return;
-        const id = ids[index];
-        try {
-          await hubApi(`/instances/${id}/settings`, {
-            resources: configDraft.resources,
-            features: configDraft.features,
-          }, "PUT");
-        } catch (e) {
-          failures.push({ id, error: e.message });
-        }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(8, ids.length) }, worker));
-    return failures;
-  };
-
   const confirmCreateConfig = async () => {
     if (!createConfig || !configDraft) return;
     setConfigApplying(true);
     setError("");
     setNotice("");
     try {
-      let ids = [];
-      let createFailures = 0;
+      let count = 0;
+      let failures = [];
+      const spec = { resources: configDraft.resources, features: configDraft.features };
       if (createConfig.mode === "single") {
         const reply = await hubApi("/instances", {
-          action: "create", name: createConfig.name, proxy: createConfig.proxy, base: createConfig.base,
+          action: "create", request_id: createConfig.requestId, name: createConfig.name, proxy: createConfig.proxy, base: createConfig.base, ...spec,
         });
-        if (reply?.id) ids = [reply.id];
+        if (reply?.id) count = 1;
       } else {
         const reply = await hubApi("/instances", {
-          action: "batch-create", proxies: createConfig.proxies, count: createConfig.count,
-          prefix: createConfig.prefix, base: createConfig.base,
+          action: "batch-create", request_id: createConfig.requestId, proxies: createConfig.proxies, count: createConfig.count,
+          prefix: createConfig.prefix, base: createConfig.base, ...spec,
         });
-        ids = (reply?.created || []).map(item => item.id).filter(Boolean);
-        createFailures = reply?.failed?.length || 0;
+        count = (reply?.created || []).length;
+        failures = reply?.failed || [];
       }
-      const settingFailures = await applyConfigToIDs(ids);
       const presetLabel = configDraft.features.preset === "browser" ? tr("轻量浏览器") : configDraft.features.preset === "workbench" ? tr("完整工作台") : tr("自定义");
-      if (createConfig.mode === "single") {
+      if (failures.length) {
+        setNotice(count ? tr("已创建 {0} 个实例，并统一应用“{1} · {2} GiB · {3} vCPU”。", count, presetLabel, configDraft.resources.memory_gib, configDraft.resources.cpus) : "");
+        setError(failures.map(item => `${item.name || item.proxy}: ${localizeBackendMessage(item.error, tr)}`).join("\n"));
+      } else if (createConfig.mode === "single") {
         setNotice(tr("已创建实例并应用“{0} · {1} GiB · {2} vCPU”。", presetLabel, configDraft.resources.memory_gib, configDraft.resources.cpus));
         setCreating(false);
         setNewName("");
       } else {
-        setNotice(tr("已创建 {0} 个实例，并统一应用“{1} · {2} GiB · {3} vCPU”。", ids.length, presetLabel, configDraft.resources.memory_gib, configDraft.resources.cpus));
+        setNotice(tr("已创建 {0} 个实例，并统一应用“{1} · {2} GiB · {3} vCPU”。", count, presetLabel, configDraft.resources.memory_gib, configDraft.resources.cpus));
         setBatchCreating(false);
       }
-      if (createFailures || settingFailures.length) {
-        setError(tr("有 {0} 个实例创建失败，{1} 个实例配置应用失败。", createFailures, settingFailures.length));
-      }
       setCreateConfig(null);
-      await load();
+      if (count) await load();
     } catch (e) {
       setError(e.message);
     } finally {
@@ -852,14 +828,18 @@ export function InstancesPage({ onProxies, active = true }) {
     if (!appsData) await loadApps(item);
   };
 
-  const open = async item => {
+  const open = async (item, browserView = false) => {
+    if (openingId) return;
     setOpeningId(item.id);
+    setOpenReady(null);
     try {
-      const reply = await send({ action: "open", instance: item.id });
+      const reply = await hubApi("/instances", { action: "open", instance: item.id, ...(browserView && { browser_view: true }) });
       if (reply?.url) {
         const view = window.open(reply.url, "_blank");
         if (!view) setOpenReady({ url: reply.url, name: item.name });
       }
+    } catch (error) {
+      if (mounted.current) setError(error.message);
     } finally {
       if (mounted.current) setOpeningId("");
     }
@@ -939,7 +919,7 @@ export function InstancesPage({ onProxies, active = true }) {
         let opened = null;
         try {
           if (mounted.current) setOpeningId(item.id);
-          opened = await hubApi("/instances", { action: "open", instance: item.id });
+          opened = await hubApi("/instances", { action: "open", instance: item.id, browser_view: true });
           if (opened?.url) setOpenReady({ url: opened.url, name: item.name });
         } catch (e) {
           if (mounted.current) setError(e.message);
@@ -956,7 +936,7 @@ export function InstancesPage({ onProxies, active = true }) {
         if (!opened) {
           try {
             if (mounted.current) setOpeningId(item.id);
-            opened = await hubApi("/instances", { action: "open", instance: item.id });
+            opened = await hubApi("/instances", { action: "open", instance: item.id, browser_view: true });
             if (opened?.url) setOpenReady({ url: opened.url, name: item.name });
           } catch (e) {
             if (mounted.current) setError(e.message);
@@ -1132,7 +1112,7 @@ export function InstancesPage({ onProxies, active = true }) {
         </div>
       </div>
 
-      {creating && (
+      {creating && !createConfig && (
         <form className="hub-create-form" onSubmit={create}>
           <div className="hub-section-heading">
             <div>
@@ -1149,13 +1129,13 @@ export function InstancesPage({ onProxies, active = true }) {
               {baseVersions.map(version => <option key={version.id} value={version.id}>{version.label || version.id}</option>)}
             </select>}
             <button className="primary" type="submit" disabled={sending || !newName.trim() || !newProxy}>
-              {sending ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{tr("创建实例")}
+              {sending ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{tr("下一步")}
             </button>
           </div>
         </form>
       )}
 
-      {batchCreating && (
+      {batchCreating && !createConfig && (
         <form className="hub-create-form" onSubmit={createBatch}>
           <div className="hub-section-heading">
             <div>
@@ -1261,7 +1241,7 @@ export function InstancesPage({ onProxies, active = true }) {
           <a className="primary button-link" href={openReady.url} target="_blank" rel="noopener noreferrer" onClick={() => setOpenReady(null)}>{tr("打开工作台")}</a>
         </div>
       )}
-      {error && <p className="hub-error" role="alert">{error}</p>}
+      {(error || listError) && <p className="hub-error" role="alert">{error || listError}</p>}
       {items === null && !error && <p className="field-help">{tr("正在读取实例…")}</p>}
 
       {items && items.length === 0 && (
@@ -1312,19 +1292,27 @@ export function InstancesPage({ onProxies, active = true }) {
       )}
       {batchDeleteProgress && <p className="hub-notice" role="status">{batchDeleteProgress}</p>}
       {createConfig && configDraft && configDefaults && (
-        <div className="instance-config-backdrop" onMouseDown={event => {
-          if (event.target === event.currentTarget) cancelCreateConfig();
-        }}>
-          <section className="instance-config-dialog" role="dialog" aria-modal="true" aria-labelledby="create-config-title">
+        <div className="instance-config-backdrop">
+          <section className="instance-config-dialog" role="dialog" aria-modal="true" aria-labelledby="create-config-title"
+            onKeyDown={event => {
+              if (event.key === "Escape") { event.preventDefault(); cancelCreateConfig(); }
+              if (event.key !== "Tab") return;
+              const controls = [...event.currentTarget.querySelectorAll("button:not(:disabled), input:not(:disabled)")].filter(node => !node.closest("[inert]"));
+              const edge = event.shiftKey ? controls.at(0) : controls.at(-1);
+              if (edge && edge === document.activeElement) {
+                event.preventDefault();
+                (event.shiftKey ? controls.at(-1) : controls.at(0))?.focus();
+              }
+            }}>
             <header className="instance-config-header">
               <div>
                 <h2 id="create-config-title">{createConfig.mode === "single" ? tr("配置新实例") : tr("配置 {0} 个新实例", createConfig.total)}</h2>
                 <p>{tr("所有实例将统一使用下面的计算资源和启动项。")}</p>
               </div>
-              <button className="icon-button" type="button" aria-label={tr("取消")} title={tr("取消")} disabled={configApplying} onClick={cancelCreateConfig}><X size={18} /></button>
+              <button className="icon-button" type="button" autoFocus aria-label={tr("取消")} title={tr("取消")} disabled={configApplying} onClick={cancelCreateConfig}><X size={18} /></button>
             </header>
 
-            <div className="instance-config-body">
+            <div className="instance-config-body" inert={configApplying || undefined}>
               {error && <p className="hub-error" role="alert">{error}</p>}
               <section className="instance-config-section">
                 <div className="instance-config-section-head">
@@ -1339,9 +1327,9 @@ export function InstancesPage({ onProxies, active = true }) {
                   })} />
                 </label>
                 <div className="instance-config-resources">
-                  <div><span>{tr("内存")}</span><ConfigStepper value={configDraft.resources.memory_gib} min={configDefaults.min_memory_gib} max={configDefaults.max_memory_gib} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("memory_gib", value)} suffix="GiB" /></div>
-                  <div><span>{tr("CPU 核心")}</span><ConfigStepper value={configDraft.resources.cpus} min={1} max={configDefaults.max_cpus} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("cpus", value)} suffix="vCPU" /></div>
-                  <div><span>{tr("硬盘")}</span><ConfigStepper value={configDraft.resources.disk_gib} min={configDefaults.min_disk_gib} max={configDefaults.max_disk_gib} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("disk_gib", value)} suffix="GiB" /></div>
+                  <div><span>{tr("内存")}</span><ConfigStepper label={tr("内存")} value={configDraft.resources.memory_gib} min={configDefaults.min_memory_gib} max={configDefaults.max_memory_gib} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("memory_gib", value)} suffix="GiB" /></div>
+                  <div><span>{tr("CPU 核心")}</span><ConfigStepper label={tr("CPU 核心")} value={configDraft.resources.cpus} min={1} max={configDefaults.max_cpus} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("cpus", value)} suffix="vCPU" /></div>
+                  <div><span>{tr("硬盘")}</span><ConfigStepper label={tr("硬盘")} value={configDraft.resources.disk_gib} min={configDefaults.min_disk_gib} max={configDefaults.max_disk_gib} disabled={configDraft.resources.automatic} onChange={value => setConfigResource("disk_gib", value)} suffix="GiB" /></div>
                 </div>
               </section>
 
@@ -1360,7 +1348,7 @@ export function InstancesPage({ onProxies, active = true }) {
                 </div>
                 <div className="instance-config-toggles">
                   <label><span>{tr("恢复上次标签页")}</span><input type="checkbox" checked={configDraft.features.browser.restore_tabs} onChange={event => updateConfigFeature(["browser", "restore_tabs"], event.target.checked)} /></label>
-                  <div className="instance-config-inline"><span>{tr("浏览器渲染进程上限")}</span><ConfigStepper value={configDraft.features.browser.renderer_limit} min={0} max={8} onChange={value => updateConfigFeature(["browser", "renderer_limit"], value)} suffix={tr("个")} /></div>
+                  <div className="instance-config-inline"><span>{tr("浏览器渲染进程上限")}</span><ConfigStepper label={tr("浏览器渲染进程上限")} value={configDraft.features.browser.renderer_limit} min={0} max={8} onChange={value => updateConfigFeature(["browser", "renderer_limit"], value)} suffix={tr("个")} /></div>
                   <label><span>{tr("虚拟音频")}</span><input type="checkbox" checked={configDraft.features.services.audio} onChange={event => updateConfigFeature(["services", "audio"], event.target.checked)} /></label>
                   <label><span>{tr("无人值守系统升级")}</span><input type="checkbox" checked={configDraft.features.services.unattended_upgrades} onChange={event => updateConfigFeature(["services", "unattended_upgrades"], event.target.checked)} /></label>
                   <label><span>{tr("额外 TTY 与串口登录")}</span><input type="checkbox" checked={configDraft.features.services.extra_ttys} onChange={event => updateConfigFeature(["services", "extra_ttys"], event.target.checked)} /></label>
@@ -1394,7 +1382,8 @@ export function InstancesPage({ onProxies, active = true }) {
             const state = instanceState(item), op = item.operation, actions = instanceActions(item), act = run(item);
             const editing = form?.id === item.id ? form : null;
             const source = items.find(other => other.id === item.cloned_from);
-            const stateLabel = op?.running ? busyLabels[op.kind] || tr("正在处理…") : stateLabels[state];
+            const stateLabel = op?.phase === "queued" ? tr("排队中")
+              : op?.running ? busyLabels[op.kind] || tr("正在处理…") : stateLabels[state];
             const expandedCard = networkId === item.id || appsPanelId === item.id || desktopView?.id === item.id || Boolean(editing);
             const ex = exitOf(proxies.find(p => p.id === item.proxy), exitInfo);
             const ev = ex.verification || {};
@@ -1423,6 +1412,8 @@ export function InstancesPage({ onProxies, active = true }) {
                     )}
                     <span className="hub-meta">
                       {stateLabel}
+                      {state === "running" && !op?.running && ["needs_update", "browser_unready"].includes(item.readiness) &&
+                        ` · ${tr("浏览器连接暂时不可用")}`}
                       {item.proxy_name ? ` · ${tr("代理 {0}", item.proxy_name)}` : ""}
                       {item.cloned_from ? ` · ${tr("复制自 {0}", source?.name || item.cloned_from)}` : ""}
                     </span>
@@ -1447,7 +1438,7 @@ export function InstancesPage({ onProxies, active = true }) {
                   </div>
                   <div className="hub-actions">
                     {op?.running && <LoaderCircle size={16} className="spin" aria-hidden="true" />}
-                    {actions.includes("open") && <button className="quiet-button" disabled={sending} onClick={() => act("open")}>{openingId === item.id ? <LoaderCircle size={14} className="spin" /> : <ExternalLink size={14} />}{tr("打开工作台")}</button>}
+                    {actions.includes("open") && <button className="quiet-button" disabled={Boolean(openingId)} onClick={() => act("open")}>{openingId === item.id ? <LoaderCircle size={14} className="spin" /> : <ExternalLink size={14} />}{tr("打开工作台")}</button>}
                     {actions.includes("start") && <button className="primary" disabled={sending} onClick={() => act("start")}><Play size={14} />{tr("启动")}</button>}
                     {actions.includes("stop") && <button className="quiet-button" disabled={sending} onClick={() => act("stop")}><Square size={14} />{tr("停止")}</button>}
                     {(state === "running" || state === "stopped") && <button className="quiet-button" disabled={sending} onClick={() => showNetwork(item)}><Network size={14} />网络</button>}

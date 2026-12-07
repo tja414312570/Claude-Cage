@@ -45,6 +45,9 @@
 .app-menu-secret .icon-button { width: 26px; height: 26px; min-height: 26px; color: var(--muted); }
 
 .app-menu-actions-col { width: 72px; text-align: end; }
+.app-menu-check-col { width: 34px; text-align: center !important; }
+.app-menu-check-col input { accent-color: var(--accent); cursor: pointer; }
+.app-menu-batch { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--chrome); font-size: 13px; }
 .app-menu-row-actions { display: flex; justify-content: flex-end; gap: 2px; }
 .app-menu-row-actions .icon-button { width: 26px; height: 26px; min-height: 26px; color: var(--muted); }
 

@@ -19,6 +19,13 @@ export function orderedTabs(tabs, saved) {
   });
 }
 
+export function browserTabCloseTargets(tabs, saved, keepID, afterOnly = false) {
+  const at = tabs.findIndex(tab => tab.id === keepID && tab.kind !== "terminal");
+  if (at < 0) return [];
+  const scope = afterOnly ? tabs.slice(at + 1) : tabs;
+  return scope.filter(tab => tab.id !== keepID && tab.kind !== "terminal" && !saved[tab.id]?.pinned);
+}
+
 export function moveItem(items, from, to, after) {
   const source = items.indexOf(from);
   const target = items.indexOf(to);

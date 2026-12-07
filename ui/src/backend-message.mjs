@@ -75,6 +75,20 @@ export const backendMessageKeys = [
   "环境存储目录已不存在，请选择一个还在的本地文件夹后再启动",
   "该账号命令名已被使用，请选择其他名称",
   "账号命令名须以字母或数字开头，最多 64 个字符，可含 -、_ 和 .。不能使用纯数字、内部 ID 或保留命令。",
+  "动态权限申请",
+  "仅本次允许",
+  "始终允许",
+  "拒绝",
+  "仅在当前运行内生效，结束后自动收回",
+  "保存到权限管理，后续运行不再询问",
+  "拒绝本次权限请求",
+  "应用“{0}”正在请求权限 {1}。是否允许？",
+  "应用“{0}”正在请求访问网站 {1}。是否允许？",
+  "未授予权限 {0}，请在应用中心的“权限管理”中开启",
+  "未授予访问网站 {0} 的权限，请在应用中心的“权限管理”中开启",
+  "用户拒绝了权限 {0}",
+  "用户拒绝了访问网站 {0} 的权限",
+  "连接正常",
   ...desktopProgressMessages.map(([, key]) => key),
   "Claude 账号登录",
   signInHistoryHint,
@@ -571,6 +585,24 @@ export function localizeBackendMessage(message, localize = translate) {
       }
       return translateTemplate(localize, "{0}失败：{1}。", translatedAction, translatedReason) ?? trimmed;
     }
+  }
+  if ((m = trimmed.match(/^应用“([^”]+)”正在请求权限 ([^。]+)。是否允许？$/))) {
+    return translateTemplate(localize, "应用“{0}”正在请求权限 {1}。是否允许？", m[1], m[2]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^应用“([^”]+)”正在请求访问网站 ([^。]+)。是否允许？$/))) {
+    return translateTemplate(localize, "应用“{0}”正在请求访问网站 {1}。是否允许？", m[1], m[2]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^未授予权限 ([^，]+)，请在应用中心的“权限管理”中开启$/))) {
+    return translateTemplate(localize, "未授予权限 {0}，请在应用中心的“权限管理”中开启", m[1]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^未授予访问网站 ([^，]+)，请在应用中心的“权限管理”中开启$/))) {
+    return translateTemplate(localize, "未授予访问网站 {0} 的权限，请在应用中心的“权限管理”中开启", m[1]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^用户拒绝了权限 (.+)$/))) {
+    return translateTemplate(localize, "用户拒绝了权限 {0}", m[1]) ?? trimmed;
+  }
+  if ((m = trimmed.match(/^用户拒绝了访问网站 (.+) 的权限$/))) {
+    return translateTemplate(localize, "用户拒绝了访问网站 {0} 的权限", m[1]) ?? trimmed;
   }
   return trimmed;
 }

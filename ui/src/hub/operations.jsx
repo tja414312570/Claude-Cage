@@ -136,7 +136,13 @@ export function OperationsPage({ active = true }) {
                       {op.message ? ` · ${localizeBackendMessage(op.message, tr)}` : ""}
                       {op.started_at ? ` · ${moment(op.started_at)} · ${duration(op)}` : ""}
                     </span>
-                    <span className="hub-op-id">{op.id}{op.origin ? ` · ${op.origin}` : ""}</span>
+                    <span className="hub-op-id">{op.id}{(op.requested_by || op.origin) ? ` · ${op.requested_by || op.origin}` : ""}</span>
+                    {op.observed_state && <span className="hub-meta">{tr({
+                      ready: "已就绪", stopped: "已停止", absent: "不存在",
+                      vm_running: "运行中", service: "后台服务", orphan_vm: "运行中",
+                      needs_update: "环境待更新", browser_unready: "浏览器连接暂时不可用",
+                      unknown: "未知",
+                    }[op.observed_state] || "未知")}</span>}
                     {op.error && <span className="hub-warning">{localizeBackendMessage(op.error, tr)}</span>}
                   </div>
                   <div className="hub-actions">

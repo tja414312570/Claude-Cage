@@ -2214,7 +2214,9 @@ svg {
   top: auto;
   margin-top: 0;
   right: auto;
+  width: max-content;
   min-width: 210px;
+  max-width: calc(100vw - 16px);
   background: var(--paper);
   box-shadow: var(--shadow-md);
 }

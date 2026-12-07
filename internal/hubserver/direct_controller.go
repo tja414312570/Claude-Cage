@@ -39,7 +39,9 @@ func openDirectController(ctx context.Context, profile string) (*directControlle
 	if err != nil {
 		return nil, err
 	}
-	c := &directController{client: &http.Client{Jar: jar, Timeout: 12 * time.Second}, origin: origin}
+	c := &directController{client: &http.Client{Jar: jar, Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       12 * time.Second}, origin: origin}
 	launch, _, err := c.do(ctx, http.MethodPost, "/api/launch", map[string]string{"token": control.Token})
 	if err != nil {
 		return nil, err
@@ -51,7 +53,7 @@ func openDirectController(ctx context.Context, profile string) (*directControlle
 		return nil, errors.New("实例控制器没有返回入口")
 	}
 	address, err := url.Parse(entry.URL)
-	if err != nil || address.Scheme != "http" || address.Hostname() != "localhost" || address.Port() != strconv.Itoa(control.Port) || address.Fragment == "" {
+	if err != nil || address.Scheme != "http" || address.Hostname() != "localhost" || address.Port() != strconv.Itoa(control.Port) || address.User != nil || address.Fragment == "" {
 		return nil, errors.New("实例控制器返回了无效入口")
 	}
 	if _, _, err = c.do(ctx, http.MethodPost, "/api/session", map[string]string{"token": address.Fragment}); err != nil {

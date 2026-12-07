@@ -1,6 +1,8 @@
 <div align="center">
 
-<h1>Claude Cage</h1>
+<h1>Claude Cage (Multi-Instance Fork)</h1>
+
+> 本仓库（`tja414312570/Claude-Cage`）是基于上游 [Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage) 的功能扩展分支（`feat/multi-instance`），在保留上游隔离环境与安全边界的基础上扩展了管理中心、全局代理池、应用平台与邮件中心。详见 [Fork 发行说明](docs/releases/v0.2.5-fork.md)。
 
 **把 Claude 大小姐关起来，为了更好地保护我们的相遇**
 
@@ -163,6 +165,15 @@ Cage 基于 [agent-vm](https://github.com/sylvinus/agent-vm) 二次开发。
 项目主许可为 [MIT](LICENSE)。随附组件保留各自许可，Mihomo 作为独立可执行文件按 GPL-3.0 分发；请同时参阅 [NOTICE](NOTICE) · [第三方许可](THIRD_PARTY_LICENSES) · [noVNC](ui/vendor/novnc/LICENSE.txt)。
 
 Cage 是独立社区项目，与 Anthropic 无隶属关系。
+
+## Fork 扩展能力（v0.2.5-fork）
+
+在继承上游 `Lee-xeo/Claude-Cage` 能力的基础上，本 Fork 分支额外提供以下扩展能力（详见 [docs/releases/v0.2.5-fork.md](docs/releases/v0.2.5-fork.md)）：
+
+- **Cage 管理中心（Multi-Instance Hub）**：多实例生命周期调度、分组/标签筛选、批量启动/导出、实时缩略图预览及实例设置。
+- **全局代理核心**：统一代理订阅/本地节点导入、中转链路与出口组编排、按出口 IP 测速与指纹复用缓存。
+- **扩展应用平台 & 原生窗口能力**：应用热加载、`.zip` 安装与导出、自定义应用/窗口图标、原生标题栏可控置顶权限（`ui.topmost`）、窗口关闭事件拦截（`window.cageApp.onCloseRequested`）、单例视图租约及运行中提问交互（`examples/apps/mcp-test` 提供参考夹具，不打入发布镜像）。
+- **邮件中心与 MCP 自动化工具**：Gmail OAuth 只读收信与 HTML 消毒浏览、窗口状态/唤起与批量实例/浏览器控制 MCP 工具。
 
 ## 参考与致谢
 

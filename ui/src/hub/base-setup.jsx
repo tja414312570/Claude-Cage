@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronLeft, Clock3, Copy, History, LoaderCircle, Play, Save, ShieldCheck, Square, Terminal, Trash2 } from "lucide-react";
-import { useTranslation } from "../interface-language.mjs";
+import { activeInterfaceLanguage, useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
 import { ProxiesPage } from "./proxies";
@@ -59,7 +59,7 @@ export function useBase() {
 }
 
 // BaseProgress shows the build of the base environment and its controls.
-export function BaseProgress({ base, load, proxy, onReady }) {
+export function BaseProgress({ base, load, proxy, onReady, compact = false }) {
   const tr = useTranslation();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [showLog, setShowLog] = useState(Boolean(base?.building)), [copied, setCopied] = useState(false);
@@ -114,10 +114,29 @@ export function BaseProgress({ base, load, proxy, onReady }) {
   return (
     <div className="hub-base">
       {base.ready && !base.building ? (
-        <div className="initialization-ready"><ShieldCheck size={36} /><h2>{tr("基础环境已就绪")}</h2>
-          <p>{tr("新建实例时会复制这个基础环境，并为每个实例生成新的机器标识；启动后直接进入工作台。")}</p>
-          {base.built && <p className="field-help">{tr("构建于 {0}", new Date(base.built).toLocaleString())}</p>}
-        </div>
+        compact ? (
+          <div className="proxy-core-bar">
+            <div className="hub-item-main">
+              <span className="hub-dot running" aria-hidden="true" />
+              <div className="hub-item-info">
+                <div className="proxy-core-headline">
+                  <strong>{tr("基础环境已就绪")}</strong>
+                  {base.built && <span className="proxy-core-counts">{tr("构建于 {0}", new Date(base.built).toLocaleString(activeInterfaceLanguage()))}</span>}
+                </div>
+              </div>
+              <div className="hub-actions">
+                <button className="quiet-button" type="button" disabled={busy || !proxy} title={proxy ? undefined : tr("请先选择代理")} onClick={() => setConfirmRebuild(true)}>
+                  <Play size={14} />{tr("重新构建基础环境")}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="initialization-ready"><ShieldCheck size={36} /><h2>{tr("基础环境已就绪")}</h2>
+            <p>{tr("新建实例时会复制这个基础环境，并为每个实例生成新的机器标识；启动后直接进入工作台。")}</p>
+            {base.built && <p className="field-help">{tr("构建于 {0}", new Date(base.built).toLocaleString(activeInterfaceLanguage()))}</p>}
+          </div>
+        )
       ) : base.building ? (
         <div className="initialization-operation hub-build-operation" role="status">
           <div className="hub-build-status-row">
@@ -145,7 +164,7 @@ export function BaseProgress({ base, load, proxy, onReady }) {
           <div className="hub-section-heading">
             <div>
               <h2><History size={17} />{tr("基础模板版本")}</h2>
-              <p className="field-help">{tr("新建实例默认复制“当前版本”。切换版本会影响尚未启动且未固定模板的实例；已经启动、复制或从指定版本创建的实例磁盘不变。")}</p>
+              <p className="field-help">{tr("新建实例默认使用当前版本。已有可用模板的实例继续使用原版本。")}</p>
             </div>
             <button className="quiet-button" type="button" disabled={Boolean(versionBusy)} onClick={() => versionAction("snapshot")}>
               {versionBusy === "snapshot" ? <LoaderCircle size={14} className="spin" /> : <Save size={14} />}{tr("保存当前为版本")}
@@ -192,14 +211,16 @@ export function BaseProgress({ base, load, proxy, onReady }) {
         </div>
         {showLog && <pre ref={logRef} className="hub-build-log-output" role="log" aria-live="polite">{base.log || tr("暂无日志")}</pre>}
       </section>}
-      <div className="hub-form-actions">
-        {base.building
-          ? <button className="quiet-button" disabled={busy} onClick={() => act({ action: "stop" })}><Square size={14} />{tr("停止构建")}</button>
-          : <button className={base.ready ? "quiet-button" : "primary"} disabled={busy || !proxy} title={proxy ? undefined : tr("请先选择代理")} onClick={() => base.ready ? setConfirmRebuild(true) : act({ action: "build", proxy })}>
-              <Play size={14} />{base.ready ? tr("重新构建基础环境") : base.error ? tr("继续构建") : tr("开始构建")}
-            </button>}
-        {base.ready && !base.building && onReady && <button className="primary" onClick={onReady}>{tr("进入管理中心")}</button>}
-      </div>
+      {(!compact || !base.ready || base.building) && (
+        <div className="hub-form-actions">
+          {base.building
+            ? <button className="quiet-button" disabled={busy} onClick={() => act({ action: "stop" })}><Square size={14} />{tr("停止构建")}</button>
+            : <button className={base.ready ? "quiet-button" : "primary"} disabled={busy || !proxy} title={proxy ? undefined : tr("请先选择代理")} onClick={() => base.ready ? setConfirmRebuild(true) : act({ action: "build", proxy })}>
+                <Play size={14} />{base.ready ? tr("重新构建基础环境") : base.error ? tr("继续构建") : tr("开始构建")}
+              </button>}
+          {base.ready && !base.building && onReady && <button className="primary" onClick={onReady}>{tr("进入管理中心")}</button>}
+        </div>
+      )}
       {confirmRebuild && (
         <Modal
           title="重新构建基础环境？"

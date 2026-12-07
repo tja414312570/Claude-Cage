@@ -1,5 +1,21 @@
 export const cloneInstanceConfig = value => JSON.parse(JSON.stringify(value));
 
+export function initialInstanceSidebarCollapsed(instanceFeatures, savedPreference) {
+  return instanceFeatures?.preset === "browser" || savedPreference === true;
+}
+
+// Wait for the guest's first snapshot before deciding whether to create a
+// tab. A restored browser settings page is not a guest browser surface.
+export function browserStartupTarget(snapshot, selectedID, fromPreview = false) {
+  if (!Array.isArray(snapshot.tabs)) return null;
+  const pages = snapshot.tabs.filter(tab => tab.kind !== "browser-settings");
+  const preferred = fromPreview ? [snapshot.active, selectedID] : [selectedID, snapshot.active];
+  for (const id of preferred) {
+    if (pages.some(tab => tab.id === id)) return { id };
+  }
+  return { id: pages[0]?.id };
+}
+
 export function presetFeatures(preset, current) {
   const next = cloneInstanceConfig(current);
   next.preset = preset;

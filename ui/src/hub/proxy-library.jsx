@@ -1,69 +1,137 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Activity, Check, Laptop, LoaderCircle, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Activity, Check, Laptop, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { activeInterfaceLanguage, useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { groupNodesByRegion } from "../proxy-region.mjs";
 import { ProxyYAMLInput } from "../proxy-yaml-input";
 import { hubApi } from "./api.mjs";
+import {
+  filterAndSortNodes,
+  isNodeCreatable,
+  isNodeTestable,
+  nodeFilterCounts,
+} from "./proxy-nodes-model.mjs";
 import "../local-config-import.css";
 
 const intervals = [[0, "仅手动更新"], [1, "每小时"], [6, "每 6 小时"], [24, "每天"], [168, "每周"]];
 
 // ---- nodes ----
 
-export function NodesTab({ status, send, busy, setError, delays = {}, onDelay = () => {} }) {
+export function NodesTab({
+  status,
+  send,
+  busy,
+  setError,
+  delays = {},
+  onDelay = () => {},
+  onViewExits = () => {},
+  onSources = () => {},
+}) {
   const tr = useTranslation();
+  const lang = activeInterfaceLanguage();
   const [summary, setSummary] = useState(""), [testing, setTesting] = useState(false);
   const [progress, setProgress] = useState(null);
   const [edit, setEdit] = useState(null); // { source, node, server, port }
   const [filter, setFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [sortBy, setSortBy] = useState("region");
   const [selectedNodes, setSelectedNodes] = useState(new Set());
   const [batchResult, setBatchResult] = useState(null);
-  const sources = status.sources || [];
-  const nodes = sources.flatMap(src => src.nodes.map(n => ({ ...n, remote: src.remote })));
-  const shown = filter ? nodes.filter(n => n.name.toLowerCase().includes(filter.toLowerCase()) || n.source.toLowerCase().includes(filter.toLowerCase())) : nodes;
-  const groups = groupNodesByRegion(shown, activeInterfaceLanguage());
+  const mountedRef = useRef(true);
+  const cancelTestRef = useRef(false);
+  const masterCheckRef = useRef(null);
+  useEffect(() => () => { mountedRef.current = false; }, []);
+
+  const sources = useMemo(() => status.sources || [], [status.sources]);
+  const nodes = useMemo(
+    () => sources.flatMap(src => src.nodes.map(n => ({ ...n, remote: src.remote }))),
+    [sources],
+  );
+  const counts = useMemo(() => nodeFilterCounts(nodes), [nodes]);
+  const shown = useMemo(
+    () => filterAndSortNodes(nodes, { query: filter, statusFilter, sourceFilter, sortBy, delays }),
+    [nodes, filter, statusFilter, sourceFilter, sortBy, delays],
+  );
+  const groups = useMemo(
+    () => (sortBy === "region" ? groupNodesByRegion(shown, lang) : []),
+    [shown, sortBy, lang],
+  );
   const canTest = Boolean(status.core_available);
-  const selectable = list => list.filter(n => !n.problem && !n.blocked_reason && !n.relay_required && !n.used_by?.length).map(n => n.id);
+  const visibleCreatable = useMemo(() => shown.filter(isNodeCreatable), [shown]);
+  const allVisibleSelected = shown.length > 0 && shown.every(n => selectedNodes.has(n.id));
+  const someVisibleSelected = shown.some(n => selectedNodes.has(n.id));
+  const selectedList = useMemo(() => nodes.filter(n => selectedNodes.has(n.id)), [nodes, selectedNodes]);
+  const selectedTestable = useMemo(() => selectedList.filter(isNodeTestable), [selectedList]);
+  const selectedCreatable = useMemo(() => selectedList.filter(isNodeCreatable), [selectedList]);
+
+  useEffect(() => {
+    const validIDs = new Set(nodes.map(n => n.id));
+    setSelectedNodes(current => {
+      let changed = false;
+      const next = new Set();
+      for (const id of current) {
+        if (validIDs.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : current;
+    });
+  }, [nodes]);
+
+  useEffect(() => {
+    if (masterCheckRef.current) {
+      masterCheckRef.current.indeterminate = someVisibleSelected && !allVisibleSelected;
+    }
+  }, [someVisibleSelected, allVisibleSelected]);
 
   const measure = async (id, quiet = false) => {
-    onDelay(id, { label: "…" });
+    if (mountedRef.current) onDelay(id, { label: "…" });
     try {
       const reply = await hubApi("/proxies", { action: "delay", node: id });
-      onDelay(id, { label: `${reply.delay} ms`, ms: reply.delay });
+      if (mountedRef.current) onDelay(id, { label: `${reply.delay} ms`, ms: reply.delay });
       return true;
     } catch (e) {
-      onDelay(id, { label: tr("失败"), reason: e.message });
-      if (!quiet) setError(e.message);
+      if (mountedRef.current) {
+        onDelay(id, { label: tr("失败"), reason: e.message });
+        if (!quiet) setError(e.message);
+      }
       return false;
     }
   };
-  const measureAll = async () => {
+  const measureSelected = async () => {
+    if (testing) {
+      cancelTestRef.current = true;
+      return;
+    }
+    const queue = selectedTestable.map(n => n.id);
+    const total = queue.length;
+    if (!total) return;
+    cancelTestRef.current = false;
     setTesting(true);
     setError("");
     setSummary("");
-    setProgress(null);
-    const queue = shown.filter(n => !n.problem && !n.blocked_reason).map(n => n.id);
-    const total = queue.length;
+    setProgress({ completed: 0, total });
     let ok = 0, failed = 0, completed = 0;
-    if (!total) {
-      setTesting(false);
-      setSummary(tr("当前筛选没有可测速的节点。"));
-      return;
-    }
     const worker = async () => {
-      while (queue.length) {
+      while (mountedRef.current && !cancelTestRef.current && queue.length) {
         if (await measure(queue.shift(), true)) ok++;
         else failed++;
         completed++;
-        setProgress({ completed, total });
+        if (mountedRef.current) setProgress({ completed, total });
       }
     };
-    await Promise.all(Array.from({ length: 6 }, worker));
-    setSummary(failed
-      ? tr("测速完成：{0} 个可用，{1} 个失败。", ok, failed)
-      : tr("测速完成：全部 {0} 个节点可用。", ok));
+    await Promise.all(Array.from({ length: Math.min(6, total) }, worker));
+    if (!mountedRef.current) return;
+    const stopped = cancelTestRef.current;
     setTesting(false);
+    setProgress(null);
+    if (stopped) {
+      setSummary(tr("已停止测速：已完成 {0}/{1}（{2} 个可用，{3} 个失败）。", completed, total, ok, failed));
+    } else {
+      setSummary(failed
+        ? tr("测速完成：{0} 个可用，{1} 个失败。", ok, failed)
+        : tr("测速完成：全部 {0} 个节点可用。", ok));
+    }
   };
   const saveNode = event => {
     event.preventDefault();
@@ -75,49 +143,222 @@ export function NodesTab({ status, send, busy, setError, delays = {}, onDelay = 
     else next.add(id);
     return next;
   });
+  const toggleSelectAllVisible = () => setSelectedNodes(current => {
+    const next = new Set(current);
+    if (allVisibleSelected) {
+      for (const n of shown) next.delete(n.id);
+    } else {
+      for (const n of shown) next.add(n.id);
+    }
+    return next;
+  });
   const createSelected = async () => {
-    if (!selectedNodes.size) return;
+    const ids = selectedCreatable.map(n => n.id);
+    if (!ids.length) return;
     setBatchResult(null);
-    const reply = await send("batch-create", { action: "batch-create", nodes: [...selectedNodes] });
+    const reply = await send("batch-create", { action: "batch-create", nodes: ids });
     if (reply) {
       setBatchResult(reply);
-      setSelectedNodes(new Set());
+      const idSet = new Set(ids);
+      setSelectedNodes(current => {
+        const next = new Set(current);
+        for (const id of idSet) next.delete(id);
+        return next;
+      });
     }
   };
 
-  if (nodes.length === 0) return <p className="hub-callout">{tr("还没有节点。请在「订阅」中导入订阅、配置或已有代理软件的节点。")}</p>;
+  const renderNodeRow = n => (
+    <li className="hub-item proxy-item-compact" key={n.id}>
+      <div className="hub-item-main">
+        <input
+          className="hub-node-check"
+          type="checkbox"
+          aria-label={tr("选择节点 {0}", n.name)}
+          checked={selectedNodes.has(n.id)}
+          onChange={() => toggleNode(n.id)}
+        />
+        <div className="hub-item-info">
+          <strong>{n.name}</strong>
+          <span className="hub-meta">{`${n.type} · ${n.source}`}{n.server ? ` · ${n.server}:${n.port}` : ""}{n.used_by?.length ? ` · ${tr("代理 {0}", n.used_by.join("、"))}` : ""}</span>
+          {n.blocked_reason ? <span className="hub-warning">{localizeBackendMessage(n.blocked_reason, tr)}</span>
+            : n.relay_required ? <span className="hub-meta">{tr("需要中转：只能用作代理链中中转之后的一跳")}</span> : null}
+          {delays[n.id]?.reason && <span className="hub-warning">{localizeBackendMessage(delays[n.id].reason, tr)}</span>}
+        </div>
+        <div className="hub-actions">
+          {!n.problem && !n.blocked_reason && (
+            <button
+              className="quiet-button"
+              type="button"
+              disabled={!canTest || testing}
+              title={delays[n.id]?.reason ? localizeBackendMessage(delays[n.id].reason, tr) : undefined}
+              onClick={() => measure(n.id)}
+            >
+              <Activity size={14} />{delays[n.id]?.label || tr("测速")}
+            </button>
+          )}
+          {!n.remote && (
+            <button
+              className="icon-button"
+              type="button"
+              aria-label={tr("编辑节点地址")}
+              title={tr("编辑节点地址")}
+              disabled={!!busy}
+              onClick={() => setEdit({ source: n.source_id, node: n.id, server: String(n.server || ""), port: String(n.port || "") })}
+            >
+              <Pencil size={15} />
+            </button>
+          )}
+        </div>
+      </div>
+      {edit?.node === n.id && (
+        <form className="hub-item-form" onSubmit={saveNode}>
+          <input aria-label={tr("服务器地址")} value={edit.server} onChange={e => setEdit({ ...edit, server: e.target.value })} />
+          <input aria-label={tr("端口")} inputMode="numeric" className="hub-port-input" value={edit.port} onChange={e => setEdit({ ...edit, port: e.target.value.replace(/\D/g, "") })} />
+          <p className="field-help">{tr("只修改地址和端口，认证信息和协议参数保持导入时的设置。保存前代理核心会检查节点。")}</p>
+          <div className="hub-form-actions">
+            <button className="quiet-button" type="button" onClick={() => setEdit(null)}>{tr("取消")}</button>
+            <button className="primary" type="submit" disabled={!!busy || !edit.server.trim() || !edit.port}>{tr("保存")}</button>
+          </div>
+        </form>
+      )}
+    </li>
+  );
+
+  if (nodes.length === 0) {
+    return (
+      <div className="hub-callout proxy-slim-callout">
+        <span>{tr("还没有节点。请在「订阅」中导入订阅、配置或已有代理软件的节点。")}</span>
+        <button className="quiet-button" type="button" onClick={onSources}>{tr("前往订阅")}</button>
+      </div>
+    );
+  }
   return (
-    <section className="hub-section">
-      <div className="hub-row-form">
-        <input aria-label={tr("搜索节点")} placeholder={tr("搜索节点或来源")} value={filter} onChange={e => setFilter(e.target.value)} />
-        <button className="quiet-button" disabled={!canTest || testing} title={canTest ? (status.running ? undefined : tr("测速时会临时启动独立核心")) : tr("代理核心不可用")} onClick={measureAll}>
-          {testing ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}{tr("全部测速")}
-        </button>
+    <section className="hub-section proxy-exits-section">
+      <div className="proxy-toolbar">
+        <label className="proxy-search-box">
+          <Search size={14} aria-hidden="true" />
+          <input
+            aria-label={tr("搜索节点")}
+            placeholder={tr("搜索节点、协议、地址或来源")}
+            value={filter}
+            onChange={e => setFilter(e.target.value)}
+          />
+          {filter && (
+            <button type="button" className="icon-button proxy-search-clear" aria-label={tr("清空筛选")} onClick={() => setFilter("")}>
+              <X size={13} />
+            </button>
+          )}
+        </label>
+        <select aria-label={tr("筛选状态")} value={statusFilter} onChange={e => setStatusFilter(e.target.value)}>
+          <option value="all">{tr("全部 ({0})", counts.all)}</option>
+          <option value="free">{tr("可建代理 ({0})", counts.free)}</option>
+          <option value="used">{tr("已用出口 ({0})", counts.used)}</option>
+          <option value="problem">{tr("异常或受限 ({0})", counts.problem)}</option>
+        </select>
+        {sources.length > 1 && (
+          <select aria-label={tr("筛选来源")} value={sourceFilter} onChange={e => setSourceFilter(e.target.value)}>
+            <option value="">{tr("全部来源 ({0})", counts.all)}</option>
+            {sources.map(src => (
+              <option key={src.id} value={src.id}>{`${src.name} (${src.nodes.length})`}</option>
+            ))}
+          </select>
+        )}
+        <select aria-label={tr("排序方式")} value={sortBy} onChange={e => setSortBy(e.target.value)}>
+          <option value="region">{tr("按地区分组")}</option>
+          <option value="delay">{tr("按延迟")}</option>
+          <option value="name">{tr("按名称")}</option>
+          <option value="protocol">{tr("按协议")}</option>
+        </select>
+        <div className="proxy-toolbar-actions">
+          {counts.free === 0 && (
+            <button
+              className="quiet-button"
+              type="button"
+              title={tr("所有节点都已用作代理出口；删除代理后才能再次选择。")}
+              onClick={onSources}
+            >
+              {tr("导入更多订阅")}
+            </button>
+          )}
+        </div>
       </div>
-      {!status.running && canTest && <p className="field-help">{tr("测速时会临时启动独立核心，不接收实例流量，也不会改变已保存的代理。")}</p>}
+
+      <div className="proxy-batch-strip">
+        <div className="proxy-batch-left">
+          <label className="proxy-batch-select">
+            <input
+              ref={masterCheckRef}
+              className="hub-node-check"
+              type="checkbox"
+              checked={allVisibleSelected}
+              disabled={!!busy || testing || shown.length === 0}
+              onChange={toggleSelectAllVisible}
+            />
+            <span>
+              {selectedNodes.size > 0
+                ? tr("已选 {0} 个节点", selectedNodes.size)
+                : tr("全选 ({0})", shown.length)}
+            </span>
+          </label>
+          <span className="proxy-batch-summary">
+            {selectedNodes.size > 0
+              ? tr("其中 {0} 个可建代理", selectedCreatable.length)
+              : tr("共 {0} 个，{1} 个可建代理", nodes.length, counts.free)}
+          </span>
+          {visibleCreatable.length > 0 && visibleCreatable.length < shown.length && (
+            <button
+              className="quiet-button proxy-batch-idle-btn"
+              type="button"
+              disabled={!!busy || testing}
+              onClick={() => setSelectedNodes(new Set(visibleCreatable.map(n => n.id)))}
+            >
+              {tr("仅选可建代理 ({0})", visibleCreatable.length)}
+            </button>
+          )}
+        </div>
+        <div className="proxy-batch-actions">
+          <button
+            className="quiet-button"
+            type="button"
+            disabled={!canTest || (!testing && selectedTestable.length === 0) || (!!busy && !testing)}
+            title={!canTest ? tr("代理核心不可用") : !status.running ? tr("测速时会临时启动独立核心") : undefined}
+            onClick={measureSelected}
+          >
+            {testing ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}
+            {testing && progress
+              ? tr("停止测速 ({0}/{1})", progress.completed, progress.total)
+              : selectedTestable.length > 0
+                ? tr("测速 ({0})", selectedTestable.length)
+                : tr("测速")}
+          </button>
+          <button
+            className={selectedCreatable.length > 0 ? "primary" : "quiet-button"}
+            type="button"
+            disabled={selectedCreatable.length === 0 || !!busy || testing}
+            title={selectedNodes.size > 0 && selectedCreatable.length === 0 ? tr("所选节点均已用作代理出口或不可直连，无法创建单节点代理") : undefined}
+            onClick={createSelected}
+          >
+            {busy === "batch-create" ? <LoaderCircle size={14} className="spin" /> : <Plus size={14} />}
+            {selectedCreatable.length > 0 ? tr("创建代理 ({0})", selectedCreatable.length) : tr("创建代理")}
+          </button>
+        </div>
+      </div>
+
       {!canTest && <p className="hub-warning">{tr("代理核心不可用，无法测速；请检查随附的 mihomo 是否安装完整。")}</p>}
-      {testing && progress && <p className="hub-notice" role="status">{tr("正在测速：{0}/{1}", progress.completed, progress.total)}</p>}
       {summary && <p className="hub-notice" role="status">{summary}</p>}
-      <div className="hub-batch-bar">
-        <div>
-          <strong>批量创建代理</strong>
-          <p className="field-help">勾选节点后一次创建多个单节点代理；全选可覆盖所有订阅来源。</p>
-          {selectable(nodes).length === 0 && <p className="hub-warning">所有节点都已被代理使用；删除代理后才能再次选择。</p>}
-        </div>
-        <div className="hub-row-form hub-select-actions">
-        <button className="quiet-button" type="button" disabled={!selectable(shown).length} onClick={() => setSelectedNodes(new Set(selectable(shown)))}>{tr("全选当前筛选结果")} ({selectable(shown).length})</button>
-        <button className="quiet-button" type="button" disabled={!selectable(nodes).length} onClick={() => setSelectedNodes(new Set(selectable(nodes)))}>{tr("全选")} ALL</button>
-        <button className="quiet-button" type="button" disabled={!selectedNodes.size} onClick={() => setSelectedNodes(new Set())}>{tr("清空选择")}</button>
-        <button className="primary" type="button" disabled={!selectedNodes.size || !!busy} onClick={createSelected}>
-          {busy === "batch-create" ? <LoaderCircle size={14} className="spin" /> : <Plus size={14} />}批量创建代理 ({selectedNodes.size})
-        </button>
-        </div>
-      </div>
       {batchResult && (
-        <p className="hub-notice" role="status">
-          <Check size={14} aria-hidden="true" /> {batchResult.created?.length || 0}
-          {batchResult.failed?.length ? ` / ${batchResult.failed.length}` : ""}
-        </p>
+        <div className="hub-callout proxy-slim-callout" role="status">
+          <span>
+            <Check size={14} aria-hidden="true" />{" "}
+            {batchResult.failed?.length
+              ? tr("已创建 {0} 个代理，{1} 个失败", batchResult.created?.length || 0, batchResult.failed.length)
+              : tr("已创建 {0} 个代理", batchResult.created?.length || 0)}
+          </span>
+          {(batchResult.created?.length || 0) > 0 && (
+            <button type="button" className="quiet-button" onClick={onViewExits}>{tr("查看代理")}</button>
+          )}
+        </div>
       )}
       {batchResult?.failed?.length > 0 && (
         <div className="hub-callout">
@@ -127,46 +368,31 @@ export function NodesTab({ status, send, busy, setError, delays = {}, onDelay = 
           </ul>
         </div>
       )}
-      {shown.length === 0 && <p className="field-help">{tr("没有匹配的节点。")}</p>}
-      {groups.map(group => (
-        <div key={group.code} className="hub-node-group">
-          <h3>{group.flag} {group.label} <span className="hub-meta-inline">{group.nodes.length}</span></h3>
-          <ul className="hub-list hub-nodes">
-            {group.nodes.map(n => (
-              <li className="hub-item" key={n.id}>
-                <div className="hub-item-main">
-                  <input className="hub-node-check" type="checkbox" aria-label={`Select ${n.name}`}
-                    checked={selectedNodes.has(n.id)} disabled={Boolean(n.problem || n.blocked_reason || n.relay_required || n.used_by?.length)}
-                    onChange={() => toggleNode(n.id)} />
-                  <div className="hub-item-info">
-                    <strong>{n.name}</strong>
-                    <span className="hub-meta">{`${n.type} · ${n.source}`}{n.server ? ` · ${n.server}:${n.port}` : ""}{n.used_by?.length ? ` · ${tr("代理 {0}", n.used_by.join("、"))}` : ""}</span>
-                    {n.blocked_reason ? <span className="hub-warning">{localizeBackendMessage(n.blocked_reason, tr)}</span>
-                      : n.relay_required ? <span className="hub-meta">{tr("需要中转：只能用作代理链中中转之后的一跳")}</span> : null}
-                    {delays[n.id]?.reason && <span className="hub-warning">{localizeBackendMessage(delays[n.id].reason, tr)}</span>}
-                  </div>
-                  <div className="hub-actions">
-                    {!n.problem && !n.blocked_reason && <button className="quiet-button" disabled={!canTest || testing} title={delays[n.id]?.reason ? localizeBackendMessage(delays[n.id].reason, tr) : undefined} onClick={() => measure(n.id)}><Activity size={14} />{delays[n.id]?.label || tr("测速")}</button>}
-                    {!n.remote && <button className="icon-button" aria-label={tr("编辑节点地址")} title={tr("编辑节点地址")} disabled={!!busy}
-                      onClick={() => setEdit({ source: n.source_id, node: n.id, server: String(n.server || ""), port: String(n.port || "") })}><Pencil size={15} /></button>}
-                  </div>
-                </div>
-                {edit?.node === n.id && (
-                  <form className="hub-item-form" onSubmit={saveNode}>
-                    <input aria-label={tr("服务器地址")} value={edit.server} onChange={e => setEdit({ ...edit, server: e.target.value })} />
-                    <input aria-label={tr("端口")} inputMode="numeric" className="hub-port-input" value={edit.port} onChange={e => setEdit({ ...edit, port: e.target.value.replace(/\D/g, "") })} />
-                    <p className="field-help">{tr("只修改地址和端口，认证信息和协议参数保持导入时的设置。保存前代理核心会检查节点。")}</p>
-                    <div className="hub-form-actions">
-                      <button className="quiet-button" type="button" onClick={() => setEdit(null)}>{tr("取消")}</button>
-                      <button className="primary" type="submit" disabled={!!busy || !edit.server.trim() || !edit.port}>{tr("保存")}</button>
-                    </div>
-                  </form>
-                )}
-              </li>
-            ))}
-          </ul>
+      {shown.length === 0 ? (
+        <div className="hub-callout proxy-slim-callout">
+          <span>{tr("没有匹配的节点。")}</span>
+          <button
+            className="quiet-button"
+            type="button"
+            onClick={() => { setFilter(""); setStatusFilter("all"); setSourceFilter(""); }}
+          >
+            {tr("重置筛选")}
+          </button>
         </div>
-      ))}
+      ) : sortBy === "region" ? (
+        groups.map(group => (
+          <div key={group.code} className="hub-node-group">
+            <h3>{group.flag} {group.label} <span className="hub-meta-inline">{group.nodes.length}</span></h3>
+            <ul className="hub-list hub-nodes">
+              {group.nodes.map(renderNodeRow)}
+            </ul>
+          </div>
+        ))
+      ) : (
+        <ul className="hub-list hub-nodes">
+          {shown.map(renderNodeRow)}
+        </ul>
+      )}
     </section>
   );
 }

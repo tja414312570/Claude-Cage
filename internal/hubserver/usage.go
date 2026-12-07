@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/pbnjay/memory"
@@ -20,15 +21,22 @@ type usageEntry struct {
 	checked time.Time
 }
 
+type usageKey struct {
+	profile string
+	legacy  bool
+}
+
 const diskUsageLife = time.Minute
 
 // profileDiskUsage is the space the instance's profile occupies on this
 // computer: virtual disk, overlays, downloads and window caches. A minute of
 // caching keeps the five-second instance poll from walking the same tree.
-func (s *Server) profileDiskUsage(profile string) int64 {
+func (s *Server) profileDiskUsage(profile string, legacy bool) int64 {
+	profile = filepath.Clean(profile)
+	key := usageKey{profile: profile, legacy: legacy}
 	now := time.Now()
 	s.usageMu.Lock()
-	if entry, ok := s.usage[profile]; ok && now.Sub(entry.checked) < diskUsageLife {
+	if entry, ok := s.usage[key]; ok && now.Sub(entry.checked) < diskUsageLife {
 		s.usageMu.Unlock()
 		return entry.disk
 	}
@@ -41,6 +49,14 @@ func (s *Server) profileDiskUsage(profile string) int64 {
 			}
 			return nil
 		}
+		if legacy && entry.IsDir() && path != profile && filepath.Dir(path) == profile {
+			// A legacy profile is also the Hub root. Shared templates, other
+			// instances and platform data are not part of this instance.
+			switch entry.Name() {
+			case "inst", "base", "hub", "apps", "automation", "locks", "operations", "reinitialize-recovery":
+				return filepath.SkipDir
+			}
+		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			if entry.IsDir() {
 				return filepath.SkipDir
@@ -51,15 +67,21 @@ func (s *Server) profileDiskUsage(profile string) int64 {
 			return nil
 		}
 		if info, err := entry.Info(); err == nil {
-			total += info.Size()
+			size := info.Size()
+			if entry.Name() == "disk" || entry.Name() == "diffdisk" {
+				if disk, err := cage.DiskImageUsage(filepath.Dir(path)); err == nil && filepath.Clean(disk.Path) == filepath.Clean(path) {
+					size = disk.HostAllocatedBytes
+				}
+			}
+			total += size
 		}
 		return nil
 	})
 	s.usageMu.Lock()
 	if s.usage == nil {
-		s.usage = map[string]usageEntry{}
+		s.usage = map[usageKey]usageEntry{}
 	}
-	s.usage[profile] = usageEntry{disk: total, checked: now}
+	s.usage[key] = usageEntry{disk: total, checked: now}
 	s.usageMu.Unlock()
 	return total
 }
@@ -82,7 +104,7 @@ func guestUsage(profile string) (used, total, diskUsed int64, cpu float64) {
 }
 
 func (s *Server) usageFor(info instances.Info) instanceUsage {
-	usage := instanceUsage{DiskBytes: s.profileDiskUsage(info.Profile)}
+	usage := instanceUsage{DiskBytes: s.profileDiskUsage(info.Profile, info.Default)}
 	if info.State.VM {
 		usage.RAMBytes, usage.RAMTotalBytes, usage.GuestDiskUsedBytes, usage.CPUPercent = guestUsage(info.Profile)
 	}
@@ -90,6 +112,7 @@ func (s *Server) usageFor(info instances.Info) instanceUsage {
 }
 
 type instanceUsage struct {
+	Readiness          string  `json:"readiness,omitempty"`
 	DiskBytes          int64   `json:"disk_bytes"`
 	RAMBytes           int64   `json:"ram_bytes,omitempty"`
 	RAMTotalBytes      int64   `json:"ram_total_bytes,omitempty"`
@@ -107,7 +130,10 @@ type hubSummaryReply struct {
 	HostRAMFreeBytes    uint64  `json:"host_ram_free_bytes"`
 	HostCPUs            int     `json:"host_cpus"`
 	DiskFreeBytes       uint64  `json:"disk_free_bytes"`
+	DiskTotalBytes      uint64  `json:"disk_total_bytes"`
 	ProxyRunning        bool    `json:"proxy_running"`
+	ProxyStateKnown     bool    `json:"proxy_state_known"`
+	ProxySampledAt      string  `json:"proxy_sampled_at,omitempty"`
 	ProxyUploadTotal    int64   `json:"proxy_upload_total"`
 	ProxyDownloadTotal  int64   `json:"proxy_download_total"`
 	Updated             string  `json:"updated"`
@@ -128,6 +154,7 @@ func (s *Server) hubSummary(w http.ResponseWriter, r *http.Request) {
 	if free, ok := host.FreeGiB(s.Root); ok {
 		reply.DiskFreeBytes = uint64(max(free, 0)) << 30
 	}
+	reply.DiskTotalBytes, _ = cage.DiskVolumeTotalBytes(s.Root)
 	for _, view := range views {
 		reply.InstancesDiskBytes += view.DiskBytes
 		if view.State.VM {
@@ -136,23 +163,55 @@ func (s *Server) hubSummary(w http.ResponseWriter, r *http.Request) {
 		reply.InstancesRAMBytes += view.RAMBytes
 		reply.InstancesCPUPercent += view.CPUPercent
 	}
-	if s.Proxies != nil {
-		if status, err := s.Proxies.Status(r.Context()); err == nil {
-			reply.ProxyRunning = status.Running
-		}
-		reply.ProxyUploadTotal, reply.ProxyDownloadTotal = s.proxyTraffic(r.Context())
+	proxy := s.summaryProxy()
+	reply.ProxyRunning, reply.ProxyStateKnown = proxy.running, !proxy.checked.IsZero()
+	reply.ProxyUploadTotal, reply.ProxyDownloadTotal = proxy.upload, proxy.download
+	if !proxy.trafficAt.IsZero() {
+		reply.ProxySampledAt = proxy.trafficAt.UTC().Format(time.RFC3339Nano)
 	}
 	reply.Updated = time.Now().UTC().Format(time.RFC3339Nano)
 	jsonReply(w, reply)
 }
 
-func (s *Server) proxyTraffic(ctx context.Context) (upload, download int64) {
+type proxySample struct {
+	running            bool
+	checked, trafficAt time.Time
+	upload, download   int64
+}
+
+type proxySampleCache struct {
+	mu         sync.Mutex
+	last       proxySample
+	refreshing bool
+	attempt    time.Time
+}
+
+func (s *Server) summaryProxy() proxySample {
 	if s.Proxies == nil {
-		return 0, 0
+		return proxySample{}
 	}
-	connections, err := s.Proxies.Connections(ctx, "")
-	if err != nil {
-		return 0, 0
+	cache := &s.proxyStats
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if !cache.refreshing && time.Since(cache.attempt) >= 3*time.Second {
+		cache.refreshing = true
+		cache.attempt = time.Now()
+		go func() {
+			ctx, cancel := context.WithTimeout(s.context(), 5*time.Second)
+			defer cancel()
+			status, statusErr := s.Proxies.Status(ctx)
+			connections, trafficErr := s.Proxies.Connections(ctx, "")
+			cache.mu.Lock()
+			defer cache.mu.Unlock()
+			if statusErr == nil {
+				cache.last.running, cache.last.checked = status.Running, time.Now()
+			}
+			if trafficErr == nil {
+				cache.last.upload, cache.last.download = connections.Upload, connections.Download
+				cache.last.trafficAt = time.Now()
+			}
+			cache.refreshing = false
+		}()
 	}
-	return connections.Upload, connections.Download
+	return cache.last
 }

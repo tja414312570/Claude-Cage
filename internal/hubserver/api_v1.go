@@ -98,9 +98,12 @@ func (s *Server) apiV1InstanceAction(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	in.Action, in.Instance = action, r.PathValue("id")
+	if key := r.Header.Get("Idempotency-Key"); key != "" {
+		in.RequestID = key
+	}
 	inst, op, err := s.startInstanceAction(in)
 	if err != nil {
-		if errors.Is(err, errOperationRunning) {
+		if errors.Is(err, errOperationRunning) || errors.Is(err, errRequestConflict) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -109,7 +112,7 @@ func (s *Server) apiV1InstanceAction(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonReply(w, map[string]any{
 		"operation_id": op.ID, "instance": inst.ID, "action": action,
-		"state": operations.Running, "operation_url": "/api/v1/operations/" + op.ID,
+		"state": op.State, "operation_url": "/api/v1/operations/" + op.ID,
 	})
 }
 

@@ -12,16 +12,32 @@ import (
 	"testing"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/guestprofile"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 func TestInstanceExportImportRoundTripKeepsDiskAndReplacesHostBinding(t *testing.T) {
 	s, _ := testServer(t)
+	if err := os.MkdirAll(s.Instances.BaseProfile(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	baseGuest, err := guestprofile.Create(s.Instances.BaseProfile(), guestprofile.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	inst, err := s.Instances.Create("cage-01", "0000000a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	profile := s.Instances.Profile(inst)
+	if inherited, err := guestprofile.Load(profile); err != nil || inherited == nil || inherited.Hostname != baseGuest.Hostname {
+		t.Fatalf("test requires an inherited guest record: %+v, %v", inherited, err)
+	}
+	sourceGuest := *baseGuest
+	sourceGuest.Hostname = "import-source"
+	if err := guestprofile.Replace(profile, &sourceGuest); err != nil {
+		t.Fatal(err)
+	}
 	vmName := cage.InstanceName(profile, cage.EnvironmentDir(profile))
 	home := filepath.Join(profile, "state", "lima", vmName)
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -83,6 +99,9 @@ func TestInstanceExportImportRoundTripKeepsDiskAndReplacesHostBinding(t *testing
 		t.Fatal(err)
 	}
 	gotProfile := s.Instances.Profile(got)
+	if importedGuest, err := guestprofile.Load(gotProfile); err != nil || importedGuest == nil || importedGuest.Hostname != sourceGuest.Hostname {
+		t.Fatalf("import did not retain the guest record: %+v, %v", importedGuest, err)
+	}
 	gotVM := cage.InstanceName(gotProfile, cage.EnvironmentDir(gotProfile))
 	disk, err := os.ReadFile(filepath.Join(gotProfile, "state", "lima", gotVM, "disk"))
 	if err != nil || string(disk) != "disk-content" {

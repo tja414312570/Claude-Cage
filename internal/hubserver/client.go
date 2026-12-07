@@ -104,14 +104,26 @@ func Stop(root string) error {
 	if err != nil {
 		return err
 	}
-	p, err := os.FindProcess(r.PID)
-	if err != nil {
-		return err
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	status, callErr := call(ctx, r, "/api/shutdown", map[string]string{"token": r.Token}, nil)
+	if callErr != nil {
+		return fmt.Errorf("无法请求管理中心正常退出：%w", callErr)
 	}
-	if err := p.Kill(); err != nil && Running(root) {
-		return err
+	if status == http.StatusUnauthorized || status == http.StatusNotFound {
+		// A pre-shutdown API build treated this path as an ordinary API. Keep
+		// the established restart path once, so an existing user can upgrade.
+		p, err := os.FindProcess(r.PID)
+		if err != nil {
+			return err
+		}
+		if err := p.Kill(); err != nil && Running(root) {
+			return err
+		}
+	} else if status != http.StatusAccepted {
+		return fmt.Errorf("管理中心未接受退出请求（HTTP %d）", status)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(10 * time.Second)
 	for Running(root) {
 		if time.Now().After(deadline) {
 			return errors.New("管理中心没有退出")

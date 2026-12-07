@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +16,8 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/filelock"
+	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
@@ -166,37 +168,38 @@ func (s *Server) instanceNetworkUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	switch in.Action {
 	case "set-dns":
-		configPath := s.Instances.ConfigPath(inst)
-		config, err := cage.Load(configPath)
-		if err != nil {
+		if _, _, err := s.Instances.UpdateSettings(r.Context(), inst.ID, instances.SettingsPatch{DNSURL: &in.DNSURL}); err != nil {
 			requestError(w, err)
 			return
 		}
-		config.DNSURL = strings.TrimSpace(in.DNSURL)
-		if err := config.Validate(); err != nil {
-			requestError(w, err)
-			return
-		}
-		data, err := json.MarshalIndent(config, "", "  ")
-		if err != nil {
-			requestError(w, err)
-			return
-		}
-		if err := managedproxy.Write(configPath, append(data, '\n')); err != nil {
-			requestError(w, err)
-			return
-		}
-		jsonReply(w, map[string]any{"ok": true, "applies_on_next_start": true, "dns_url": config.DNSURL})
+		jsonReply(w, map[string]any{"ok": true, "applies_on_next_start": true, "dns_url": strings.TrimSpace(in.DNSURL)})
 		return
 	case "set-port-forwards":
-		if running, err := s.Instances.Controller.State(r.Context(), s.Instances.Profile(inst)); err != nil {
-			requestError(w, err)
-			return
-		} else if running.Running() {
-			requestError(w, errors.New("请先停止实例，再修改端口转发"))
-			return
-		}
-		if err := writePortForwards(s.Instances.Profile(inst), in.PortForwards); err != nil {
+		err := s.Instances.WithStopped(r.Context(), inst.ID, func(current instances.Instance) error {
+			release, err := filelock.Acquire(r.Context(), filepath.Join(Dir(s.Root), "ports.lock"), 5*time.Second, "主机转发端口正在修改")
+			if err != nil {
+				return err
+			}
+			defer release()
+			others, err := s.Instances.Registered()
+			if err != nil {
+				return err
+			}
+			for _, other := range others {
+				if other.ID == current.ID {
+					continue
+				}
+				for _, existing := range readPortForwards(s.Instances.Profile(other)) {
+					for _, wanted := range in.PortForwards {
+						if portConflict(existing, wanted) {
+							return fmt.Errorf("主机端口 %d 已被实例“%s”保留", wanted.HostPort, other.Name)
+						}
+					}
+				}
+			}
+			return writePortForwards(s.Instances.Profile(current), in.PortForwards)
+		})
+		if err != nil {
 			requestError(w, err)
 			return
 		}
@@ -217,7 +220,7 @@ type limaPortForward struct {
 }
 
 func readPortForwards(profile string) []portForwardView {
-	file := newestLimaConfig(profile)
+	file := instanceLimaConfig(profile)
 	if file == "" {
 		return []portForwardView{}
 	}
@@ -244,24 +247,34 @@ func readPortForwards(profile string) []portForwardView {
 	return out
 }
 
-func newestLimaConfig(profile string) string {
-	files, _ := filepath.Glob(filepath.Join(profile, "state", "lima", "*", "lima.yaml"))
-	sort.Slice(files, func(i, j int) bool {
-		a, _ := os.Stat(files[i])
-		b, _ := os.Stat(files[j])
-		if a == nil || b == nil {
-			return files[i] > files[j]
-		}
-		return a.ModTime().After(b.ModTime())
-	})
-	for _, file := range files {
-		return file
+func instanceLimaConfig(profile string) string {
+	home, err := cage.ProfileLimaHome(profile, false)
+	if err != nil {
+		return ""
 	}
-	return ""
+	file := filepath.Join(home, cage.InstanceName(profile, cage.EnvironmentDir(profile)), "lima.yaml")
+	if info, err := os.Stat(file); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return file
+}
+
+func portConflict(a, b portForwardView) bool {
+	protocol := func(n string) string {
+		if n = strings.ToLower(strings.TrimSpace(n)); n == "" {
+			return "tcp"
+		}
+		return n
+	}
+	if a.HostPort == 0 || a.HostPort != b.HostPort || protocol(a.Proto) != protocol(b.Proto) {
+		return false
+	}
+	x, y := net.ParseIP(a.HostIP), net.ParseIP(b.HostIP)
+	return a.HostIP == "" || b.HostIP == "" || x.IsUnspecified() || y.IsUnspecified() || (x != nil && x.Equal(y))
 }
 
 func writePortForwards(profile string, forwards []portForwardView) error {
-	file := newestLimaConfig(profile)
+	file := instanceLimaConfig(profile)
 	if file == "" {
 		return errors.New("实例还没有虚拟机配置，无法设置端口转发")
 	}

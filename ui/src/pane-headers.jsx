@@ -4,7 +4,6 @@ import { Columns2, Rows2, Archive, ArrowLeft, ArrowRight, ChevronRight, FolderOp
 import { BrowserVaultBar } from "./password-vault";
 import { WorkspaceTabs } from "./workspace-tabs";
 import { BrowserFavorites } from "./browser-favorites";
-import { BrowserDownloads } from "./browser-downloads";
 import { BrowserCookies } from "./browser-cookies";
 import { BrowserHistory } from "./browser-history";
 import { BrowserAddressBar } from "./browser-address-bar";
@@ -82,7 +81,7 @@ export function TerminalHeader({ tab, contentWorkspace, project, metadata, termi
 // The selected title is primary; tab actions and the add button use the existing
 // muted/hover tokens, 8px spacing and browser-tab typography in either layout.
 export function BrowserTabRail({ tabs, metadata, active, ready, busy, splitDrag, sidebarButton,
-  onSelect, onClose, onRename, onPin, onReorder, onNew }) {
+  onSelect, onClose, onCloseMany, onRename, onPin, onReorder, onNew }) {
   const tr = useTranslation();
   return <aside className="chrome browser-tab-rail" aria-label={tr("竖排标签栏")}>
     <div className="browser-tab-rail-heading">
@@ -91,14 +90,14 @@ export function BrowserTabRail({ tabs, metadata, active, ready, busy, splitDrag,
         disabled={!ready || busy} onClick={onNew}><Plus size={17} /></button>
     </div>
     <WorkspaceTabs tabs={tabs} saved={metadata} active={active} label={tr("浏览器标签页")} vertical
-      ready={ready} busy={busy} splitDrag={splitDrag} onSelect={onSelect} onClose={onClose}
+      ready={ready} busy={busy} splitDrag={splitDrag} onSelect={onSelect} onClose={onClose} onCloseMany={onCloseMany}
       onRename={onRename} onPin={onPin} onReorder={onReorder} />
   </aside>;
 }
 
 export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready, busy, focused, compact, triggerRef, vertical,
-  sidebarButton, exitButton, splitDrag, onSelect, onClose, onRename, onPin, onReorder, onNew,
-  location, menu, back, forward, action, onNavigate, onOpen, onNewPrivate, onNewRegular, onCloseBrowser, onSettings, onReload, downloads, onStatus, onEditor, onRecover, recoveringEditor }) {
+  sidebarButton, exitButton, splitDrag, onSelect, onClose, onCloseMany, onRename, onPin, onReorder, onNew,
+  location, menu, back, forward, action, onNavigate, onOpen, onNewPrivate, onNewRegular, onCloseBrowser, onSettings, onReload, onEditor, onRecover, recoveringEditor }) {
   const tr = useTranslation();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [cookiesOpen, setCookiesOpen] = useState(false);
@@ -147,6 +146,7 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
         ready={ready}
         onSelect={onSelect}
         onClose={onClose}
+        onCloseMany={onCloseMany}
         onRename={onRename}
         onPin={onPin}
         splitDrag={splitDrag}
@@ -200,7 +200,6 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
         onClick={() => action("/browser/resume-authorization", { id: tab.id })}>{tr("返回 Code 授权页")}</button>}
       <BrowserAddressBar tab={tab} tabs={tabs} ready={ready} onNavigate={onNavigate} onSelect={onSelect} />
       <BrowserFavorites current={tab} shortcuts={focused} ready={ready && !busy} onOpen={onOpen} />
-      <BrowserDownloads downloads={downloads} ready={ready && !busy} onStatus={onStatus} />
       <button className="icon-button browser-more-trigger" aria-label={tr("浏览器菜单")} title={tr("浏览器菜单")}
         ref={toolsTrigger} aria-haspopup="menu"
         aria-expanded={toolsOpen} aria-controls={`browser-menu-${tab.id}`}
@@ -225,7 +224,6 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
         {!tab.login && tab.kind !== "browser-settings" && <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => setCookiesOpen(true)}><Cookie size={16} />{tr("管理 Cookie")}</button>}
         <button className="browser-menu-item" role="menuitem" disabled={!ready || busy} onClick={() => onSettings('extensions')}><Puzzle size={16} />{tr("扩展")}</button>
         <BrowserHistory menu shortcuts={focused} ready={ready && !busy} onOpen={onOpen} returnFocusRef={toolsTrigger} />
-        <BrowserDownloads menu anchorRef={toolsTrigger} downloads={downloads} ready={ready && !busy} onStatus={onStatus} />
         {tab.kind === "editor" && <button className="browser-menu-item" role="menuitem" aria-label={tr("恢复编辑器")} title={tr("单独重启编辑器")}
           disabled={!ready || busy || recoveringEditor} onClick={onRecover}>
           <RefreshCw size={16} className={recoveringEditor ? "spin" : ""} /><span>{tr("恢复编辑器")}</span>
@@ -236,7 +234,7 @@ export function BrowserHeader({ vault, onManageVault, tab, tabs, metadata, ready
     </div>
     </div>
     {cookiesOpen && <BrowserCookies key={`${tab.id}:${tab.url}`} tab={tab} onClose={() => { setCookiesOpen(false); toolsTrigger.current?.focus(); }} />}
-    {tab.incognito && <p className="browser-private-note">{tab.login ? tr("本次授权使用独立的无痕会话，授权结束后清理。") : tr("无痕会话 · 关闭全部无痕标签后清理网站数据；下载和主动保存的收藏会保留。")}</p>}
+    {tab.incognito && <p className="browser-private-note">{tab.login ? tr("本次授权使用独立的无痕会话，授权结束后清理。") : tr("无痕会话 · 关闭全部无痕标签后清理网站数据；主动保存的收藏会保留。")}</p>}
     {menu}
     {busy && <div className="progress-line" />}
   </header>;

@@ -264,7 +264,6 @@ export function WorkspaceSidebar({
   onAccountStatus,
   onSafety,
   onCollapse,
-  updateAction,
 }) {
   const tr = useTranslation();
   const ssh = useSSHNavigation();
@@ -691,7 +690,6 @@ export function WorkspaceSidebar({
         </button>
         <div className="sidebar-footer-actions">
           <button className="icon-button" aria-label={tr("设置")} title={`${tr("设置")} ${shortcut("⌘,")}`} onClick={() => onSettings("keyboard")}><Settings size={17} /></button>
-          {updateAction}
         </div>
       </div>
     </aside>

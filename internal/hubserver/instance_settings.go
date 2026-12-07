@@ -3,15 +3,14 @@ package hubserver
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/containerenv"
+	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
@@ -35,10 +34,8 @@ type instanceSettingsReply struct {
 }
 
 type instanceSettingsInput struct {
-	Name      *string                  `json:"name,omitempty"`
-	Proxy     *string                  `json:"proxy,omitempty"`
-	Features  *cage.InstanceFeatures   `json:"features,omitempty"`
-	Resources *cage.ResourceAllocation `json:"resources,omitempty"`
+	instances.SettingsPatch
+	Session string `json:"session,omitempty"`
 }
 
 func (s *Server) instanceSettingsGet(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +79,7 @@ func (s *Server) instanceSettingsGet(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := instanceSettingsReply{
 		Instance: map[string]any{
-			"id": inst.ID, "name": inst.Name, "proxy": inst.Proxy,
+			"id": inst.ID, "name": inst.Name, "proxy": inst.Proxy, "settings_revision": inst.SettingsRevision,
 			"service": state.Service, "vm": state.VM, "disk_bytes": diskBytes,
 		},
 		Features: features, Resources: displayAllocation,
@@ -90,7 +87,7 @@ func (s *Server) instanceSettingsGet(w http.ResponseWriter, r *http.Request) {
 			"min_memory_gib": cage.MinMemoryGiB, "max_memory_gib": maxMemory,
 			"max_cpus": maxCPUs, "max_renderer_limit": cage.MaxRendererLimit,
 		},
-		RestartPending: false,
+		RestartPending: state.VM && inst.RuntimeRevision > inst.AppliedRevision,
 		Memory:         memory,
 	}
 	jsonReply(w, reply)
@@ -100,16 +97,32 @@ func (s *Server) instanceSettingsGet(w http.ResponseWriter, r *http.Request) {
 // instance exists, so it has the same limits and feature defaults as the
 // per-instance settings page.
 func (s *Server) instanceCreateDefaults(w http.ResponseWriter, r *http.Request) {
+	settings := s.loadHubSettings()
 	maxMemory, maxCPUs := cage.ResourceLimits()
 	minDisk, maxDisk := cage.DiskBounds(s.Root, 0, 0)
+	automatic := true
+	memGiB := cage.AutomaticMemoryGiB(maxMemory, cage.SampleHostMemory())
+	cpus := maxCPUs
+	if settings.DefaultMemoryGiB >= cage.MinMemoryGiB && settings.DefaultMemoryGiB <= maxMemory {
+		memGiB = settings.DefaultMemoryGiB
+		automatic = false
+	}
+	if settings.DefaultCPUs >= 1 && settings.DefaultCPUs <= maxCPUs {
+		cpus = settings.DefaultCPUs
+		automatic = false
+	}
+	diskGiB := min(max(cage.DefaultDiskGiB, minDisk), maxDisk)
+	if settings.DefaultDiskGiB >= minDisk && settings.DefaultDiskGiB <= maxDisk {
+		diskGiB = settings.DefaultDiskGiB
+	}
 	jsonReply(w, map[string]any{
-		"automatic":      true,
-		"memory_gib":     cage.AutomaticMemoryGiB(maxMemory, cage.SampleHostMemory()),
+		"automatic":      automatic,
+		"memory_gib":     memGiB,
 		"min_memory_gib": cage.MinMemoryGiB,
 		"max_memory_gib": maxMemory,
-		"cpus":           maxCPUs,
+		"cpus":           cpus,
 		"max_cpus":       maxCPUs,
-		"disk_gib":       cage.DefaultDiskGiB,
+		"disk_gib":       diskGiB,
 		"min_disk_gib":   minDisk,
 		"max_disk_gib":   maxDisk,
 		"features":       cage.DefaultInstanceFeatures(),
@@ -126,80 +139,27 @@ func (s *Server) instanceSettingsUpdate(w http.ResponseWriter, r *http.Request) 
 	if !readJSON(w, r, &in, 1<<20) {
 		return
 	}
-	profile := s.Instances.Profile(inst)
-	configPath := s.Instances.ConfigPath(inst)
-	state, _ := workbench.ProfileState(profile)
-	restartNeeded := false
-	if in.Name != nil {
-		name := strings.TrimSpace(*in.Name)
-		if name == "" {
-			requestError(w, errors.New("实例名称不能为空"))
-			return
-		}
-		if name != inst.Name {
-			if _, err = s.Instances.Rename(inst.ID, name); err != nil {
-				requestError(w, err)
-				return
-			}
-		}
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	lease := s.currentSettingsLease()
+	if (in.Session != "" && (lease == nil || lease.Session != in.Session || lease.Instance != inst.ID)) ||
+		(in.Session == "" && lease != nil && lease.Instance == inst.ID && lease.Dirty) {
+		w.WriteHeader(http.StatusConflict)
+		jsonReply(w, map[string]any{"holder": lease, "code": "settings_locked"})
+		return
 	}
-	if in.Proxy != nil && strings.TrimSpace(*in.Proxy) != "" && *in.Proxy != inst.Proxy {
-		if state.VM {
-			requestError(w, errors.New("请先停止实例，再更换代理"))
-			return
-		}
-		if _, err = s.Instances.SetProxy(r.Context(), inst.ID, *in.Proxy); err != nil {
-			requestError(w, err)
-			return
-		}
+	updated, state, err := s.Instances.UpdateSettings(r.Context(), inst.ID, in.SettingsPatch)
+	if errors.Is(err, instances.ErrSettingsChanged) {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
 	}
-	if in.Features != nil {
-		features := *in.Features
-		features.ApplyDefaults()
-		if err = features.Validate(); err != nil {
-			requestError(w, err)
-			return
-		}
-		current, loadErr := cage.LoadInstanceFeatures(configPath)
-		if loadErr != nil {
-			requestError(w, loadErr)
-			return
-		}
-		restartNeeded = restartNeeded || current != features
-		if err = writeJSONPrivate(cage.InstanceFeaturesPath(configPath), features); err != nil {
-			requestError(w, err)
-			return
-		}
-	}
-	if in.Resources != nil {
-		allocation := *in.Resources
-		if _, _, err = allocation.Limits(cage.HostMemory{}); err != nil {
-			requestError(w, err)
-			return
-		}
-		if allocation.Automatic {
-			// Automatic allocations are resolved at start time. Keep the
-			// stored file free of stale effective numbers.
-			allocation.MemoryGiB, allocation.CPUs = 0, 0
-		}
-		if _, maxCPUs := cage.ResourceLimits(); !allocation.Automatic && allocation.CPUs > maxCPUs {
-			requestError(w, fmt.Errorf("CPU 须为 1–%d 个逻辑核心", maxCPUs))
-			return
-		}
-		current, loadErr := cage.LoadResourceAllocation(configPath)
-		if loadErr != nil {
-			requestError(w, loadErr)
-			return
-		}
-		restartNeeded = restartNeeded || current != allocation
-		if err = writeJSONPrivate(cage.ResourceAllocationPath(configPath), allocation); err != nil {
-			requestError(w, err)
-			return
-		}
+	if err != nil {
+		requestError(w, err)
+		return
 	}
 	jsonReply(w, map[string]any{
-		"ok":              true,
-		"restart_pending": state.VM && restartNeeded,
+		"ok": true, "settings_revision": updated.SettingsRevision,
+		"restart_pending": state.VM && updated.RuntimeRevision > updated.AppliedRevision,
 	})
 }
 
@@ -293,37 +253,4 @@ func (s *Server) settingsWindowOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, map[string]any{"ok": true})
-}
-
-func writeJSONPrivate(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".settings-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err = tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err = tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(name, path)
 }

@@ -2,11 +2,13 @@ package hubserver
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -31,12 +33,16 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/logs", s.hubLogs)
 	mux.HandleFunc("GET /api/doctor", s.hubDoctor)
 	mux.HandleFunc("POST /api/hub/language", s.setLanguage)
+	mux.HandleFunc("PUT /api/hub/settings", s.updateHubSettings)
+	mux.HandleFunc("POST /api/hub/open-dir", s.openHubDir)
 	mux.HandleFunc("POST /api/hub/account", s.createAccount)
 	mux.HandleFunc("GET /api/base", s.baseStatus)
 	mux.HandleFunc("POST /api/base", s.baseAction)
 	mux.HandleFunc("GET /api/base/versions", s.baseVersionsStatus)
 	mux.HandleFunc("GET /api/mcp", s.mcpStatus)
 	mux.HandleFunc("POST /api/mcp", s.mcpAction)
+	mux.HandleFunc("GET /api/mcp/clients", s.mcpClients)
+	mux.HandleFunc("POST /api/mcp/clients", s.mcpClientAction)
 	mux.HandleFunc("GET /api/instances", s.instanceList)
 	mux.HandleFunc("GET /api/instance-defaults", s.instanceCreateDefaults)
 	mux.HandleFunc("POST /api/instances", s.instanceAction)
@@ -107,7 +113,10 @@ func (s *Server) hubStatus(w http.ResponseWriter, r *http.Request) {
 	if registeredErr != nil {
 		instancesError = registeredErr.Error()
 	}
-	defaultMemory, defaultCPUs := cage.ResourceLimits()
+	settings := s.loadHubSettings()
+	maxMemory, maxCPUs := cage.ResourceLimits()
+	minDisk, maxDisk := cage.DiskBounds(s.Root, 0, 0)
+	defaultMemory, defaultCPUs, defaultDisk := s.resolvedResourceDefaults(settings)
 	globalConfig := map[string]any{
 		"root":               s.Root,
 		"instances_root":     s.Instances.Root,
@@ -119,6 +128,7 @@ func (s *Server) hubStatus(w http.ResponseWriter, r *http.Request) {
 		"version":            version.Version,
 		"default_memory_gib": defaultMemory,
 		"default_cpus":       defaultCPUs,
+		"default_disk_gib":   defaultDisk,
 		"base_ready":         s.Instances.BaseReady(),
 	}
 	jsonReply(w, map[string]any{
@@ -130,6 +140,24 @@ func (s *Server) hubStatus(w http.ResponseWriter, r *http.Request) {
 		"global_config":      globalConfig,
 		"default_memory_gib": defaultMemory,
 		"default_cpus":       defaultCPUs,
+		"default_disk_gib":   defaultDisk,
+		"settings": map[string]any{
+			"theme":              settings.Theme,
+			"default_memory_gib": settings.DefaultMemoryGiB,
+			"default_cpus":       settings.DefaultCPUs,
+			"default_disk_gib":   settings.DefaultDiskGiB,
+			"mcp_port":           s.effectiveMCPPort(),
+			"mcp_port_custom":    settings.MCPPort > 0,
+			"mcp_auto_start":     settings.MCPAutoStart,
+			"proxy_auto_start":   s.proxyAutoStartEnabled(),
+		},
+		"limits": map[string]any{
+			"min_memory_gib": cage.MinMemoryGiB,
+			"max_memory_gib": maxMemory,
+			"max_cpus":       maxCPUs,
+			"min_disk_gib":   minDisk,
+			"max_disk_gib":   maxDisk,
+		},
 	})
 }
 
@@ -176,6 +204,13 @@ func (s *Server) instanceList(w http.ResponseWriter, r *http.Request) {
 // instanceViews is the inventory both the Hub page and the versioned API
 // serve: the instance, its state, its proxy and its latest operation.
 func (s *Server) instanceViews(ctx context.Context) ([]instanceView, error) {
+	if s.lifetime == nil {
+		return s.collectInstanceViews(ctx)
+	}
+	return s.inventory.read(ctx, s.collectInstanceViews)
+}
+
+func (s *Server) collectInstanceViews(ctx context.Context) ([]instanceView, error) {
 	list, err := s.Instances.List(ctx)
 	if err != nil {
 		return nil, err
@@ -187,21 +222,28 @@ func (s *Server) instanceViews(ctx context.Context) ([]instanceView, error) {
 		views[i].instanceUsage = s.usageFor(info)
 		if op, ok := ops[info.ID]; ok {
 			views[i].Operation = &op
+			if info.State.VM && info.State.Service && !op.Running {
+				views[i].Readiness = op.Observed
+			}
 		}
 	}
 	return views, nil
 }
 
 type instanceRequest struct {
-	Action    string   `json:"action"`
-	Instance  string   `json:"instance,omitempty"`
-	Name      string   `json:"name,omitempty"`
-	Proxy     string   `json:"proxy,omitempty"`
-	Proxies   []string `json:"proxies,omitempty"`
-	Instances []string `json:"instances,omitempty"`
-	Count     int      `json:"count,omitempty"`
-	Prefix    string   `json:"prefix,omitempty"`
-	Base      string   `json:"base,omitempty"`
+	instances.SettingsSpec
+	RequestID   string   `json:"request_id,omitempty"`
+	Source      string   `json:"source,omitempty"`
+	Action      string   `json:"action"`
+	Instance    string   `json:"instance,omitempty"`
+	Name        string   `json:"name,omitempty"`
+	Proxy       string   `json:"proxy,omitempty"`
+	Proxies     []string `json:"proxies,omitempty"`
+	Instances   []string `json:"instances,omitempty"`
+	Count       int      `json:"count,omitempty"`
+	Prefix      string   `json:"prefix,omitempty"`
+	Base        string   `json:"base,omitempty"`
+	BrowserView bool     `json:"browser_view,omitempty"`
 	// Group and Tags label instances; an empty Group or Tags list clears them.
 	Group string   `json:"group,omitempty"`
 	Tags  []string `json:"tags,omitempty"`
@@ -212,22 +254,27 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in, 4<<10) {
 		return
 	}
+	if key := r.Header.Get("Idempotency-Key"); key != "" {
+		in.RequestID = key
+	}
 	m := s.Instances
 	switch in.Action {
 	case "create":
-		var (
-			inst instances.Instance
-			err  error
-		)
+		s.baseVersionMu.Lock()
+		defer s.baseVersionMu.Unlock()
+		dir := ""
 		if strings.TrimSpace(in.Base) != "" {
-			dir, baseErr := s.baseRevisionDir(in.Base)
+			var baseErr error
+			dir, baseErr = s.baseRevisionDir(in.Base)
 			if baseErr != nil {
 				requestError(w, baseErr)
 				return
 			}
-			inst, err = m.CreateFrom(in.Name, in.Proxy, dir)
-		} else {
-			inst, err = m.Create(in.Name, in.Proxy)
+		}
+		inst, err := m.CreateConfiguredRequest(in.Name, in.Proxy, dir, in.RequestID, in.SettingsSpec)
+		if errors.Is(err, instances.ErrSettingsChanged) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
 		}
 		if err != nil {
 			requestError(w, err)
@@ -236,7 +283,13 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, inst)
 		return
 	case "batch-create":
+		s.baseVersionMu.Lock()
+		defer s.baseVersionMu.Unlock()
 		created, failed, err := s.batchCreateInstances(in)
+		if errors.Is(err, errRequestConflict) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
 		if err != nil {
 			requestError(w, err)
 			return
@@ -309,7 +362,7 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if shell, ok := DesktopShellPath(); ok {
-			if err := LaunchDesktopShell(s.Root, m.Profile(inst), inst.Name); err != nil {
+			if err := launchDesktopShell(s.Root, m.Profile(inst), inst.Name, in.BrowserView); err != nil {
 				requestError(w, err)
 				return
 			}
@@ -326,6 +379,17 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 			requestError(w, err)
 			return
 		}
+		if in.BrowserView {
+			entry, err := url.Parse(address)
+			if err != nil {
+				requestError(w, err)
+				return
+			}
+			query := entry.Query()
+			query.Set("view", "browser")
+			entry.RawQuery = query.Encode()
+			address = entry.String()
+		}
 		jsonReply(w, map[string]string{"url": address})
 		return
 	case "start", "stop", "restart", "clone", "delete", "reinitialize":
@@ -335,7 +399,7 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 	}
 	inst, op, err := s.startInstanceAction(in)
 	if err != nil {
-		if errors.Is(err, errOperationRunning) {
+		if errors.Is(err, errOperationRunning) || errors.Is(err, errRequestConflict) {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
@@ -350,6 +414,22 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 // the versioned platform API use it.
 func (s *Server) startInstanceAction(in instanceRequest) (instances.Instance, *instanceOp, error) {
 	m := s.Instances
+	if len(in.RequestID) > 128 {
+		return instances.Instance{}, nil, errors.New("操作请求编号过长")
+	}
+	request := commandReceipt{id: in.RequestID, source: in.Source}
+	switch request.source {
+	case "cli", "mcp", "app":
+	default:
+		request.source = "hub"
+	}
+	if request.id != "" {
+		raw, _ := json.Marshal([]string{in.Action, in.Instance, in.Name, in.Proxy})
+		request.fingerprint = fmt.Sprintf("%x", sha256.Sum256(raw))
+		if previous, err := s.operations().replay(request); previous != nil || err != nil {
+			return instances.Instance{ID: in.Instance}, previous, err
+		}
+	}
 	inst, err := m.Resolve(in.Instance)
 	if err != nil {
 		return inst, nil, err
@@ -357,14 +437,24 @@ func (s *Server) startInstanceAction(in instanceRequest) (instances.Instance, *i
 	if in.Action == "clone" && strings.TrimSpace(in.Proxy) == "" {
 		return inst, nil, errors.New("请为副本选择一个代理")
 	}
-	op, ctx, finish, err := s.operations().begin(s.context(), inst, in.Action)
+	op, ctx, finish, err := s.operations().begin(s.context(), inst, in.Action, request)
 	if err != nil {
 		return inst, nil, err
 	}
+	if finish == nil {
+		return inst, op, nil
+	}
 	go func() {
+		release, err := s.operations().enter(ctx, op.ID, in.Action)
+		if err != nil {
+			finish(err, "")
+			return
+		}
+		defer release()
 		out := &instances.Tail{Max: 1500}
 		go s.operations().watch(ctx, op.ID, out.String)
 		var runErr error
+		var result instances.Instance
 		switch in.Action {
 		case "start":
 			runErr = m.Start(ctx, inst.ID, out, out)
@@ -373,12 +463,18 @@ func (s *Server) startInstanceAction(in instanceRequest) (instances.Instance, *i
 		case "restart":
 			runErr = m.Restart(ctx, inst.ID, out, out)
 		case "clone":
-			_, runErr = m.Clone(ctx, inst.ID, in.Name, in.Proxy)
+			result, runErr = m.Clone(ctx, inst.ID, in.Name, in.Proxy)
 		case "delete":
 			runErr = m.Delete(ctx, inst.ID)
 		case "reinitialize":
-			_, runErr = m.Reinitialize(ctx, inst.ID, out, out)
+			result, runErr = m.Reinitialize(ctx, inst.ID, out, out)
 		}
+		if runErr != nil && ctx.Err() != nil {
+			runErr = errors.Join(runErr, ctx.Err())
+		}
+		probe, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		s.operations().updateResult(op.ID, s.observedInstance(probe, inst.ID), result.ID)
+		cancel()
 		finish(withOutput(runErr, out.String()), out.String())
 	}()
 	return inst, op, nil

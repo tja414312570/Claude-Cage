@@ -3,6 +3,7 @@ package hubserver
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -78,6 +79,8 @@ type Server struct {
 	Preview func(ctx context.Context, configPath string) ([]byte, string, error)
 	// OpenBrowser opens an external authorization page. Tests can replace it.
 	OpenBrowser func(address string) error
+	// OpenDir opens a local directory in the host file manager. Tests can replace it.
+	OpenDir func(dir string) error
 	// MCP service hooks keep HTTP transport tests independent from child
 	// processes. Production leaves them nil and uses mcpservice.
 	MCPExe     string
@@ -107,10 +110,14 @@ type Server struct {
 	// baseVersionMu serializes template snapshots and removals.
 	baseVersionMu sync.Mutex
 	lifetime      context.Context
+	stopHub       context.CancelFunc
 
-	usageMu sync.Mutex
-	usage   map[string]usageEntry
+	usageMu    sync.Mutex
+	usage      map[usageKey]usageEntry
+	inventory  inventorySnapshot
+	proxyStats proxySampleCache
 
+	hubSettingsMu  sync.Mutex
 	mailMu         sync.Mutex
 	mailOAuthMu    sync.Mutex
 	mailOAuthFlows map[string]*mailOAuthFlow
@@ -205,10 +212,28 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 // Handler serves the API and the interface. It checks the host, the session
 // and, for every change, the origin.
 func (s *Server) Handler() http.Handler {
+	// A port can be reused by a different Hub. Keep a stable, non-secret
+	// identity across restarts of this root so an open window can refuse it.
+	instance := fmt.Sprintf("%x", sha256.Sum256([]byte("cage-hub\x00"+filepath.Clean(s.Root))))
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { jsonReply(w, map[string]bool{"ready": true}) })
 	mux.HandleFunc("POST /api/launch", s.launch)
 	mux.HandleFunc("POST /api/session", s.openSession)
+	mux.HandleFunc("POST /api/shutdown", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Token string `json:"token"`
+		}
+		if !readJSON(w, r, &in, 1024) {
+			return
+		}
+		if !equalSecret(in.Token, s.token) || s.stopHub == nil {
+			http.Error(w, "管理中心关闭请求被拒绝", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusAccepted)
+		_ = http.NewResponseController(w).Flush()
+		s.stopHub()
+	})
 	s.routes(mux)
 	if s.Web != nil {
 		files := http.FileServer(http.FS(s.Web))
@@ -237,6 +262,11 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "Origin refused", http.StatusForbidden)
 			return
 		}
+		h.Set("X-Cage-Hub-ID", instance)
+		if expected := r.Header.Get("X-Cage-Hub-ID"); expected != "" && expected != instance {
+			http.Error(w, "管理中心地址已变化", http.StatusConflict)
+			return
+		}
 		// Opening the Hub itself in any local browser establishes its session.
 		// Entry tickets still remain one-use for launchers, while a direct
 		// visit no longer depends on remembering a cookie from an earlier Hub
@@ -249,9 +279,10 @@ func (s *Server) Handler() http.Handler {
 				s.setSession(w)
 			}
 		}
-		if !s.NoSession && strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/launch" && r.URL.Path != "/api/session" {
+		if !s.NoSession && strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/launch" && r.URL.Path != "/api/session" && r.URL.Path != "/api/shutdown" {
 			c, err := r.Cookie(cookieName)
 			if err != nil || !equalSecret(c.Value, s.session) {
+				h.Set("X-Cage-Recovery", "hub-session")
 				http.Error(w, "请从 Cage 重新打开管理中心", http.StatusUnauthorized)
 				return
 			}
@@ -359,7 +390,7 @@ func Serve(root, exe string) error {
 	s := &Server{
 		Root: root, Instances: m, Proxies: hub, Exec: instances.ExecController{Exe: exe},
 		Web: web, origin: fmt.Sprintf("http://localhost:%d", port), token: randomToken(), session: randomToken(),
-		lifetime: ctx, NoSession: os.Getenv("CAGE_HUB_NO_SESSION") == "1",
+		lifetime: ctx, stopHub: stop, NoSession: os.Getenv("CAGE_HUB_NO_SESSION") == "1",
 	}
 	m.BaseSource = s.activeBasePath
 	s.Apps = NewApps(ctx, root, exe, m)
@@ -367,6 +398,7 @@ func Serve(root, exe string) error {
 	s.ensureInitialBaseRevision()
 	// Recover jobs a previous Hub process left running before serving.
 	s.operations()
+	go s.reconcileInterrupted(ctx)
 	if s.NoSession {
 		diagnostics.Log("warn", "hub", "测试模式：管理中心不检查会话，本机任何浏览器都能直接打开")
 	}
@@ -376,7 +408,12 @@ func Serve(root, exe string) error {
 	}
 	defer os.Remove(filepath.Join(dir, controlFile))
 	diagnostics.Log("info", "hub", "service started")
-	go s.startProxyCore()
+	if s.proxyAutoStartEnabled() {
+		go s.startProxyCore()
+	}
+	if s.loadHubSettings().MCPAutoStart {
+		go s.startMCPService()
+	}
 	go s.refreshSubscriptions()
 	// An environment made before global management is one instance too.
 	if _, err := m.EnsureDefault(); err != nil {
@@ -392,7 +429,9 @@ func Serve(root, exe string) error {
 		diagnostics.Log("warn", "hub", "无法让实例使用基础环境："+err.Error())
 	}
 	server := &http.Server{Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
@@ -400,6 +439,18 @@ func Serve(root, exe string) error {
 	}()
 	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 		return err
+	}
+	<-shutdownDone
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for !s.operations().idle() {
+		select {
+		case <-timer.C:
+			return nil // The next Hub will reconcile records not settled in time.
+		case <-tick.C:
+		}
 	}
 	return nil
 }

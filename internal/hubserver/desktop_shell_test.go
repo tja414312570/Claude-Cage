@@ -14,6 +14,7 @@ func TestDesktopShellEnvReplacesProfileSelectors(t *testing.T) {
 		"CLAUDE_CAGE_CONFIG=C:\\old\\config.json",
 		"CLAUDE_CAGE_INSTANCES=C:\\old",
 		"CAGE_INSTANCE_NAME=old-name",
+		"CAGE_INSTANCE_VIEW=browser",
 		"KEEP=1",
 	}, `C:\root`, `C:\root\inst\a\config.json`, "cage-01")
 	want := []string{
@@ -21,6 +22,7 @@ func TestDesktopShellEnvReplacesProfileSelectors(t *testing.T) {
 		"KEEP=1",
 		`CLAUDE_CAGE_CONFIG=C:\root\inst\a\config.json`,
 		`CLAUDE_CAGE_INSTANCES=C:\root`,
+		"CAGE_DESKTOP_HUB=0",
 		`CAGE_INSTANCE_NAME=cage-01`,
 	}
 	if len(env) != len(want) {

@@ -11,8 +11,9 @@ import (
 )
 
 type mcpClientServer struct {
-	Type string `json:"type"`
-	URL  string `json:"url"`
+	Type    string            `json:"type"`
+	URL     string            `json:"url"`
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 type mcpClientConfig struct {
@@ -20,11 +21,14 @@ type mcpClientConfig struct {
 }
 
 type mcpServiceView struct {
-	Running   bool            `json:"running"`
-	Transport string          `json:"transport"`
-	URL       string          `json:"url"`
-	Config    mcpClientConfig `json:"config"`
-	StartedAt *time.Time      `json:"started_at,omitempty"`
+	Running        bool            `json:"running"`
+	Secured        bool            `json:"secured"`
+	Transport      string          `json:"transport"`
+	URL            string          `json:"url"`
+	ConfiguredPort int             `json:"configured_port"`
+	AutoStart      bool            `json:"auto_start"`
+	Config         mcpClientConfig `json:"config"`
+	StartedAt      *time.Time      `json:"started_at,omitempty"`
 }
 
 func (s *Server) mcpCurrent(ctx context.Context) (mcpservice.Record, bool) {
@@ -35,8 +39,9 @@ func (s *Server) mcpCurrent(ctx context.Context) (mcpservice.Record, bool) {
 }
 
 func (s *Server) mcpStart(ctx context.Context) (mcpservice.Record, error) {
+	port := s.effectiveMCPPort()
 	if s.MCPStart != nil {
-		return s.MCPStart(ctx, s.Root, mcpservice.DefaultPort)
+		return s.MCPStart(ctx, s.Root, port)
 	}
 	exe := s.MCPExe
 	if exe == "" {
@@ -48,7 +53,7 @@ func (s *Server) mcpStart(ctx context.Context) (mcpservice.Record, error) {
 			return mcpservice.Record{}, err
 		}
 	}
-	return mcpservice.Start(ctx, s.Root, exe, mcpservice.DefaultPort)
+	return mcpservice.Start(ctx, s.Root, exe, port)
 }
 
 func (s *Server) mcpStop(ctx context.Context) (bool, error) {
@@ -59,11 +64,19 @@ func (s *Server) mcpStop(ctx context.Context) (bool, error) {
 }
 
 func (s *Server) mcpView(ctx context.Context) mcpServiceView {
-	url := fmt.Sprintf("http://127.0.0.1:%d/mcp", mcpservice.DefaultPort)
-	view := mcpServiceView{Transport: "streamable_http", URL: url}
+	settings := s.loadHubSettings()
+	port := s.effectiveMCPPort()
+	url := fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
+	view := mcpServiceView{
+		Transport:      "streamable_http",
+		URL:            url,
+		ConfiguredPort: port,
+		AutoStart:      settings.MCPAutoStart,
+	}
 	record, running := s.mcpCurrent(ctx)
 	if running {
 		view.Running = true
+		view.Secured = record.AuthVersion == 1
 		view.URL = record.URL
 		started := record.Started
 		view.StartedAt = &started
@@ -78,6 +91,60 @@ func (s *Server) mcpView(ctx context.Context) mcpServiceView {
 
 func (s *Server) mcpStatus(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, s.mcpView(r.Context()))
+}
+
+func (s *Server) mcpClients(w http.ResponseWriter, r *http.Request) {
+	clients, err := mcpservice.Clients(s.Root)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]any{"clients": clients})
+}
+
+func (s *Server) mcpClientAction(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string   `json:"action"`
+		ID     string   `json:"id"`
+		Name   string   `json:"name"`
+		Scopes []string `json:"scopes"`
+	}
+	if !readJSON(w, r, &in, 4096) {
+		return
+	}
+	switch in.Action {
+	case "issue":
+		record, running := s.mcpCurrent(r.Context())
+		if !running {
+			http.Error(w, "请先启动 MCP 服务", http.StatusConflict)
+			return
+		}
+		if record.AuthVersion != 1 {
+			http.Error(w, "请重启旧版 MCP 服务后再授权客户端", http.StatusConflict)
+			return
+		}
+		client, credential, err := mcpservice.IssueClient(r.Context(), s.Root, in.Name, in.Scopes)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		config := mcpClientConfig{Servers: map[string]mcpClientServer{
+			"Cage": {Type: "streamable_http", URL: record.URL, Headers: map[string]string{"Authorization": "Bearer " + credential}},
+		}}
+		jsonReply(w, map[string]any{"client": client, "config": config})
+	case "revoke":
+		if in.ID == "" {
+			requestError(w, fmt.Errorf("缺少 MCP 客户端编号"))
+			return
+		}
+		if err := mcpservice.RevokeClient(r.Context(), s.Root, in.ID); err != nil {
+			requestError(w, err)
+			return
+		}
+		jsonReply(w, map[string]bool{"revoked": true})
+	default:
+		requestError(w, fmt.Errorf("MCP 客户端操作无效"))
+	}
 }
 
 func (s *Server) mcpAction(w http.ResponseWriter, r *http.Request) {

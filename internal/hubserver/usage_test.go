@@ -18,14 +18,34 @@ func TestProfileDiskUsageCountsFilesAndCaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{}
-	if got := s.profileDiskUsage(profile); got != 4096 {
+	if got := s.profileDiskUsage(profile, false); got != 4096 {
 		t.Fatalf("disk=%d", got)
 	}
 	if err := os.WriteFile(path, make([]byte, 1024), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.profileDiskUsage(profile); got != 4096 {
+	if got := s.profileDiskUsage(profile, false); got != 4096 {
 		t.Fatalf("cached disk=%d, want 4096", got)
+	}
+}
+
+func TestLegacyRootDiskUsageExcludesSharedHubStorage(t *testing.T) {
+	profile := t.TempDir()
+	for _, name := range []string{"state/lima/base/disk", "webview2/cache", "inst/123456/disk", "base/image", "hub/bases/revision/image", "reinitialize-recovery/backup"} {
+		path := filepath.Join(profile, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, make([]byte, 1024), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &Server{}
+	if got := s.profileDiskUsage(profile, true); got != 2048 {
+		t.Errorf("legacy root usage = %d, want only its state and window cache", got)
+	}
+	if got := s.profileDiskUsage(profile, false); got != 6144 {
+		t.Errorf("ordinary profile usage = %d, want all of its files", got)
 	}
 }
 

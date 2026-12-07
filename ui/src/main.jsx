@@ -21,6 +21,7 @@ import {
   MoreHorizontal,
   Power,
   RefreshCw,
+  Settings,
   Shield,
   TerminalSquare,
   X,
@@ -54,7 +55,7 @@ import { ClaudeDesktop } from "./claude-desktop";
 import { ClaudeAccountsPanel, useClaudeAccounts } from "./claude-accounts";
 import { AccountProvider, useAccount } from "./account";
 import { BrowserHeader, BrowserTabRail, TerminalHeader, ExpandSidebar, ExpandPane } from "./pane-headers";
-import { useDownloadNotifications, useDesktopFiles } from "./browser-downloads";
+import { useDesktopFiles } from "./browser-downloads";
 import { BrowserUploads } from "./browser-uploads";
 import { BrowserSettingsPage } from "./browser-settings";
 import { AudioControls, MicrophoneIndicator, useAudioInput, useAudioOutput } from "./audio";
@@ -87,11 +88,14 @@ import {
   dispatchDesktopNotification,
   normalizeNotificationPreferences,
 } from "./notifications.mjs";
-import { AppUpdateButton, AppUpdateDialog, useAppUpdates } from "./app-updates";
 import "./appearance.css";
 import { stopAndExit } from "./quit";
 import { useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
+import {
+  browserStartupTarget,
+  initialInstanceSidebarCollapsed,
+} from "./instance-config.mjs";
 
 function App() {
   const tr = useTranslation();
@@ -145,7 +149,6 @@ function App() {
     request?.controller.abort();
   }, []);
   const terminalTrigger = useRef(null);
-  const appUpdates = useAppUpdates();
   const [recoveringEditor, setRecoveringEditor] = useState(false);
   const windowVisible = useWindowVisibility();
   const windowVisibleRef = useRef(windowVisible);
@@ -155,16 +158,17 @@ function App() {
     [proxy, setProxy] = useState(null),
     [tabs, setTabs] = useState([]),
     [layout, setLayout] = useState(() => ({ active: localStorage.getItem(clientStorageKey("cage-active")) || "" })),
-    [browser, setBrowser] = useState({ tabs: [] }),
+    [browser, setBrowser] = useState({}),
+    [browserStartup, setBrowserStartup] = useState("pending"),
+    [browserEntry, setBrowserEntry] = useState(() => !isRemoteClient() && new URLSearchParams(location.search).get("view") === "browser"),
     [browserSettingsRevision, setBrowserSettingsRevision] = useState(0),
     [settingsOpen, setSettingsOpen] = useState(false),
     [guestSystem, setGuestSystem] = useState(undefined),
     [startRequest, setStartRequest] = useState(null),
     [settingsSection, setSettingsSection] = useState("keyboard"),
     [home, setHome] = useState(true),
-    [sidebarCollapsed, setSidebarCollapsed] = useState(
-      readLocal(clientStorageKey("cage-sidebar-collapsed"), false),
-    ),
+    [savedSidebarCollapsed] = useState(() => readLocal(clientStorageKey("cage-sidebar-collapsed"), false)),
+    [sidebarOverride, setSidebarCollapsed] = useState(null),
     [sidebarWidth, setSidebarWidth] = useState(() =>
       clampSidebarWidth(
         readLocal(clientStorageKey("cage-sidebar-width"), DEFAULT_SIDEBAR_WIDTH),
@@ -226,7 +230,8 @@ function App() {
     browserIds = useRef(new Set()),
     initialized = useRef(false),
     browserStreamReady = useRef(false),
-    browserSnapshot = useRef({ tabs: [] }),
+    browserSnapshot = useRef(null),
+    closingBrowserTabs = useRef(false),
     refreshStatus = useRef(null),
     launchAcknowledged = useRef(false),
     lastJob = useRef(""),
@@ -234,10 +239,17 @@ function App() {
   activeRef.current = active;
   readyRef.current = Boolean(status?.ready);
   const storageRecovery = status?.storage_recovery?.required;
+  const instanceFeatures = settings?.instance_features;
+  const lightweightBrowser = instanceFeatures?.preset === "browser";
+  const sidebarCollapsed = sidebarOverride ?? initialInstanceSidebarCollapsed(instanceFeatures, savedSidebarCollapsed);
+  const showBrowserStartup = (lightweightBrowser || browserEntry) && browserStartup !== "done" &&
+    status?.vm_running && status.ready && !status.environment_update_required &&
+    !status.job?.running &&
+    !storageRecovery && !desktopOpen && !managementPage;
   const current = tabs.find((t) => t.id === active),
     terminal = !desktopOpen && current?.kind === "terminal",
     busy = Boolean(status?.job?.running),
-    showHome = storageRecovery || !desktopOpen && (home || !status?.vm_running || !current);
+    showHome = storageRecovery || !showBrowserStartup && !desktopOpen && (home || !status?.vm_running || !current);
   const setupProgress = status?.job?.setup_progress && (busy || status.job.error);
   const cliSessions = useCLISessions(Boolean(status && !busy && !storageRecovery), windowVisible);
   useEffect(() => {
@@ -583,8 +595,6 @@ function App() {
     clipboardRef.current?.setVisible(windowVisible);
   }, [windowVisible]);
   const desktopFiles = useDesktopFiles(Boolean(status?.ready), notify, desktopOpen && !settingsOpen && !managementPage && !storageRecovery && windowVisible, windowVisible);
-  const downloads = [...(browser.downloads || []), ...desktopFiles.downloads];
-  useDownloadNotifications(downloads, notify, Boolean(browser.uploads?.length || desktopFiles.uploads.length));
   const refreshSettings = async () => {
     const results = await Promise.allSettled([api("/settings"), api("/proxy")]);
     if (results[0].status === "fulfilled") setSettings(results[0].value);
@@ -624,8 +634,10 @@ function App() {
       } catch (e) {
         setBrowserError(e.message);
         notify(e.message);
+        return false;
       }
     }
+    return true;
   };
   const destination = (id, x, y) => {
     const box = workspaceBox.current?.getBoundingClientRect();
@@ -775,6 +787,20 @@ function App() {
       tabs.find((t) => t.kind !== "terminal");
     return tab ? select(tab.id) : newPage();
   };
+  useEffect(() => {
+    if (!showBrowserStartup || browserStartup !== "pending" || connectionError || settingsOpen || dialog) return;
+    const target = browserStartupTarget(browser, active, browserEntry);
+    if (!target || target.id && !tabs.some(tab => tab.id === target.id)) return;
+    setBrowserStartup("opening");
+    const open = target.id ? select(target.id) : newPage();
+    void open.then(result => {
+      if (result) setBrowserEntry(false);
+      setBrowserStartup(result ? "done" : "failed");
+    }, error => {
+      setBrowserError(error.message);
+      setBrowserStartup("failed");
+    });
+  }, [showBrowserStartup, browserStartup, browserEntry, connectionError, settingsOpen, dialog, browser, active, tabs]);
   const newTerminal = (path = workspace, anchor = terminalTrigger.current) => {
     if (!path) { setProjectDialog({}); return; }
     setTerminalChoice((previous) =>
@@ -920,6 +946,48 @@ function App() {
       setActive(result.id);
     }
   };
+  const requestBrowserTabClose = async (tab, anchor, connection) => {
+    if (tab.kind === "editor" && !(await confirm({
+      title: "关闭文件编辑器？",
+      body: "请先保存未完成的修改。文件仍保留在共享项目中。",
+      confirm: "关闭编辑器",
+      anchor,
+    }))) return false;
+    if (connection !== getClientContext().connection_id) return false;
+    return Boolean(await action("/browser/close", { id: tab.id }));
+  };
+  const forgetClosedTabs = closed => {
+    const ids = new Set(closed.map(tab => tab.id));
+    setTabs(list => list.filter(tab => !ids.has(tab.id)));
+    setTailnetLogin(previous => ids.has(previous?.tabId) ? null : previous);
+    if (closed.some(tab => tab.incognito)) setPrivateTabMetadata(previous => Object.fromEntries(Object.entries(previous).map(([key, value]) => [key,
+      Object.fromEntries(Object.entries(value).filter(([id]) => !ids.has(id)).map(([id, item]) =>
+        [id, id === "order" ? item.filter(tabID => !ids.has(tabID)) : item])),
+    ])));
+    return ids;
+  };
+  const closeBrowserTabs = async (keep, targets, anchor) => {
+    if (closingBrowserTabs.current) return;
+    closingBrowserTabs.current = true;
+    const connection = getClientContext().connection_id;
+    const closed = [];
+    try {
+      // Keep the selected tab stable while Chromium removes its neighbours.
+      if (targets.some(tab => tab.id === activeRef.current) && !(await select(keep.id, false))) return;
+      for (const tab of targets) {
+        if (!(await requestBrowserTabClose(tab, anchor, connection))) break;
+        closed.push(tab);
+      }
+    } finally {
+      closingBrowserTabs.current = false;
+      if (closed.length && connection === getClientContext().connection_id) {
+        const removed = forgetClosedTabs(closed);
+        setLayout(previous => removed.has(previous.active)
+          ? { active: previous.other && !removed.has(previous.other) ? previous.other : keep.id }
+          : removed.has(previous.other) ? { active: previous.active } : previous);
+      }
+    }
+  };
   const closeTab = async (tab, anchor) => {
     // An ended conversation terminal only holds its output; closing it keeps the conversation.
     if (tab.cli_session_id && !tab.closed) return archiveSession({id:tab.cli_session_id, title:tab.title}, anchor);
@@ -939,24 +1007,8 @@ function App() {
         notify(e.message);
         return;
       }
-    } else {
-      if (
-        tab.kind === "editor" &&
-        !(await confirm({
-          title: "关闭文件编辑器？",
-          body: "请先保存未完成的修改。文件仍保留在共享项目中。",
-          confirm: "关闭编辑器",
-        }))
-      )
-        return;
-      if (!(await action("/browser/close", { id: tab.id }))) return;
-      if (tab.id === tailnetLogin?.tabId) setTailnetLogin(null);
-    }
-    setTabs((list) => list.filter((t) => t.id !== tab.id));
-    if (tab.incognito) setPrivateTabMetadata(previous => Object.fromEntries(Object.entries(previous).map(([key, value]) => [key,
-      Object.fromEntries(Object.entries(value).filter(([id]) => id !== tab.id).map(([id, item]) =>
-        [id, id === "order" ? item.filter(id => id !== tab.id) : item])),
-    ])));
+    } else if (!(await requestBrowserTabClose(tab, anchor, getClientContext().connection_id))) return;
+    forgetClosedTabs([tab]);
     // The browser visibility effect restores the previous view for an empty
     // browser. Do not overwrite it when a close response follows its event.
     if (tab.kind !== "terminal" && !tabs.some(item => item.id !== tab.id && item.kind !== "terminal")) return;
@@ -1060,7 +1112,7 @@ function App() {
           if (next.job.error) notify(next.job.error);
         }
         if (next.ready) {
-          const fetchBrowser = !next.environment_update_required && (!browserStreamReady.current || !initialized.current);
+          const fetchBrowser = !next.environment_update_required && (!browserStreamReady.current || !browserSnapshot.current);
           const [browserResult, t] = await Promise.all([
             fetchBrowser ? api("/browser/tabs").then(result => {
               if (live) setBrowserError("");
@@ -1072,7 +1124,6 @@ function App() {
             api("/terminals"),
           ]);
           if (!live) return;
-          const b = browserResult || browserSnapshot.current;
           const legacyMetadata = readLocal(clientStorageKey("cage-tab-layout"), {})[next.environment_identity_directory || next.environment_directory || next.workspace] || {};
           for (const item of t) {
             const saved = legacyMetadata["terminal:" + item.id];
@@ -1085,8 +1136,10 @@ function App() {
             } catch { /* Keep the existing local label until the host accepts it. */ }
           }
           if (!live) return;
-          browserSnapshot.current = b;
-          setBrowser((previous) => (sameState(previous, b) ? previous : b));
+          if (browserResult && Array.isArray(browserResult.tabs)) browserSnapshot.current = browserResult;
+          const snapshot = browserSnapshot.current;
+          const b = snapshot || { tabs: [] };
+          if (snapshot) setBrowser((previous) => (sameState(previous, b) ? previous : b));
           const enrollment = t.find(item => item.background_login);
           if (enrollment) {
             accountLogin.current = enrollment.id;
@@ -1347,7 +1400,7 @@ function App() {
           }
         })();
       }
-      const previousPair = browserSnapshot.current.split;
+      const previousPair = browserSnapshot.current?.split;
       const local = layoutRef.current;
       if (previousPair && !b.split && [local.active, local.other].includes(previousPair.left) &&
           [local.active, local.other].includes(previousPair.right)) {
@@ -1549,6 +1602,14 @@ function App() {
       return remote.current?.edit(command) || false;
     };
     window.cageWorkbenchAction = async (command) => {
+      if (command === "openBrowser") {
+        setBrowserEntry(true);
+        setBrowserStartup(previous => previous === "opening" ? previous : "pending");
+        setBrowserError("");
+        setManagementPage("");
+        setDesktopOpen(false);
+        return;
+      }
       window.dispatchEvent(new Event("cage-input-interrupted"));
       if (document.querySelector("[data-environment-dialog]")) {
         if (command === "closeTab") document.dispatchEvent(new Event("cage-close-modal"));
@@ -1779,8 +1840,10 @@ function App() {
     // A dialog with a checkbox answers a confirmation with what was ticked.
     resolve(value === true && dialog.check ? { checked: Boolean(dialog.checked) } : value);
   };
+  const changeSidebar = collapsed => lightweightBrowser ? setSidebarCollapsed(collapsed)
+    : persist("cage-sidebar-collapsed", collapsed, setSidebarCollapsed);
   const sidebarButton = side => sidebarCollapsed && side !== "right" &&
-    <ExpandSidebar onClick={() => persist("cage-sidebar-collapsed", false, setSidebarCollapsed)} />;
+    <ExpandSidebar onClick={() => changeSidebar(false)} />;
   const expandButton = tab => (split || visibleTerminalTree) && tab && <ExpandPane onClick={() => {
     if (visibleTerminalTree) setTerminalGroups(previous => previous.filter(tree => !containsPane(tree, tab.id)));
     setLayout({ active: tab.id });
@@ -1837,18 +1900,16 @@ function App() {
     location={split ? `heading-${tab.id}` : "heading"} menu={terminalMenuAt(split ? `heading-${tab.id}` : "heading")}
     back={tab.kind !== "browser-settings" && (browser.split?.history?.[tab.id]?.back ?? (tab.id === browser.active && browser.back))}
     forward={tab.kind !== "browser-settings" && (browser.split?.history?.[tab.id]?.forward ?? (tab.id === browser.active && browser.forward))}
-    action={action} onSelect={select} onClose={closeTab} onRename={renameTab} onPin={pinTab} onReorder={reorder}
+    action={action} onSelect={select} onClose={closeTab} onCloseMany={closeBrowserTabs} onRename={renameTab} onPin={pinTab} onReorder={reorder}
     onNew={newPage} onNavigate={address => navigate(tab.id, address)} onOpen={openBrowserPage}
     onNewPrivate={() => openBrowserPage(undefined, true)} onNewRegular={() => openBrowserPage(undefined, false)}
     onSettings={openBrowserSettings}
     onReload={() => tab.kind === "browser-settings" ? setBrowserSettingsRevision(value => value + 1) : action("/browser/reload", { id: tab.id })}
     onCloseBrowser={!dualBrowser || tab.id === rightId ? closeBrowser : undefined}
-    downloads={downloads} onStatus={notify}
     onEditor={() => openEditor(tab.workspace || workspace)} recoveringEditor={recoveringEditor}
     onRecover={() => recoverEditor(tab)} />;
   const dialogs = (
     <>
-      <AppUpdateDialog updates={appUpdates} onStatus={setStatus} />
       {dialog && (
         <Modal
           title={dialog.title}
@@ -2024,7 +2085,6 @@ function App() {
               pages, pageOpen: managementPage === "plugin-view" ? pluginView : "",
               floatingOpen: floatingPages.map(page => page.key), onView: openPluginView,
               desktopRunning: pluginDesktopRunning, onDesktopStop: stopPluginDesktopApp } : null}
-            updateAction={<AppUpdateButton updates={appUpdates} />}
             workspace={selectedProject || status.workspace}
             projects={projects}
             projectGroups={groups}
@@ -2101,9 +2161,7 @@ function App() {
             onAccountConfirm={confirm}
             onAccountStatus={notify}
             onSafety={() => setSafetyOpen(true)}
-            onCollapse={() =>
-              persist("cage-sidebar-collapsed", true, setSidebarCollapsed)
-            }
+            onCollapse={() => changeSidebar(true)}
           />
           <div
             className="sidebar-resize-handle"
@@ -2231,7 +2289,7 @@ function App() {
                     {browserTabLayout === "vertical" && <BrowserTabRail tabs={browserTabs} metadata={metadata}
                       active={liveBrowser?.id} ready={status.ready} busy={busy} splitDrag={splitDrag}
                       sidebarButton={sidebarButton(paneSide(webPanes[0]?.id))}
-                      onSelect={select} onClose={closeTab} onRename={renameTab} onPin={pinTab} onReorder={reorder}
+                      onSelect={select} onClose={closeTab} onCloseMany={closeBrowserTabs} onRename={renameTab} onPin={pinTab} onReorder={reorder}
                       onNew={newPage} />}
                     <div className="browser-headers">{webPanes.map(tab =>
                       <div key={paneSide(tab.id) || "single"} className="browser-header-cell" data-focused={active === tab.id}
@@ -2295,6 +2353,20 @@ function App() {
                   })}
                 </TerminalSplitView>
               </>
+            )}
+            {showBrowserStartup && (
+              <div className="view-overlay" role="status" aria-label={tr("浏览器")} aria-busy={browserStartup === "opening" || (browserStartup === "pending" && !browserError)}>
+                {browserStartup === "failed" || (browserStartup === "pending" && browserError) ? <>
+                  <RefreshCw size={18} />
+                  <h3>{tr("浏览器连接暂时不可用")}</h3>
+                  {browserError && <p>{browserError}</p>}
+                  <button onClick={() => {
+                    setBrowserError("");
+                    setBrowserStartup("pending");
+                    void refreshStatus.current?.();
+                  }}>{tr("重试")}</button>
+                </> : <LoaderCircle size={20} className="spin" />}
+              </div>
             )}
             {showHome && (
               <div className="welcome">
@@ -2506,7 +2578,10 @@ function App() {
             {sidebarCollapsed && (pluginDesktopOpen || (!managementPage && desktopOpen && !storageRecovery)) && (
               <span className="desktop-sidebar-reveal" title={tr("展开侧栏")}>{sidebarButton()}</span>
             )}
-            {sidebarCollapsed && <AppUpdateButton updates={appUpdates} />}
+            <button className="status-settings" onClick={() => openSettings()}
+              aria-label={tr("设置")} title={`${tr("设置")} ${shortcut("⌘,")}`}>
+              <Settings size={14} />
+            </button>
             <button onClick={() => setSafetyOpen(true)} title={tr("网络与隔离检查")}>
               <EnvironmentShield
                 size={14}

@@ -30,6 +30,7 @@ import (
 	"github.com/Lee-xeo/Claude-Cage/internal/host"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
+	"github.com/Lee-xeo/Claude-Cage/internal/vm"
 	"github.com/Lee-xeo/Claude-Cage/internal/workbench"
 )
 
@@ -185,16 +186,17 @@ func (s *Server) ensureInitialBaseRevision() {
 	}
 }
 
-// snapshotBase preserves the stopped base VM as a versioned template. Files
-// are hard-linked when the volume supports it, so a revision costs metadata
-// rather than another multi-gigabyte disk copy; unsupported volumes fall back
-// to a normal copy.
+// snapshotBase preserves the stopped base VM as an independent version. A
+// published disk never shares a writable file identity with the builder.
 func (s *Server) snapshotBase(label, source string) (baseRevision, error) {
 	s.baseVersionMu.Lock()
 	defer s.baseVersionMu.Unlock()
 	base := s.Instances.BaseProfile()
 	if !cage.SharedBaseReady(base) {
 		return baseRevision{}, errors.New("基础环境尚未准备完成")
+	}
+	if state, err := s.Instances.Controller.State(s.context(), base); err != nil || state.VM {
+		return baseRevision{}, errors.New("必须确认基础虚拟机停止后才能保存版本")
 	}
 	if err := os.MkdirAll(s.baseVersionsDir(), 0o700); err != nil {
 		return baseRevision{}, err
@@ -219,13 +221,13 @@ func (s *Server) snapshotBase(label, source string) (baseRevision, error) {
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return baseRevision{}, err
 	}
-	size, err := linkOrCopyTree(filepath.Join(baseHome, "base"), filepath.Join(home, "base"))
+	size, err := copyTemplateTree(filepath.Join(baseHome, "base"), filepath.Join(home, "base"))
 	if err != nil {
 		cleanup()
 		return baseRevision{}, fmt.Errorf("保存基础模板磁盘：%w", err)
 	}
 	if _, err := os.Stat(filepath.Join(baseHome, "_config")); err == nil {
-		configSize, copyErr := linkOrCopyTree(filepath.Join(baseHome, "_config"), filepath.Join(home, "_config"))
+		configSize, copyErr := copyTemplateTree(filepath.Join(baseHome, "_config"), filepath.Join(home, "_config"))
 		if copyErr != nil {
 			cleanup()
 			return baseRevision{}, fmt.Errorf("保存基础模板 Lima 配置：%w", copyErr)
@@ -310,7 +312,7 @@ func copyRegularFile(src, dst string) error {
 	return copyErr
 }
 
-func linkOrCopyTree(src, dst string) (int64, error) {
+func copyTemplateTree(src, dst string) (int64, error) {
 	var total int64
 	err := filepath.WalkDir(src, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -338,15 +340,75 @@ func linkOrCopyTree(src, dst string) (int64, error) {
 		if err != nil {
 			return err
 		}
-		if err := os.Link(path, target); err != nil {
-			if err := copyRegularFile(path, target); err != nil {
-				return err
-			}
+		if err := copyRegularFile(path, target); err != nil {
+			return err
 		}
 		total += info.Size()
 		return nil
 	})
 	return total, err
+}
+
+// Older versions used hard links. Detach any remaining aliases before the
+// builder can write them, leaving the original version valid on copy failure.
+func (s *Server) detachLegacyTemplates() error {
+	s.baseVersionMu.Lock()
+	defer s.baseVersionMu.Unlock()
+	base := s.Instances.BaseProfile()
+	home, err := cage.SharedBaseHome(base)
+	if err != nil {
+		return err
+	}
+	versions, err := os.ReadDir(s.baseVersionsDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, version := range versions {
+		if !version.IsDir() || strings.HasPrefix(version.Name(), ".") {
+			continue
+		}
+		root := filepath.Join(s.baseVersionsDir(), version.Name(), "state", "lima")
+		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil || !entry.Type().IsRegular() {
+				return err
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			source, err := os.Stat(filepath.Join(home, rel))
+			if errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil || !os.SameFile(info, source) {
+				return err
+			}
+			scratch, err := os.MkdirTemp(filepath.Dir(root), ".detach-")
+			if err != nil {
+				return err
+			}
+			defer os.RemoveAll(scratch)
+			copy := filepath.Join(scratch, "file")
+			if err := copyRegularFile(path, copy); err != nil {
+				return err
+			}
+			return os.Rename(copy, path)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *baseBuild) set(phase, message string) {
@@ -539,6 +601,8 @@ func (s *Server) baseAction(w http.ResponseWriter, r *http.Request) {
 		jsonReply(w, revision)
 		return
 	case "activate":
+		s.baseVersionMu.Lock()
+		defer s.baseVersionMu.Unlock()
 		b.mu.Lock()
 		building := b.running
 		b.mu.Unlock()
@@ -555,20 +619,17 @@ func (s *Server) baseAction(w http.ResponseWriter, r *http.Request) {
 			requestError(w, errors.New("所选基础模板版本不完整"))
 			return
 		}
-		changed, err := s.Instances.PointToBaseSource(dir)
-		if err != nil {
-			requestError(w, err)
-			return
-		}
 		rec := s.loadBaseRecord()
 		rec.ActiveRevision = in.Revision
 		if err := s.saveBaseRecord(rec); err != nil {
 			requestError(w, err)
 			return
 		}
-		jsonReply(w, map[string]any{"ok": true, "active_revision": in.Revision, "rebound_instances": changed})
+		jsonReply(w, map[string]any{"ok": true, "active_revision": in.Revision, "rebound_instances": 0})
 		return
 	case "delete-version":
+		s.baseVersionMu.Lock()
+		defer s.baseVersionMu.Unlock()
 		dir, err := s.baseRevisionDir(in.Revision)
 		if err != nil {
 			requestError(w, err)
@@ -590,8 +651,6 @@ func (s *Server) baseAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		s.baseVersionMu.Lock()
-		defer s.baseVersionMu.Unlock()
 		if err := os.RemoveAll(dir); err != nil {
 			requestError(w, err)
 			return
@@ -608,7 +667,10 @@ func (s *Server) baseAction(w http.ResponseWriter, r *http.Request) {
 // buildBase runs one build to its end.
 func (s *Server) buildBase(ctx context.Context, proxy string, options guestprofile.Options) {
 	b := &s.base
-	err := s.runBaseBuild(ctx, proxy, options)
+	err := s.detachLegacyTemplates()
+	if err == nil {
+		err = s.runBaseBuild(ctx, proxy, options)
+	}
 	if err != nil {
 		// A failed or cancelled build must not leave its VM or control
 		// service behind. The downloaded disk is kept so the build can be
@@ -720,7 +782,7 @@ func (s *Server) runCLI(ctx context.Context, args ...string) error {
 	}
 	cmd := exec.CommandContext(ctx, exe, args...)
 	host.HideCommandWindow(cmd)
-	cmd.Env = append(os.Environ(), cage.ConfigEnv+"="+s.Instances.BaseConfigPath())
+	cmd.Env = append(vm.ChildEnv(), cage.ConfigEnv+"="+s.Instances.BaseConfigPath())
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	if err := cmd.Run(); err != nil {

@@ -115,6 +115,45 @@ func TestNoSessionModeKeepsHostAndOriginChecks(t *testing.T) {
 	}
 }
 
+func TestHubRestartSupportsInPlaceSessionRenewal(t *testing.T) {
+	s, _ := testServer(t)
+	const identity = "X-Cage-Hub-ID"
+	previous := do(s, "HEAD", "/", "", false)
+	id := previous.Header().Get(identity)
+	if previous.Code != 200 || id == "" || len(previous.Result().Cookies()) != 1 {
+		t.Fatalf("initial session: %d %v", previous.Code, previous.Header())
+	}
+	s.session = strings.Repeat("n", 64)
+	create := `{"action":"create","name":"reconnect-test","proxy":"Tokyo"}`
+	blocked := do(s, "POST", "/api/instances", create, true, identity, id)
+	if blocked.Code != 401 || blocked.Header().Get("X-Cage-Recovery") != "hub-session" {
+		t.Fatalf("expired session was not identified: %d %v", blocked.Code, blocked.Header())
+	}
+	if list, err := s.Instances.Registered(); err != nil || len(list) != 0 {
+		t.Fatalf("an unauthorized request reached its handler: %v %v", list, err)
+	}
+	renewed := do(s, "HEAD", "/", "", false, identity, id)
+	cookies := renewed.Result().Cookies()
+	if renewed.Code != 200 || renewed.Header().Get(identity) != id || len(cookies) != 1 || cookies[0].Value != s.session {
+		t.Fatalf("same root did not renew: %d %v", renewed.Code, renewed.Header())
+	}
+	req := httptest.NewRequest("POST", origin+"/api/instances", strings.NewReader(create))
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(identity, id)
+	req.AddCookie(cookies[0])
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("renewed session failed: %d %s", w.Code, w.Body.String())
+	}
+	other, _ := testServer(t)
+	mismatch := do(other, "HEAD", "/", "", false, identity, id)
+	if mismatch.Code != 409 || mismatch.Header().Get(identity) == id || len(mismatch.Result().Cookies()) != 0 {
+		t.Fatalf("a different root accepted session renewal: %d %v", mismatch.Code, mismatch.Header())
+	}
+}
+
 func TestLaunchTicketOpensOneSession(t *testing.T) {
 	s, _ := testServer(t)
 	if w := do(s, "POST", "/api/launch", `{"token":"wrong"}`, false); w.Code != 401 {

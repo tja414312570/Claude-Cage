@@ -2,6 +2,15 @@
 
 package hubserver
 
-import "syscall"
+import "os/exec"
 
-func detachedWindow() *syscall.SysProcAttr { return nil }
+func startShellProcess(shell, dir string, env []string) error {
+	cmd := exec.Command(shell)
+	cmd.Dir = dir
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}

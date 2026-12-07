@@ -18,15 +18,41 @@ import {
 } from "../proxy-route.mjs";
 import "../proxy.css";
 
-// usableIDs are the nodes a chain may use: not blocked. A node that needs a
-// relay is usable after the first hop.
+// relayUsableNodeIDs are all non-blocked nodes; transit hops may be shared across proxies.
+export function relayUsableNodeIDs(sources) {
+  return new Set(sources.flatMap(src => src.nodes.filter(n => !n.blocked_reason).map(n => n.id)));
+}
+
+// usableNodeIDs are the nodes a proxy may use as its final exit: not blocked and
+// not already claimed as another proxy's final exit.
 export function usableNodeIDs(sources, editingProxy = null) {
   const own = editingProxy?.name || "";
   return new Set(sources.flatMap(src => src.nodes.filter(n => {
     if (n.blocked_reason) return false;
-    const users = n.used_by || [];
-    return users.length === 0 || (own && users.every(name => name === own));
+    const exitUsers = n.exit_used_by ?? n.used_by ?? [];
+    return exitUsers.length === 0 || (own && exitUsers.every(name => name === own));
   }).map(n => n.id)));
+}
+
+function validateRoute(hops, sources, editingProxy = null) {
+  const relayIDs = relayUsableNodeIDs(sources);
+  const exitIDs = usableNodeIDs(sources, editingProxy);
+  const base = validateRouteHops(hops, sources, relayIDs);
+  const issuesByHop = [...base.issuesByHop];
+  const lastIdx = hops.length - 1;
+  const exitID = lastIdx >= 0 ? hops[lastIdx]?.node_id : "";
+  if (lastIdx >= 0 && !issuesByHop[lastIdx] && exitID && !exitIDs.has(exitID)) {
+    issuesByHop[lastIdx] = "exit-claimed";
+  }
+  const firstInvalidHop = issuesByHop.findIndex(Boolean);
+  return {
+    ...base,
+    relayIDs,
+    exitIDs,
+    issuesByHop,
+    firstInvalidHop,
+    valid: firstInvalidHop === -1,
+  };
 }
 
 export function routeIssue(tr, code, label) {
@@ -44,6 +70,7 @@ export function routeIssue(tr, code, label) {
     case "custom-contains-fixed": return tr("自动切换中转组不能包含最终出口或其他固定跳节点");
     case "custom-contains-removed": return tr("中转组包含不可用或已移除的节点，请调整候选池");
     case "too-many-custom-nodes": return tr("自选节点池最多包含 300 个候选节点");
+    case "exit-claimed": return tr("该节点已用作其他代理的最终出口");
     default: return "";
   }
 }
@@ -103,7 +130,7 @@ function FinalExitPicker({ id, label, hop, sources, disabled, claimed, usableIDs
   const reasonOf = n => n.blocked_reason
     ? localizeBackendMessage(n.blocked_reason, tr)
     : claimed.has(n.id) ? tr("已在代理链其他跳使用")
-      : !usableIDs.has(n.id) ? tr("代理 {0}", n.used_by?.join("、") || "")
+      : !usableIDs.has(n.id) ? tr("已用作代理 {0} 的出口", (n.exit_used_by || n.used_by || []).join("、"))
       : index === 0 && n.relay_required ? tr("需要先添加中转节点") : "";
   const delayLabel = n => delays[n.id]?.label || tr("未测速");
 
@@ -160,11 +187,11 @@ function FinalExitPicker({ id, label, hop, sources, disabled, claimed, usableIDs
 // relays (fixed or automatic groups) before a fixed final node.
 export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "route", delays = {}, onDelay = () => {}, editingProxy = null }) {
   const tr = useTranslation();
-  const usableIDs = usableNodeIDs(sources, editingProxy);
+  const validation = validateRoute(hops, sources, editingProxy);
+  const { relayIDs, exitIDs } = validation;
   const allNodes = sources.flatMap(src => src.nodes);
   const nameOf = id => allNodes.find(n => n.id === id)?.name || id;
   const sourceName = id => sources.find(src => src.id === id)?.name || id;
-  const validation = validateRouteHops(hops, sources, usableIDs);
   const chain = hops.length > 1;
   const label = index => index === hops.length - 1 ? tr("最终出口") : hops.length > 2 ? tr("中转节点 {0}", index + 1) : tr("中转节点");
   const updateRelay = (index, change) => onChange(hops.map((hop, i) => (i === index ? change(hop) : hop)));
@@ -176,12 +203,12 @@ export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "rou
     <div className="hub-route">
       <div className="proxy-hop-strategy-pills" role="group" aria-label={tr("代理方式")}>
         <button type="button" aria-pressed={!chain} disabled={disabled} onClick={() => setMode(false)}>{tr("单节点")}</button>
-        <button type="button" aria-pressed={chain} disabled={disabled || usableIDs.size < 2} onClick={() => setMode(true)}>{tr("链式代理")}</button>
+        <button type="button" aria-pressed={chain} disabled={disabled || relayIDs.size < 2 || exitIDs.size < 1} onClick={() => setMode(true)}>{tr("链式代理")}</button>
       </div>
       <ol className="proxy-route-hops">
         {hops.map((hop, index) => {
           const final = index === hops.length - 1;
-          const claimed = nodesClaimedByOtherHops(hops, index, sources, usableIDs);
+          const claimed = nodesClaimedByOtherHops(hops, index, sources, final ? exitIDs : relayIDs);
           const issue = routeIssue(tr, validation.issuesByHop[index], label(index));
           const otherSources = new Set(hops.filter((h, i) => i !== index && h.kind === "relay" && h.source_id).map(h => h.source_id));
           return (
@@ -202,7 +229,7 @@ export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "rou
                 {final ? (
                   <>
                     <FinalExitPicker id={`${idPrefix}-hop-${index}`} label={label(index)} hop={hop} sources={sources}
-                      disabled={disabled} claimed={claimed} usableIDs={usableIDs} index={index} delays={delays} onDelay={onDelay}
+                      disabled={disabled} claimed={claimed} usableIDs={exitIDs} index={index} delays={delays} onDelay={onDelay}
                       onChange={next => onChange(hops.map((h, i) => (i === index ? next : h)))} />
                     <small>{tr("目标网站和 Claude 看到此节点的出口 IP 与地区")}</small>
                   </>
@@ -214,7 +241,7 @@ export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "rou
                     hopIndex={index}
                     route={hops}
                     sources={sources}
-                    usableIDs={usableIDs}
+                    usableIDs={relayIDs}
                     claimedNodes={claimed}
                     usedOtherSources={otherSources}
                     liveActiveID=""
@@ -222,7 +249,7 @@ export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "rou
                     sourceName={sourceName}
                     disabled={disabled}
                     onSelectSource={srcID => updateRelay(index, cur => relayHop({ strategy: cur.strategy, source_id: srcID }))}
-                    onToggleNode={nid => onChange(toggleNodeInRelayHop(hops, index, nid, sources, usableIDs))}
+                    onToggleNode={nid => onChange(toggleNodeInRelayHop(hops, index, nid, sources, relayIDs))}
                     onMoveNode={(nid, delta) => onChange(moveNodeInRelayHop(hops, index, nid, delta))}
                     onReorderNode={(fromID, toID) => onChange(reorderNodeInRelayHop(hops, index, fromID, toID))}
                     onClear={() => updateRelay(index, cur => relayHop({ strategy: cur.strategy, source_id: "", node_ids: [] }))}
@@ -255,5 +282,5 @@ export function RouteEditor({ hops, onChange, sources, disabled, idPrefix = "rou
 
 // routeValid reports whether a chain can be saved.
 export function routeValid(hops, sources, editingProxy = null) {
-  return validateRouteHops(hops, sources, usableNodeIDs(sources, editingProxy)).valid;
+  return validateRoute(hops, sources, editingProxy).valid;
 }

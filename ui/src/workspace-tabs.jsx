@@ -1,5 +1,5 @@
 import { shortcut } from "./platform.mjs";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   FileCode2,
@@ -16,7 +16,7 @@ import {
   UsersRound,
   X,
 } from "lucide-react";
-import { dropAfter, tabName } from "./workspace-state.mjs";
+import { browserTabCloseTargets, dropAfter, tabName } from "./workspace-state.mjs";
 import { AgentIcon } from "./agent-icon";
 import { useTranslation } from "./interface-language.mjs";
 
@@ -54,6 +54,7 @@ export function WorkspaceTabs({
   ready,
   onSelect,
   onClose,
+  onCloseMany,
   onRename,
   onPin,
   onReorder,
@@ -72,6 +73,7 @@ export function WorkspaceTabs({
   const pointer = useRef(null);
   const suppressClick = useRef(false);
   const trigger = useRef();
+  const menuBox = useRef(null);
   const list = useRef();
   useEffect(() => {
     if (!horizontal || !list.current) return;
@@ -224,7 +226,7 @@ export function WorkspaceTabs({
     setMenu({
       tab,
       left: Math.max(8, Math.min(rect.left, window.innerWidth - 224)),
-      top: Math.max(8, Math.min(rect.bottom + 4, window.innerHeight - 152)),
+      top: rect.bottom + 4,
     });
   };
   useEffect(() => {
@@ -254,10 +256,36 @@ export function WorkspaceTabs({
       document.removeEventListener("click", outside, true);
     };
   }, [menu, allOpen]);
+  useLayoutEffect(() => {
+    const box = menuBox.current;
+    if (!menu || !box) return;
+    const { width, height } = box.getBoundingClientRect();
+    box.style.left = `${Math.max(8, Math.min(menu.left, window.innerWidth - width - 8))}px`;
+    box.style.top = `${Math.max(8, Math.min(menu.top, window.innerHeight - height - 8))}px`;
+    box.querySelector('[role="menuitem"]:not(:disabled)')?.focus();
+  }, [menu]);
+  const closeOthers = menu && onCloseMany ? browserTabCloseTargets(tabs, saved, menu.tab.id) : [];
+  const directionalTabs = menu && horizontal && document.documentElement.dir === "rtl" ? [...tabs].reverse() : tabs;
+  const closeAfter = menu && onCloseMany ? browserTabCloseTargets(directionalTabs, saved, menu.tab.id, true) : [];
+  const bulkClose = (targets) => {
+    setMenu(null);
+    trigger.current?.focus();
+    onCloseMany(menu.tab, targets, trigger.current);
+  };
   const actions = menu && (
-    <div className="menu workspace-tab-menu"
+    <div className="menu workspace-tab-menu" ref={menuBox}
       style={{ top: menu.top, left: menu.left }}
-      role="menu" aria-label={tr("标签操作")}>
+      role="menu" aria-label={tr("标签操作")} onKeyDown={event => {
+        if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+        const items = [...event.currentTarget.querySelectorAll('[role="menuitem"]:not(:disabled)')];
+        if (!items.length) return;
+        const at = items.indexOf(document.activeElement);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+          : (at + items.length + (event.key === "ArrowUp" ? -1 : 1)) % items.length;
+        event.preventDefault();
+        event.stopPropagation();
+        items[next].focus();
+      }}>
               <button
                 role="menuitem"
                 onClick={() => {
@@ -287,6 +315,14 @@ export function WorkspaceTabs({
                 <X size={15} />
                 {tr("关闭标签")}<kbd>{shortcut("⌘W")}</kbd>
               </button>
+              {onCloseMany && <>
+                <button role="menuitem" disabled={busy || closeOthers.length === 0} onClick={() => bulkClose(closeOthers)}>
+                  {tr("关闭其他标签页")}
+                </button>
+                <button role="menuitem" disabled={busy || closeAfter.length === 0} onClick={() => bulkClose(closeAfter)}>
+                  {vertical ? tr("关闭下方标签页") : tr("关闭右侧标签页")}
+                </button>
+              </>}
     </div>
   );
   return (

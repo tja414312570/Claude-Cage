@@ -18,6 +18,7 @@ const published: { version: string; releaseURL: string; platforms: Partial<Recor
 const downloads = published.platforms;
 const base = import.meta.env.BASE_URL;
 const repo = 'https://github.com/Lee-xeo/Claude-Cage';
+const forkRepo = 'https://github.com/tja414312570/Claude-Cage';
 const guideLabels: Record<CageLocale, string> = {
   zh: '使用文档', 'zh-TW': '使用文件 · 中文', ru: 'Документация · 中文', ar: 'الدليل · 中文', fa: 'راهنما · 中文',
   ko: '사용 문서 · 中文', es: 'Documentación · 中文', my: 'လမ်းညွှန် · 中文', be: 'Дакументацыя · 中文',
@@ -80,7 +81,7 @@ const canonical = new URL(pathFor(locale), Astro.site);
 <body>
   <header class="nav wrap">
     <a class="brand" href={pathFor(locale)} aria-label={c.home}><img src={`${base}cage-icon.png`} width="40" height="40" alt="" /><span>Claude Cage</span></a>
-    <nav><a href={base+"ask/"} lang="zh-CN">使用答疑</a><a class="nav-guide" href={`${base}plugins/`}>{marketNavLabel}</a><a class="nav-guide" href={`${base}docs/`}>{guideLabel}</a><a href="#how">{c.start}</a><a href={repo}>GitHub ↗</a><a class="nav-download" href="#download" data-download-open aria-haspopup="dialog">{c.downloadLabel} ↓</a></nav>
+    <nav><a href={base+"ask/"} lang="zh-CN">使用答疑</a><a class="nav-guide" href={`${base}plugins/`}>{marketNavLabel}</a><a class="nav-guide" href={`${base}docs/`}>{guideLabel}</a><a href="#how">{c.start}</a><a href={forkRepo}>Fork GitHub ↗</a><a href={repo}>Upstream ↗</a><a class="nav-download" href="#download" data-download-open aria-haspopup="dialog">{c.downloadLabel} ↓</a></nav>
   </header>
   <div class="language-switch wrap">
     <span id="language-label">{c.languageLabel}</span>
@@ -124,7 +125,7 @@ const canonical = new URL(pathFor(locale), Astro.site);
 
     <section class="license wrap"><h2>{c.licenseTitle}</h2><p>{c.licenseText}</p></section>
   </main>
-  <footer class="wrap"><a class="brand" href={pathFor(locale)}><img src={`${base}cage-icon.png`} width="28" height="28" alt="" />Claude Cage</a><div><a href={`${base}plugins/`}>{marketNavLabel}</a><a href={`${base}docs/`}>{guideLabel}</a><a href={repo}>GitHub ↗</a><a href={`${repo}/blob/main/${locale === 'zh' ? 'README.md' : `README.${locale}.md`}`}>README ↗</a><a href={`${base}privacy/`}>{locale === 'zh' || locale === 'zh-TW' ? '统计与隐私' : 'Privacy'}</a></div><small>{c.independent}</small></footer>
+  <footer class="wrap"><a class="brand" href={pathFor(locale)}><img src={`${base}cage-icon.png`} width="28" height="28" alt="" />Claude Cage</a><div><a href={`${base}plugins/`}>{marketNavLabel}</a><a href={`${base}docs/`}>{guideLabel}</a><a href={forkRepo}>Fork GitHub ↗</a><a href={repo}>Upstream ↗</a><a href={`${forkRepo}/blob/feat/multi-instance/docs/releases/v0.2.5-fork.md`}>Fork Notes ↗</a><a href={`${repo}/blob/main/${locale === 'zh' ? 'README.md' : `README.${locale}.md`}`}>README ↗</a><a href={`${base}privacy/`}>{locale === 'zh' || locale === 'zh-TW' ? '统计与隐私' : 'Privacy'}</a></div><small>{c.independent}</small></footer>
   <dialog class="download-dialog" aria-labelledby="platform-title">
     <div class="dialog-heading"><h2 id="platform-title">{c.platformLabel}</h2><form method="dialog"><button class="dialog-close" aria-label={c.closeLabel}>×</button></form></div>
     <div class="platform-options">{platforms.map(platform => <article class="platform-option" data-platform={platform.name}>

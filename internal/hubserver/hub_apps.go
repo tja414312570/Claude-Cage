@@ -29,6 +29,10 @@ func NewApps(ctx context.Context, root, exe string, m *instances.Manager) *apps.
 	}
 	e := apps.New(ctx, root, m, AgentCall, apps.ExecLauncher(exe))
 	e.MCP = apps.StdioMCP(exe, root)
+	e.InstanceLifecycle = func(ctx context.Context, action, instance string) error {
+		_, err := ExecuteCommand(ctx, root, exe, Command{Action: action, Instance: instance, Source: "app"})
+		return err
+	}
 	return e
 }
 
@@ -49,7 +53,9 @@ func OpenHub(ctx context.Context, root string) (*HubClient, error) {
 		return nil, err
 	}
 	jar, _ := cookiejar.New(nil)
-	c := &HubClient{client: &http.Client{Jar: jar, Transport: &http.Transport{Proxy: nil}, Timeout: 2 * time.Minute}, origin: fmt.Sprintf("http://localhost:%d", r.Port)}
+	c := &HubClient{client: &http.Client{Jar: jar, Transport: &http.Transport{Proxy: nil},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       2 * time.Minute}, origin: fmt.Sprintf("http://localhost:%d", r.Port)}
 	var launch struct {
 		URL string `json:"url"`
 	}
@@ -57,7 +63,7 @@ func OpenHub(ctx context.Context, root string) (*HubClient, error) {
 		return nil, err
 	}
 	u, err := url.Parse(launch.URL)
-	if err != nil || u.Query().Get("t") == "" {
+	if err != nil || u.Scheme+"://"+u.Host != c.origin || u.User != nil || u.Query().Get("t") == "" {
 		return nil, errors.New("管理中心没有返回入口")
 	}
 	if err := c.Do(ctx, http.MethodPost, "/api/session", map[string]string{"token": u.Query().Get("t")}, nil); err != nil {
@@ -144,10 +150,13 @@ func (s *Server) appRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps", s.appList)
 	mux.HandleFunc("POST /api/apps", s.appAction)
 	mux.HandleFunc("POST /api/apps/upload", s.appUpload)
+	mux.HandleFunc("GET /api/apps/export/{name}", s.appExport)
 	mux.HandleFunc("GET /api/apps/revision/{name}", s.appRevision)
 	mux.HandleFunc("POST /api/apps/run", s.appRun)
 	mux.HandleFunc("GET /api/apps/runs", s.appRuns)
+	mux.HandleFunc("POST /api/apps/runs/clear", s.appRunsClear)
 	mux.HandleFunc("GET /api/apps/runs/{id}", s.appRunDetail)
+	mux.HandleFunc("DELETE /api/apps/runs/{id}", s.appRunDelete)
 	mux.HandleFunc("POST /api/apps/runs/{id}/cancel", s.appRunCancel)
 	mux.HandleFunc("POST /api/apps/runs/{id}/answer", s.appRunAnswer)
 	mux.HandleFunc("GET /api/apps/runs/{id}/artifacts/{name}", s.appArtifact)
@@ -155,6 +164,12 @@ func (s *Server) appRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/apps/menus", s.appMenus)
 	mux.HandleFunc("GET /api/apps/menus/{app}/{menu}", s.appMenuData)
 	mux.HandleFunc("POST /api/apps/menus/{app}/{menu}", s.appMenuWrite)
+	mux.HandleFunc("GET /api/apps/status-bar", s.appStatusBar)
+	mux.HandleFunc("GET /api/apps/ui-state/{name}", s.appUIState)
+	mux.HandleFunc("POST /api/apps/ui-state/{name}", s.appUIStateWrite)
+	mux.HandleFunc("POST /api/apps/view-lease/{name}", s.appViewLease)
+	mux.HandleFunc("GET /api/apps/icon/{name}", s.appIcon)
+	mux.HandleFunc("GET /api/apps/pages/{name}/{page...}", s.appPage)
 	mux.HandleFunc("GET /api/automation", s.appAutomationList)
 	mux.HandleFunc("POST /api/automation", s.appAutomationAction)
 	mux.HandleFunc("POST /api/apps/providers", s.appProviderAction)
@@ -187,10 +202,13 @@ func (s *Server) appList(w http.ResponseWriter, _ *http.Request) {
 }
 
 type appRequest struct {
-	Action   string            `json:"action"`
-	Name     string            `json:"name"`
-	Settings map[string]string `json:"settings,omitempty"`
-	Clear    []string          `json:"clear,omitempty"`
+	Action      string              `json:"action"`
+	Name        string              `json:"name"`
+	Permissions []string            `json:"permissions,omitempty"`
+	Network     []string            `json:"network,omitempty"`
+	Scope       *apps.InstanceScope `json:"scope,omitempty"`
+	Settings    map[string]string   `json:"settings,omitempty"`
+	Clear       []string            `json:"clear,omitempty"`
 	// Path is the folder of a linked app.
 	Path string `json:"path,omitempty"`
 }
@@ -215,6 +233,14 @@ func (s *Server) appAction(w http.ResponseWriter, r *http.Request) {
 		v, err = e.InstallLink(in.Path)
 	case "grant":
 		v, err = e.Grant(in.Name)
+	case "permissions":
+		v, err = e.SetPermissions(in.Name, in.Permissions, in.Network)
+	case "scope":
+		if in.Scope == nil {
+			err = errors.New("缺少实例范围参数")
+		} else {
+			v, err = e.SetScope(in.Name, *in.Scope)
+		}
 	case "revoke":
 		v, err = e.Revoke(in.Name)
 	case "enable", "disable":
@@ -252,6 +278,23 @@ func (s *Server) appUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, v)
+}
+
+func (s *Server) appExport(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	var buf bytes.Buffer
+	filename, err := e.ExportZip(r.PathValue("name"), &buf)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *Server) appRun(w http.ResponseWriter, r *http.Request) {
@@ -322,6 +365,37 @@ func (s *Server) appRunCancel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, map[string]bool{"canceled": true})
+}
+
+func (s *Server) appRunDelete(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	if err := e.DeleteRun(r.PathValue("id")); err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]bool{"deleted": true})
+}
+
+func (s *Server) appRunsClear(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	var in struct {
+		App string `json:"app,omitempty"`
+	}
+	if !readJSON(w, r, &in, 16<<10) {
+		return
+	}
+	removed, err := e.ClearRuns(in.App)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]int{"removed": removed})
 }
 
 // appRunAnswer answers the question a running app is waiting on.
@@ -441,6 +515,141 @@ func (s *Server) appMenuWrite(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonReply(w, d)
 }
+func (s *Server) appStatusBar(w http.ResponseWriter, _ *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	items, err := e.StatusBarItems()
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]any{"items": items})
+}
+
+func (s *Server) appUIState(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	raw, err := e.UIState(r.PathValue("name"))
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]any{"state": raw})
+}
+
+func (s *Server) appUIStateWrite(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	var raw json.RawMessage
+	if !readJSON(w, r, &raw, 64<<10) {
+		return
+	}
+	if err := e.SaveUIState(r.PathValue("name"), raw); err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]any{"ok": true})
+}
+
+func (s *Server) appViewLease(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	var in apps.ViewLeaseInput
+	if !readJSON(w, r, &in, 8<<10) {
+		return
+	}
+	st, err := e.ViewLeaseAction(r.PathValue("name"), in)
+	if err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, st)
+}
+
+func (s *Server) appIcon(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	p, err := e.IconPath(r.PathValue("name"), r.URL.Query().Get("kind"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		http.Error(w, "图标不存在", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	mime := "application/octet-stream"
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".png":
+		mime = "image/png"
+	case ".ico":
+		mime = "image/x-icon"
+	case ".svg":
+		mime = "image/svg+xml"
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; img-src 'self' data:")
+	case ".webp":
+		mime = "image/webp"
+	case ".jpg", ".jpeg":
+		mime = "image/jpeg"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-cache")
+	http.ServeContent(w, r, "", fileModTime(f), f)
+}
+
+func (s *Server) appPage(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	p, err := e.PagePath(r.PathValue("name"), r.PathValue("page"))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusNotFound)
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		http.Error(w, "文件不存在", http.StatusNotFound)
+		return
+	}
+	defer f.Close()
+	mime := "application/octet-stream"
+	switch strings.ToLower(filepath.Ext(p)) {
+	case ".html", ".htm":
+		mime = "text/html; charset=utf-8"
+	case ".js", ".mjs":
+		mime = "application/javascript; charset=utf-8"
+	case ".css":
+		mime = "text/css; charset=utf-8"
+	case ".json":
+		mime = "application/json; charset=utf-8"
+	case ".svg":
+		mime = "image/svg+xml"
+	case ".png":
+		mime = "image/png"
+	case ".jpg", ".jpeg":
+		mime = "image/jpeg"
+	case ".webp":
+		mime = "image/webp"
+	}
+	w.Header().Set("Content-Type", mime)
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'")
+	http.ServeContent(w, r, "", fileModTime(f), f)
+}
+
 func (s *Server) appProviderAction(w http.ResponseWriter, r *http.Request) {
 	e := s.apps(w)
 	if e == nil {
@@ -463,6 +672,14 @@ func (s *Server) appProviderAction(w http.ResponseWriter, r *http.Request) {
 		list, err = e.RemoveProvider(in.ID, false)
 	case "clear-key":
 		list, err = e.RemoveProvider(in.ID, true)
+	case "test":
+		res, err := e.TestProvider(r.Context(), in.ID)
+		if err != nil {
+			requestError(w, err)
+			return
+		}
+		jsonReply(w, res)
+		return
 	default:
 		err = errors.New("未知操作")
 	}

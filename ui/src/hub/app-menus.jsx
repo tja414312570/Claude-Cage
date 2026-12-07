@@ -3,6 +3,7 @@ import { AppWindow as AppWindowIcon, Check, CheckCircle2, Copy, Database, Eye, E
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
+import { copyToClipboard } from "./clipboard.mjs";
 import { InputField, openAppWindow } from "./apps";
 import { addBackgroundRun } from "./app-background.mjs";
 import { usePageShown } from "./page-cache.mjs";
@@ -14,11 +15,12 @@ import "./app-menus.css";
 // app.json is reflected within one poll without a Hub restart.
 const icons = { users: Users, key: KeyRound, database: Database, table: Table2, mail: Mail, shield: Shield };
 
-export function useAppMenus() {
+export function useAppMenus(enabled = true) {
   const [menus, setMenus] = useState([]);
   const [ready, setReady] = useState(false);
   const revisionRef = React.useRef("");
   useEffect(() => {
+    if (!enabled) return undefined;
     let stopped = false;
     const poll = async () => {
       try {
@@ -40,7 +42,7 @@ export function useAppMenus() {
       clearInterval(timer);
       window.removeEventListener("cage-app-menus-change", poll);
     };
-  }, []);
+  }, [enabled]);
   return { menus, ready };
 }
 
@@ -72,12 +74,9 @@ function SecretCell({ value }) {
   const [copied, setCopied] = useState(false);
   if (isEmpty(value)) return <Dash />;
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(String(value));
+    if (await copyToClipboard(value)) {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // Clipboard access can be refused; the eye still shows the value.
     }
   };
   return (
@@ -356,6 +355,8 @@ export function AppMenuPage({ app, menu, active = true }) {
   // action is the toolbar button whose form and run are open in a dialog.
   const [action, setAction] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState(() => new Set());
+  const [batchConfirm, setBatchConfirm] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const load = React.useCallback(async () => {
@@ -367,7 +368,7 @@ export function AppMenuPage({ app, menu, active = true }) {
     }
   }, [app, menu]);
   useEffect(() => { load(); }, [load]);
-  useEffect(() => { setQuery(""); setForm(null); setDetail(null); setAction(null); setError(""); setNotice(""); }, [app, menu]);
+  useEffect(() => { setQuery(""); setForm(null); setDetail(null); setAction(null); setSelected(new Set()); setBatchConfirm(false); setError(""); setNotice(""); }, [app, menu]);
   // Coming back to the menu shows what is already there and refreshes behind it.
   usePageShown(active, load);
   // A menu may be bringing its records up to date; keep reading until the run
@@ -417,8 +418,56 @@ export function AppMenuPage({ app, menu, active = true }) {
   };
   const remove = async () => {
     if (!form || form.index === null) return;
-    if (await act({ action: "delete", index: form.index, revision: state.data.revision }, () => setForm(null))) {
+    if (await act({ action: "delete", index: form.index, revision: state.data.revision }, () => { setForm(null); setSelected(new Set()); })) {
       setNotice(tr("已删除。"));
+    }
+  };
+  const visibleIndexes = useMemo(() => rows.map(r => r.index), [rows]);
+  const allVisibleSelected = visibleIndexes.length > 0 && visibleIndexes.every(idx => selected.has(idx));
+  const toggleAll = () => {
+    setSelected(current => {
+      const next = new Set(current);
+      if (allVisibleSelected) {
+        visibleIndexes.forEach(idx => next.delete(idx));
+      } else {
+        visibleIndexes.forEach(idx => next.add(idx));
+      }
+      return next;
+    });
+  };
+  const toggleOne = index => {
+    setSelected(current => {
+      const next = new Set(current);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  };
+  const removeSelected = async () => {
+    if (!selected.size || !state.data) return;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      let revision = state.data.revision;
+      let latest = state.data;
+      const targets = [...selected].sort((a, b) => b - a);
+      for (const index of targets) {
+        latest = await hubApi(`/apps/menus/${encodeURIComponent(app)}/${encodeURIComponent(menu)}`, { action: "delete", index, revision });
+        revision = latest.revision;
+      }
+      setState({ loading: false, data: latest, error: "" });
+      setSelected(new Set());
+      setBatchConfirm(false);
+      setNotice(tr("已删除 {0} 条记录。", targets.length));
+    } catch (e) {
+      if (e.status === 409) {
+        setError(tr("记录已变化，请刷新后重试"));
+        await load();
+      } else {
+        setError(localizeBackendMessage(e.message, tr));
+      }
+      setBatchConfirm(false);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -426,7 +475,7 @@ export function AppMenuPage({ app, menu, active = true }) {
   if (state.error) return <div className="hub-panel"><div className="hub-callout error">{state.error}</div></div>;
   const { data } = state;
   const total = data.records.length;
-  const colSpan = visible.length + 1;
+  const colSpan = visible.length + 2;
   // A run that rewrites the store and a change from here must not overlap.
   const locked = busy || Boolean(data.refreshing);
   return (
@@ -434,9 +483,7 @@ export function AppMenuPage({ app, menu, active = true }) {
       <div className="app-menu-toolbar">
         <div className="app-menu-meta">
           <span className="hub-badge">{tr("{0} 条记录", query.trim() ? rows.length : total)}</span>
-          <span className="app-menu-source">
-            {data.app_title} · <code>{data.view.store}</code>
-          </span>
+          <span className="app-menu-source" title={data.view.store}>{data.app_title}</span>
         </div>
         <div className="app-menu-actions">
           <label className="app-menu-search">
@@ -460,6 +507,24 @@ export function AppMenuPage({ app, menu, active = true }) {
       {data.refresh_error && <p className="hub-error" role="alert">{localizeBackendMessage(data.refresh_error, tr)}</p>}
       {notice && <p className="hub-notice" role="status">{notice}</p>}
       {error && <p className="hub-error" role="alert">{error}</p>}
+      {selected.size > 0 && (
+        <div className="app-menu-batch">
+          <span>{tr("已选择 {0} 项", selected.size)}</span>
+          <div className="hub-actions">
+            {batchConfirm ? (
+              <>
+                <button type="button" className="quiet-button" disabled={locked} onClick={() => setBatchConfirm(false)}>{tr("取消")}</button>
+                <button type="button" className="primary danger" disabled={locked} onClick={removeSelected}>{tr("确认删除")}</button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="quiet-button" disabled={locked} onClick={() => setSelected(new Set())}>{tr("取消选择")}</button>
+                <button type="button" className="quiet-button" disabled={locked} onClick={() => setBatchConfirm(true)}><Trash2 size={14} />{tr("批量删除")}</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       {total === 0 && !form ? (
         <div className="app-menu-empty">
           <Table2 size={22} aria-hidden="true" />
@@ -475,6 +540,9 @@ export function AppMenuPage({ app, menu, active = true }) {
           <table className="app-menu-table">
             <thead>
               <tr>
+                <th scope="col" className="app-menu-check-col">
+                  <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} disabled={locked || rows.length === 0} aria-label={tr("全选")} />
+                </th>
                 {visible.map(c => <th key={c.key} scope="col">{tr(c.title)}</th>)}
                 <th scope="col" className="app-menu-actions-col">{tr("操作")}</th>
               </tr>
@@ -491,6 +559,9 @@ export function AppMenuPage({ app, menu, active = true }) {
               {rows.map(row => (
                 <React.Fragment key={row.index}>
                   <tr>
+                    <td className="app-menu-check-col">
+                      <input type="checkbox" checked={selected.has(row.index)} onChange={() => toggleOne(row.index)} disabled={locked} aria-label={tr("选择")} />
+                    </td>
                     {visible.map(c => <td key={c.key}><Cell column={c} value={row.record[c.key]} /></td>)}
                     <td>
                       <div className="app-menu-row-actions">

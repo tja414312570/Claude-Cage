@@ -2,12 +2,18 @@ package hubserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
+	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
 )
 
 type BatchInstanceOperation struct {
@@ -29,7 +35,24 @@ type InstanceBatchCreator interface {
 	Create(name, proxy string) (instances.Instance, error)
 }
 
+type batchInstanceSlot struct {
+	Name  string `json:"name"`
+	Proxy string `json:"proxy"`
+}
+
+type batchCreateReceipt struct {
+	Fingerprint string                 `json:"fingerprint"`
+	Base        string                 `json:"base"`
+	Slots       []batchInstanceSlot    `json:"slots"`
+	Complete    bool                   `json:"complete"`
+	Created     []instances.Instance   `json:"created"`
+	Failed      []BatchInstanceFailure `json:"failed"`
+}
+
 func (s *Server) batchCreateInstances(in instanceRequest) ([]instances.Instance, []BatchInstanceFailure, error) {
+	if len(in.RequestID) > 128 {
+		return nil, nil, errors.New("操作请求编号过长")
+	}
 	base := ""
 	if strings.TrimSpace(in.Base) != "" {
 		dir, err := s.baseRevisionDir(in.Base)
@@ -38,7 +61,60 @@ func (s *Server) batchCreateInstances(in instanceRequest) ([]instances.Instance,
 		}
 		base = dir
 	}
-	return BatchCreateInstancesFrom(s.Instances, in.Proxies, in.Count, in.Prefix, base)
+	if in.RequestID == "" {
+		return BatchCreateInstancesFrom(s.Instances, in.Proxies, in.Count, in.Prefix, base, in.SettingsSpec)
+	}
+	return s.createRecordedBatch(in, base)
+}
+
+// The Hub holds baseVersionMu across this call. Persist the names before
+// creating anything, then use the instance registry's per-slot receipt so a
+// lost response or Hub restart can never allocate a second set of names.
+func (s *Server) createRecordedBatch(in instanceRequest, base string) ([]instances.Instance, []BatchInstanceFailure, error) {
+	key := fmt.Sprintf("%x", sha256.Sum256([]byte(in.RequestID)))
+	file := filepath.Join(Dir(s.Root), "batch-requests", key+".json")
+	raw, _ := json.Marshal([]any{in.Proxies, in.Count, in.Prefix, in.Base, in.SettingsSpec})
+	fingerprint := fmt.Sprintf("%x", sha256.Sum256(raw))
+	var receipt batchCreateReceipt
+	save := func() error {
+		data, err := json.Marshal(receipt)
+		if err != nil {
+			return err
+		}
+		return managedproxy.Write(file, data)
+	}
+	data, err := os.ReadFile(file)
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &receipt); err != nil {
+			return nil, nil, err
+		}
+		if receipt.Fingerprint != fingerprint {
+			return nil, nil, errRequestConflict
+		}
+		if receipt.Complete {
+			return receipt.Created, receipt.Failed, nil
+		}
+	case errors.Is(err, os.ErrNotExist):
+		slots, err := planInstanceBatch(s.Instances, in.Proxies, in.Count, in.Prefix)
+		if err != nil {
+			return nil, nil, err
+		}
+		receipt = batchCreateReceipt{Fingerprint: fingerprint, Base: base, Slots: slots}
+		if err := save(); err != nil {
+			return nil, nil, err
+		}
+	default:
+		return nil, nil, err
+	}
+	created, failed := applyInstanceBatch(receipt.Slots, func(i int, slot batchInstanceSlot) (instances.Instance, error) {
+		return s.Instances.CreateConfiguredRequest(slot.Name, slot.Proxy, receipt.Base, fmt.Sprintf("batch:%s:%d", key, i), in.SettingsSpec)
+	})
+	receipt.Complete, receipt.Created, receipt.Failed = true, created, failed
+	if err := save(); err != nil {
+		return nil, nil, err
+	}
+	return created, failed, nil
 }
 
 // BatchCreateInstances creates count instances (default 1) per selected proxy.
@@ -51,7 +127,36 @@ func BatchCreateInstances(m InstanceBatchCreator, selected []string, count int, 
 
 // BatchCreateInstancesFrom is BatchCreateInstances with an optional pinned
 // base template version.
-func BatchCreateInstancesFrom(m InstanceBatchCreator, selected []string, count int, prefix, base string) ([]instances.Instance, []BatchInstanceFailure, error) {
+func BatchCreateInstancesFrom(m InstanceBatchCreator, selected []string, count int, prefix, base string, specs ...instances.SettingsSpec) ([]instances.Instance, []BatchInstanceFailure, error) {
+	slots, err := planInstanceBatch(m, selected, count, prefix)
+	if err != nil {
+		return nil, nil, err
+	}
+	from, canPinBase := m.(interface {
+		CreateFrom(name, proxy, base string) (instances.Instance, error)
+	})
+	configured, canConfigure := m.(interface {
+		CreateConfigured(name, proxy, base string, spec instances.SettingsSpec) (instances.Instance, error)
+	})
+	if len(specs) > 0 && !canConfigure {
+		return nil, nil, fmt.Errorf("此实例管理器不支持随创建保存设置")
+	}
+	if base != "" && !canPinBase {
+		return nil, nil, fmt.Errorf("此实例管理器不支持指定模板版本")
+	}
+	created, failed := applyInstanceBatch(slots, func(_ int, slot batchInstanceSlot) (instances.Instance, error) {
+		if len(specs) > 0 {
+			return configured.CreateConfigured(slot.Name, slot.Proxy, base, specs[0])
+		}
+		if base != "" {
+			return from.CreateFrom(slot.Name, slot.Proxy, base)
+		}
+		return m.Create(slot.Name, slot.Proxy)
+	})
+	return created, failed, nil
+}
+
+func planInstanceBatch(m InstanceBatchCreator, selected []string, count int, prefix string) ([]batchInstanceSlot, error) {
 	proxies := make([]string, 0, len(selected))
 	seenProxy := map[string]bool{}
 	for _, proxy := range selected {
@@ -62,16 +167,16 @@ func BatchCreateInstancesFrom(m InstanceBatchCreator, selected []string, count i
 		}
 	}
 	if len(proxies) == 0 {
-		return nil, nil, fmt.Errorf("请选择至少一个代理")
+		return nil, fmt.Errorf("请选择至少一个代理")
 	}
 	if count == 0 {
 		count = 1
 	}
 	if count < 1 || count > 20 {
-		return nil, nil, fmt.Errorf("每个代理的实例数需为 1 到 20")
+		return nil, fmt.Errorf("每个代理的实例数需为 1 到 20")
 	}
 	if len(proxies)*count > 200 {
-		return nil, nil, fmt.Errorf("一次最多创建 200 个实例")
+		return nil, fmt.Errorf("一次最多创建 200 个实例")
 	}
 	prefix = strings.TrimSpace(prefix)
 	if prefix == "" {
@@ -79,7 +184,7 @@ func BatchCreateInstancesFrom(m InstanceBatchCreator, selected []string, count i
 	}
 	existing, err := m.Registered()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	taken := map[string]bool{}
 	pattern := regexp.MustCompile(`(?i)^` + regexp.QuoteMeta(prefix) + `-([0-9]+)$`)
@@ -102,34 +207,27 @@ func BatchCreateInstancesFrom(m InstanceBatchCreator, selected []string, count i
 			}
 		}
 	}
-	created := []instances.Instance{}
-	failed := []BatchInstanceFailure{}
-	from, canPinBase := m.(interface {
-		CreateFrom(name, proxy, base string) (instances.Instance, error)
-	})
-	if base != "" && !canPinBase {
-		return nil, nil, fmt.Errorf("此实例管理器不支持指定模板版本")
-	}
+	slots := make([]batchInstanceSlot, 0, len(proxies)*count)
 	for _, proxy := range proxies {
-		for i := 0; i < count; i++ {
-			candidate := name()
-			var (
-				inst instances.Instance
-				err  error
-			)
-			if base != "" {
-				inst, err = from.CreateFrom(candidate, proxy, base)
-			} else {
-				inst, err = m.Create(candidate, proxy)
-			}
-			if err != nil {
-				failed = append(failed, BatchInstanceFailure{Proxy: proxy, Name: candidate, Error: err.Error()})
-				continue
-			}
-			created = append(created, inst)
+		for range count {
+			slots = append(slots, batchInstanceSlot{Name: name(), Proxy: proxy})
 		}
 	}
-	return created, failed, nil
+	return slots, nil
+}
+
+func applyInstanceBatch(slots []batchInstanceSlot, create func(int, batchInstanceSlot) (instances.Instance, error)) ([]instances.Instance, []BatchInstanceFailure) {
+	created := []instances.Instance{}
+	failed := []BatchInstanceFailure{}
+	for i, slot := range slots {
+		inst, err := create(i, slot)
+		if err != nil {
+			failed = append(failed, BatchInstanceFailure{Proxy: slot.Proxy, Name: slot.Name, Error: err.Error()})
+			continue
+		}
+		created = append(created, inst)
+	}
+	return created, failed
 }
 
 func cleanInstanceSelectors(in instanceRequest) ([]string, error) {

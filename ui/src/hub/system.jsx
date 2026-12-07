@@ -1,17 +1,335 @@
-import React, { useEffect, useState } from "react";
-import { Copy, LoaderCircle, Play, Square } from "lucide-react";
-import { languages, useTranslation } from "../interface-language.mjs";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Check, Copy, FolderOpen, LoaderCircle, Play, RefreshCw, Search, Square, X } from "lucide-react";
+import { activeInterfaceLanguage, languages, useTranslation } from "../interface-language.mjs";
+import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
 import { usePageShown } from "./page-cache.mjs";
 import { BaseProgress, useBase } from "./base-setup";
 
-// BaseSection is the base environment every instance is copied from: its
-// state, and a rebuild that new instances use (existing ones keep theirs).
-function BaseSection() {
+const tabs = [
+  ["general", "常规"],
+  ["base", "基础环境"],
+  ["mcp", "MCP 服务"],
+  ["diagnostics", "诊断与日志"],
+];
+const validTabs = new Set(tabs.map(([id]) => id));
+const displays = [
+  ["", "每个实例随机"],
+  ["1920x1080", "1920 × 1080"],
+  ["2560x1440", "2560 × 1440"],
+  ["1600x900", "1600 × 900"],
+  ["1366x768", "1366 × 768"],
+];
+const mcpScopeLabels = {
+  read: "只读",
+  operate: "实例管理",
+  desktop: "浏览器",
+  guest: "终端",
+  mail: "邮箱管理",
+  vault: "密码保险箱",
+  admin: "全部",
+};
+const doctorTitles = {
+  version: "版本与平台",
+  base: "基础环境",
+  proxy: "代理核心",
+  instances: "实例状态",
+  memory: "主机内存",
+  core: "代理核心程序",
+  operations: "未完成的操作",
+  mcp: "MCP 服务",
+};
+
+function formatLogTime(iso, lang) {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(lang, {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+}
+
+// ---- General Tab ----
+
+function GeneralTab({ hub, onLanguage, onHubChange }) {
+  const tr = useTranslation();
+  const settings = hub.settings || {};
+  const limits = hub.limits || {};
+  const minMem = limits.min_memory_gib ?? 1;
+  const maxMem = limits.max_memory_gib ?? (hub.default_memory_gib || 8);
+  const maxCPUs = limits.max_cpus ?? (hub.default_cpus || 4);
+  const minDisk = limits.min_disk_gib ?? 16;
+  const maxDisk = limits.max_disk_gib ?? 512;
+
+  const [langBusy, setLangBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [copiedKey, setCopiedKey] = useState("");
+
+  const [memAuto, setMemAuto] = useState(!(settings.default_memory_gib > 0));
+  const [memValue, setMemValue] = useState(String(settings.default_memory_gib > 0 ? settings.default_memory_gib : (hub.default_memory_gib ?? 4)));
+  const [cpuAuto, setCpuAuto] = useState(!(settings.default_cpus > 0));
+  const [cpuValue, setCpuValue] = useState(String(settings.default_cpus > 0 ? settings.default_cpus : (hub.default_cpus ?? 2)));
+  const [diskAuto, setDiskAuto] = useState(!(settings.default_disk_gib > 0));
+  const [diskValue, setDiskValue] = useState(String(settings.default_disk_gib > 0 ? settings.default_disk_gib : (hub.default_disk_gib ?? 24)));
+  const [proxyAutoStart, setProxyAutoStart] = useState(settings.proxy_auto_start !== false);
+
+  useEffect(() => {
+    const s = hub.settings || {};
+    setMemAuto(!(s.default_memory_gib > 0));
+    setMemValue(String(s.default_memory_gib > 0 ? s.default_memory_gib : (hub.default_memory_gib ?? 4)));
+    setCpuAuto(!(s.default_cpus > 0));
+    setCpuValue(String(s.default_cpus > 0 ? s.default_cpus : (hub.default_cpus ?? 2)));
+    setDiskAuto(!(s.default_disk_gib > 0));
+    setDiskValue(String(s.default_disk_gib > 0 ? s.default_disk_gib : (hub.default_disk_gib ?? 24)));
+    setProxyAutoStart(s.proxy_auto_start !== false);
+  }, [hub]);
+
+  const chooseLanguage = async language => {
+    setLangBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await onLanguage(await hubApi("/hub/language", { language }));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setLangBusy(false);
+    }
+  };
+
+  const patchSettings = async (patch, successText = "") => {
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const updated = await hubApi("/hub/settings", patch, "PUT");
+      onHubChange?.(updated);
+      if (successText) setNotice(successText);
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveDefaults = event => {
+    event.preventDefault();
+    patchSettings({
+      default_memory_gib: memAuto ? 0 : Number(memValue) || 0,
+      default_cpus: cpuAuto ? 0 : Number(cpuValue) || 0,
+      default_disk_gib: diskAuto ? 0 : Number(diskValue) || 0,
+      proxy_auto_start: proxyAutoStart,
+    }, tr("已保存默认配置。"));
+  };
+
+  const resetAuto = () => {
+    setMemAuto(true);
+    setCpuAuto(true);
+    setDiskAuto(true);
+    setProxyAutoStart(true);
+    patchSettings({
+      default_memory_gib: 0,
+      default_cpus: 0,
+      default_disk_gib: 0,
+      proxy_auto_start: true,
+    }, tr("已恢复默认配置。"));
+  };
+
+  const copyPath = async (key, text) => {
+    if (!text) return;
+    setError("");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(""), 1500);
+    } catch {
+      setError(tr("复制失败，请手动选中复制"));
+    }
+  };
+
+  const openDir = async target => {
+    setError("");
+    try {
+      const native = window.cageNativeBridge || window.webkit?.messageHandlers?.cage;
+      if (native?.postMessage) {
+        const reply = await hubApi("/hub/open-dir", { target, resolve_only: true });
+        try {
+          await native.postMessage({ action: "openDirectory", path: reply.path });
+          return;
+        } catch (nativeErr) {
+          // Non-Windows shells without an openDirectory handler fall back to the backend opener.
+          if (!String(nativeErr?.message || "").includes("未知")) throw nativeErr;
+        }
+      }
+      await hubApi("/hub/open-dir", { target });
+    } catch (e) {
+      setError(e.message);
+    }
+  };
+
+  const dirs = [
+    { key: "root", label: tr("数据目录"), path: hub.root },
+    { key: "instances", label: tr("实例目录"), path: hub.global_config?.instances_root || hub.root },
+    { key: "base", label: tr("基础环境"), path: hub.global_config?.base_profile || "" },
+    { key: "proxy", label: tr("代理目录"), path: hub.global_config?.proxy_profile || "" },
+  ];
+
+  return (
+    <div className="sys-tabs-panel">
+      {notice && <p className="hub-notice" role="status">{notice}</p>}
+      {error && <p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
+
+      <section className="sys-card">
+        <h2>{tr("外观与语言")}</h2>
+        <div className="sys-grid">
+          <label className="sys-field">
+            <span>{tr("界面语言")}</span>
+            <select aria-label={tr("界面语言")} value={hub.language} disabled={langBusy} onChange={e => chooseLanguage(e.target.value)}>
+              <option value="system">{tr("跟随系统")}</option>
+              {languages.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+            </select>
+          </label>
+          <label className="sys-field">
+            <span>{tr("主题模式")}</span>
+            <select
+              aria-label={tr("主题模式")}
+              value={settings.theme || "system"}
+              disabled={saving}
+              onChange={e => patchSettings({ theme: e.target.value })}
+            >
+              <option value="system">{tr("跟随系统")}</option>
+              <option value="light">{tr("浅色")}</option>
+              <option value="dark">{tr("深色")}</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <form className="sys-card" onSubmit={saveDefaults}>
+        <div className="hub-section-heading">
+          <h2>{tr("默认资源与启动")}</h2>
+          <div className="hub-actions">
+            <button className="quiet-button" type="button" disabled={saving} onClick={resetAuto}>{tr("恢复自动")}</button>
+            <button className="primary" type="submit" disabled={saving}>{tr("保存")}</button>
+          </div>
+        </div>
+        <div className="sys-grid">
+          <div className="sys-field">
+            <span>{tr("默认内存 (GiB)")}</span>
+            <div className="sys-field-row">
+              <label className="sys-toggle">
+                <input type="checkbox" checked={memAuto} disabled={saving} onChange={e => setMemAuto(e.target.checked)} />
+                {tr("自动")}
+              </label>
+              <input
+                type="number"
+                aria-label={tr("默认内存 (GiB)")}
+                min={minMem}
+                max={maxMem}
+                disabled={saving || memAuto}
+                value={memValue}
+                onChange={e => setMemValue(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="sys-field">
+            <span>{tr("默认 CPU 核心")}</span>
+            <div className="sys-field-row">
+              <label className="sys-toggle">
+                <input type="checkbox" checked={cpuAuto} disabled={saving} onChange={e => setCpuAuto(e.target.checked)} />
+                {tr("自动")}
+              </label>
+              <input
+                type="number"
+                aria-label={tr("默认 CPU 核心")}
+                min={1}
+                max={maxCPUs}
+                disabled={saving || cpuAuto}
+                value={cpuValue}
+                onChange={e => setCpuValue(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="sys-field">
+            <span>{tr("默认磁盘 (GiB)")}</span>
+            <div className="sys-field-row">
+              <label className="sys-toggle">
+                <input type="checkbox" checked={diskAuto} disabled={saving} onChange={e => setDiskAuto(e.target.checked)} />
+                {tr("自动")}
+              </label>
+              <input
+                type="number"
+                aria-label={tr("默认磁盘 (GiB)")}
+                min={minDisk}
+                max={maxDisk}
+                disabled={saving || diskAuto}
+                value={diskValue}
+                onChange={e => setDiskValue(e.target.value)}
+              />
+            </div>
+          </div>
+        </div>
+        <label className="sys-toggle">
+          <input type="checkbox" checked={proxyAutoStart} disabled={saving} onChange={e => setProxyAutoStart(e.target.checked)} />
+          {tr("随管理中心自动启动代理核心")}
+        </label>
+      </form>
+
+      <section className="sys-card">
+        <h2>{tr("存储目录")}</h2>
+        <div className="sys-path-list">
+          {dirs.map(d => (
+            <div className="sys-path-row" key={d.key}>
+              <strong>{d.label}</strong>
+              <code title={d.path}>{d.path || "—"}</code>
+              <div className="hub-actions">
+                <button className="quiet-button" type="button" disabled={!d.path} onClick={() => copyPath(d.key, d.path)}>
+                  {copiedKey === d.key ? <Check size={14} /> : <Copy size={14} />}
+                  {copiedKey === d.key ? tr("已复制") : tr("复制")}
+                </button>
+                <button className="quiet-button" type="button" disabled={!d.path} onClick={() => openDir(d.key)}>
+                  <FolderOpen size={14} />{tr("打开")}
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="sys-card">
+        <h2>{tr("关于")}</h2>
+        <dl className="hub-facts">
+          <dt>{tr("版本")}</dt><dd>{hub.version}</dd>
+          <dt>{tr("系统")}</dt><dd>{hub.platform}</dd>
+          <dt>{tr("当前生效默认")}</dt><dd>{`${hub.default_memory_gib ?? "—"} GiB · ${hub.default_cpus ?? "—"} CPU · ${hub.default_disk_gib ?? "—"} GiB`}</dd>
+        </dl>
+        <details className="hub-config-json">
+          <summary>{tr("查看原始配置 JSON")}</summary>
+          <pre>{JSON.stringify(hub.global_config || {}, null, 2)}</pre>
+        </details>
+      </section>
+    </div>
+  );
+}
+
+// ---- Base Tab ----
+
+function BaseTab() {
   const tr = useTranslation();
   const { base, load } = useBase();
   const [proxies, setProxies] = useState([]), [proxy, setProxy] = useState("");
   const [proxyError, setProxyError] = useState(""), [proxyLoading, setProxyLoading] = useState(true);
+  const [display, setDisplay] = useState(""), [webgl, setWebgl] = useState("native"), [canvas, setCanvas] = useState("native");
+  const [optBusy, setOptBusy] = useState(false), [optError, setOptError] = useState(""), [optNotice, setOptNotice] = useState("");
+  const optsLoaded = useRef(false);
+
   const loadProxies = async () => {
     setProxyError("");
     setProxyLoading(true);
@@ -28,49 +346,148 @@ function BaseSection() {
   };
   useEffect(() => { loadProxies(); }, []);
   useEffect(() => { if (base?.proxy) setProxy(current => current || base.proxy); }, [base?.proxy]);
+  useEffect(() => {
+    if (!base || optsLoaded.current) return;
+    optsLoaded.current = true;
+    const o = base.options || {};
+    if (o.display_width && o.display_height) setDisplay(`${o.display_width}x${o.display_height}`);
+    if (o.webgl) setWebgl(o.webgl);
+    if (o.canvas) setCanvas(o.canvas);
+  }, [base]);
+
+  const saveOptions = async event => {
+    event.preventDefault();
+    setOptBusy(true);
+    setOptError("");
+    setOptNotice("");
+    try {
+      const [w, h] = display ? display.split("x").map(Number) : [0, 0];
+      await hubApi("/base", {
+        action: "options",
+        options: { display_width: w, display_height: h, browser_width: w, browser_height: h, webgl, canvas },
+      });
+      await load();
+      setOptNotice(tr("已保存默认设备选项。"));
+    } catch (e) {
+      setOptError(e.message);
+    } finally {
+      setOptBusy(false);
+    }
+  };
+
   return (
-    <section className="hub-section">
-      <h2>{tr("基础环境")}</h2>
-      <p className="field-help">{tr("所有实例都从基础环境复制系统和开发工具。重新构建只影响之后新建或重建磁盘的实例，已有实例保持原样。")}</p>
-      <label className="hub-field">{tr("构建基础环境使用的代理")}
-        <select value={proxy} disabled={base?.building || proxyLoading} onChange={e => setProxy(e.target.value)}>
-          {proxyLoading && <option value="">{tr("正在读取代理…")}</option>}
-          {!proxyLoading && proxies.length === 0 && <option value="">{proxyError ? tr("无法读取代理") : tr("还没有可用的代理")}</option>}
-          {proxies.map(p => <option key={p.id} value={p.id}>{tr("{0} · 端口 {1}", p.name, p.port)}</option>)}
-        </select>
-      </label>
-      {proxyError && (
-        <div className="hub-callout">
-          <span className="hub-error" role="alert">{tr("无法读取可用代理：{0}", proxyError)}</span>
-          <button className="quiet-button" onClick={loadProxies}>{tr("重试")}</button>
+    <div className="sys-tabs-panel">
+      <section className="sys-card">
+        <div className="hub-section-heading">
+          <div>
+            <h2>{tr("基础环境")}</h2>
+            <p className="field-help">{tr("重新构建只影响之后新建或重建磁盘的实例，已有实例保持原样。")}</p>
+          </div>
+          <label className="sys-field">
+            <span>{tr("构建使用的代理")}</span>
+            <select value={proxy} disabled={base?.building || proxyLoading} onChange={e => setProxy(e.target.value)}>
+              {proxyLoading && <option value="">{tr("正在读取代理…")}</option>}
+              {!proxyLoading && proxies.length === 0 && <option value="">{proxyError ? tr("无法读取代理") : tr("还没有可用的代理")}</option>}
+              {proxies.map(p => <option key={p.id} value={p.id}>{tr("{0} · 端口 {1}", p.name, p.port)}</option>)}
+            </select>
+          </label>
         </div>
-      )}
-      <BaseProgress base={base} load={load} proxy={proxy} />
-    </section>
+        {proxyError && (
+          <div className="hub-callout">
+            <span className="hub-error" role="alert">{tr("无法读取可用代理：{0}", proxyError)}</span>
+            <button className="quiet-button" type="button" onClick={loadProxies}>{tr("重试")}</button>
+          </div>
+        )}
+        <BaseProgress base={base} load={load} proxy={proxy} compact />
+      </section>
+
+      <form className="sys-card" onSubmit={saveOptions}>
+        <div className="hub-section-heading">
+          <h2>{tr("默认设备选项")}</h2>
+          <button className="primary" type="submit" disabled={optBusy || base?.building}>{tr("保存")}</button>
+        </div>
+        <div className="sys-grid">
+          <label className="sys-field">
+            <span>{tr("虚拟显示分辨率")}</span>
+            <select value={display} disabled={optBusy} onChange={e => setDisplay(e.target.value)}>
+              {displays.map(([v, label]) => <option key={v} value={v}>{tr(label)}</option>)}
+            </select>
+          </label>
+          <label className="sys-field">
+            <span>{tr("WebGL")}</span>
+            <select value={webgl} disabled={optBusy} onChange={e => setWebgl(e.target.value)}>
+              <option value="native">{tr("正常提供")}</option>
+              <option value="disabled">{tr("禁用")}</option>
+            </select>
+          </label>
+          <label className="sys-field">
+            <span>{tr("Canvas 读取")}</span>
+            <select value={canvas} disabled={optBusy} onChange={e => setCanvas(e.target.value)}>
+              <option value="native">{tr("正常提供")}</option>
+              <option value="blocked">{tr("阻止")}</option>
+            </select>
+          </label>
+        </div>
+        {optNotice && <p className="hub-notice" role="status">{optNotice}</p>}
+        {optError && <p className="hub-error" role="alert">{localizeBackendMessage(optError, tr)}</p>}
+      </form>
+    </div>
   );
 }
 
-function MCPSection({ active = true }) {
+// ---- MCP Tab ----
+
+function MCPTab({ hub, onHubChange, active = true }) {
   const tr = useTranslation();
   const [mcp, setMcp] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [copied, setCopied] = useState("");
-  const config = mcp ? JSON.stringify(mcp.config, null, 2) : "";
+  const [clients, setClients] = useState([]);
+  const [clientName, setClientName] = useState("");
+  const [scopes, setScopes] = useState([]);
+  const [issued, setIssued] = useState(null);
+  const [showConfig, setShowConfig] = useState(false);
+
+  const runningPort = useMemo(() => {
+    try { return mcp?.url ? new URL(mcp.url).port : ""; }
+    catch { return ""; }
+  }, [mcp?.url]);
+  const [mcpPort, setMcpPort] = useState(String(hub?.settings?.mcp_port || 3001));
+  const [mcpAutoStart, setMcpAutoStart] = useState(Boolean(hub?.settings?.mcp_auto_start));
+
   useEffect(() => {
-    // A hidden page does not poll; coming back to it reads the state at once.
+    if (hub?.settings) {
+      const nextPort = mcp?.running && !hub.settings.mcp_port_custom && runningPort
+        ? runningPort
+        : String(hub.settings.mcp_port || 3001);
+      setMcpPort(nextPort);
+      setMcpAutoStart(Boolean(hub.settings.mcp_auto_start));
+    }
+  }, [hub?.settings, mcp?.running, runningPort]);
+
+  const config = issued ? JSON.stringify(issued.config, null, 2) : "";
+  const loadClients = async () => setClients((await hubApi("/mcp/clients")).clients || []);
+  useEffect(() => {
+    if (active) loadClients().catch(e => setError(e.message));
+    else { setIssued(null); setShowConfig(false); }
+  }, [active]);
+  useEffect(() => {
     if (!active) return undefined;
     let alive = true;
     const pull = () => hubApi("/mcp")
-      .then(value => { if (alive) { setMcp(value); setError(""); } })
+      .then(value => { if (alive) setMcp(value); })
       .catch(e => { if (alive) setError(e.message); });
     pull();
     const timer = setInterval(pull, 5000);
     return () => { alive = false; clearInterval(timer); };
   }, [active]);
+
   const act = async action => {
     setBusy(action);
     setError("");
+    setNotice("");
     try {
       setMcp(await hubApi("/mcp", { action }));
     } catch (e) {
@@ -89,222 +506,375 @@ function MCPSection({ active = true }) {
       setError(tr("复制失败，请手动选中复制"));
     }
   };
+  const saveMCPConfig = async event => {
+    event.preventDefault();
+    setBusy("save-mcp");
+    setError("");
+    setNotice("");
+    try {
+      const updated = await hubApi("/hub/settings", {
+        mcp_port: Number(mcpPort) || 0,
+        mcp_auto_start: mcpAutoStart,
+      }, "PUT");
+      onHubChange?.(updated);
+      setMcp(await hubApi("/mcp"));
+      setNotice(tr("已保存 MCP 服务设置。"));
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  };
+  const clientAction = async (action, id = "") => {
+    setBusy(action);
+    setError("");
+    setNotice("");
+    try {
+      const reply = await hubApi("/mcp/clients", { action, id, name: clientName, scopes });
+      if (action === "issue") {
+        setClientName("");
+        setScopes([]);
+        setIssued(reply);
+        setShowConfig(false);
+      } else if (issued?.client?.id === id) {
+        setIssued(null);
+        setShowConfig(false);
+      }
+      await loadClients();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  };
+
   return (
-    <section className="hub-section">
-      <div className="hub-section-heading">
-        <div>
-          <h2>MCP · Streamable HTTP</h2>
-          <p className="field-help">{tr("MCP 工具")} · 127.0.0.1</p>
-        </div>
-        {mcp && <span className={`hub-badge ${mcp.running ? "passed" : "unknown"}`}>{mcp.running ? tr("运行中") : tr("已停止")}</span>}
-      </div>
-      {!mcp && !error && <p role="status"><LoaderCircle size={16} className="spin" />{tr("正在读取…")}</p>}
-      {mcp && (
-        <>
-          <dl className="hub-facts">
-            <dt>{tr("协议")}</dt><dd>Streamable HTTP · 127.0.0.1</dd>
-            <dt>URL</dt><dd><code>{mcp.url}</code></dd>
-          </dl>
-          <div className="hub-form-actions">
-            {mcp.running
-              ? <button className="quiet-button" disabled={Boolean(busy)} onClick={() => act("stop")}>{busy === "stop" ? <LoaderCircle size={14} className="spin" /> : <Square size={14} />}{tr("停止")}</button>
-              : <button className="primary" disabled={Boolean(busy)} onClick={() => act("start")}>{busy === "start" ? <LoaderCircle size={14} className="spin" /> : <Play size={14} />}{tr("启动")}</button>}
-            <button className="quiet-button" type="button" onClick={() => copy("url", mcp.url)}><Copy size={14} />{copied === "url" ? tr("已复制") : `${tr("复制")} URL`}</button>
-          </div>
-          <div className="hub-config-json">
-            <div className="hub-section-heading">
-              <strong>MCP JSON</strong>
-              <button className="text-button" type="button" onClick={() => copy("config", config)}><Copy size={14} />{copied === "config" ? tr("已复制") : tr("复制")}</button>
+    <div className="sys-tabs-panel">
+      {notice && <p className="hub-notice" role="status">{notice}</p>}
+      {error && <p className="hub-error" role="alert">{localizeBackendMessage(error, tr)}</p>}
+
+      <section className="sys-card">
+        {!mcp && !error ? (
+          <p role="status"><LoaderCircle size={16} className="spin" /> {tr("正在读取…")}</p>
+        ) : mcp && (
+          <>
+            <div className="hub-item-main">
+              <span className={`hub-dot ${mcp.running ? "running" : ""}`} aria-hidden="true" />
+              <div className="hub-item-info">
+                <div className="proxy-core-headline">
+                  <strong>{tr("MCP 服务")}</strong>
+                  <span className={`hub-badge ${mcp.running ? "passed" : "unknown"}`}>{mcp.running ? tr("运行中") : tr("已停止")}</span>
+                  <span className="proxy-core-counts">Streamable HTTP</span>
+                  <code>{mcp.url}</code>
+                </div>
+              </div>
+              <div className="hub-actions">
+                <button className="quiet-button" type="button" onClick={() => copy("url", mcp.url)}>
+                  <Copy size={14} />{copied === "url" ? tr("已复制") : `${tr("复制")} URL`}
+                </button>
+                {mcp.running ? (
+                  <button className="quiet-button" type="button" disabled={Boolean(busy)} onClick={() => act("stop")}>
+                    {busy === "stop" ? <LoaderCircle size={14} className="spin" /> : <Square size={14} />}{tr("停止")}
+                  </button>
+                ) : (
+                  <button className="primary" type="button" disabled={Boolean(busy)} onClick={() => act("start")}>
+                    {busy === "start" ? <LoaderCircle size={14} className="spin" /> : <Play size={14} />}{tr("启动")}
+                  </button>
+                )}
+              </div>
             </div>
-            <pre>{config}</pre>
-          </div>
-          <p className="field-help"><code>cage mcp start|status|stop</code></p>
-        </>
+            <form className="sys-mcp-config" onSubmit={saveMCPConfig}>
+              <label className="sys-mcp-port">
+                <span>{tr("监听端口")}</span>
+                <input
+                  type="number"
+                  aria-label={tr("监听端口")}
+                  min={1024}
+                  max={65535}
+                  disabled={Boolean(busy)}
+                  value={mcpPort}
+                  onChange={e => setMcpPort(e.target.value)}
+                />
+              </label>
+              <label className="sys-toggle">
+                <input type="checkbox" checked={mcpAutoStart} disabled={Boolean(busy)} onChange={e => setMcpAutoStart(e.target.checked)} />
+                {tr("随管理中心自动启动")}
+              </label>
+              <button className="quiet-button" type="submit" disabled={Boolean(busy)}>{tr("保存")}</button>
+              {mcp.running && hub?.settings?.mcp_port_custom && !mcp.url?.includes(`:${mcp.configured_port}/`) && (
+                <span className="field-help">{tr("新端口将在重启 MCP 服务后生效。")}</span>
+              )}
+            </form>
+          </>
+        )}
+      </section>
+
+      {mcp && (
+        <section className="sys-card">
+          <h2>{tr("客户端授权")}</h2>
+          <form className="hub-source-form" onSubmit={e => { e.preventDefault(); if (mcp.running && mcp.secured && clientName.trim() && !busy) void clientAction("issue"); }}>
+            <div className="hub-row-form">
+              <input
+                aria-label={tr("客户端名称")}
+                placeholder={tr("客户端名称")}
+                value={clientName}
+                maxLength={60}
+                onChange={e => setClientName(e.target.value)}
+              />
+              <button type="submit" className="primary" disabled={!mcp.running || !mcp.secured || !clientName.trim() || Boolean(busy)}>{tr("授权")}</button>
+              {mcp.running && !mcp.secured && <span className="hub-warning">{tr("需要重启")}</span>}
+            </div>
+            <div className="sys-scopes" aria-label={tr("授权")}>
+              {Object.entries(mcpScopeLabels).map(([scope, label]) => (
+                <label key={scope}>
+                  <input
+                    type="checkbox"
+                    checked={scope === "read" || scopes.includes(scope)}
+                    disabled={scope === "read" || Boolean(busy)}
+                    onChange={e => setScopes(e.target.checked ? [...scopes, scope] : scopes.filter(value => value !== scope))}
+                  />
+                  {tr(label)}
+                </label>
+              ))}
+            </div>
+          </form>
+          {issued && (
+            <div className="hub-config-json">
+              <div className="hub-section-heading">
+                <strong>MCP JSON · {issued.client.name}</strong>
+                <div className="hub-actions">
+                  <button className="text-button" type="button" onClick={() => setShowConfig(!showConfig)}>{tr(showConfig ? "隐藏" : "显示")}</button>
+                  <button className="text-button" type="button" onClick={() => copy("config", config)}>
+                    <Copy size={14} />{copied === "config" ? tr("已复制") : tr("复制")}
+                  </button>
+                </div>
+              </div>
+              {showConfig && <pre>{config}</pre>}
+            </div>
+          )}
+          {clients.length > 0 && (
+            <ul className="hub-list">
+              {clients.map(client => (
+                <li className="hub-item proxy-item-compact" key={client.id}>
+                  <div className="hub-item-main">
+                    <div className="hub-item-info">
+                      <strong>{client.name}</strong>
+                      <span className="hub-meta">{client.scopes.map(scope => tr(mcpScopeLabels[scope] || scope)).join(" / ")}</span>
+                    </div>
+                    <div className="hub-actions">
+                      <button className="quiet-button danger" type="button" disabled={Boolean(busy)} onClick={() => clientAction("revoke", client.id)}>{tr("撤销")}</button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
-      {error && <p className="hub-error" role="alert">{error}</p>}
-    </section>
+    </div>
   );
 }
 
-// DoctorSection runs the Hub's own health check and lists what it found.
-const doctorTitles = {
-  version: "版本与平台",
-  base: "基础环境",
-  proxy: "代理核心",
-  instances: "实例状态",
-  memory: "主机内存",
-  core: "代理核心程序",
-  operations: "未完成的操作",
-  mcp: "MCP 服务",
-};
+// ---- Diagnostics & Logs Tab ----
 
-function DoctorSection() {
+function DiagnosticsTab({ hub, active = true }) {
   const tr = useTranslation();
+  const lang = activeInterfaceLanguage();
   const [checks, setChecks] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const run = async () => {
-    setBusy(true);
-    setError("");
+  const [doctorBusy, setDoctorBusy] = useState(false);
+  const [doctorError, setDoctorError] = useState("");
+  const [copiedReport, setCopiedReport] = useState(false);
+
+  const [events, setEvents] = useState([]);
+  const [level, setLevel] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [query, setQuery] = useState("");
+  const [retention, setRetention] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [logError, setLogError] = useState("");
+
+  const runDoctor = async () => {
+    setDoctorBusy(true);
+    setDoctorError("");
     try {
       const report = await hubApi("/doctor");
       setChecks(report.checks || []);
     } catch (e) {
-      setError(e.message);
+      setDoctorError(e.message);
     } finally {
-      setBusy(false);
+      setDoctorBusy(false);
     }
   };
-  return (
-    <section className="hub-section">
-      <div className="hub-section-heading">
-        <div>
-          <h2>{tr("自检")}</h2>
-          <p className="field-help">{tr("自检只读取状态，不改动任何东西。")}</p>
-        </div>
-        <button className="quiet-button" type="button" disabled={busy} onClick={run}>
-          {busy ? <LoaderCircle size={14} className="spin" /> : <Play size={14} />}{tr("运行自检")}
-        </button>
-      </div>
-      {error && <p className="hub-error" role="alert">{error}</p>}
-      {checks && checks.length === 0 && <p className="field-help">{tr("暂无日志")}</p>}
-      {checks && checks.length > 0 && (
-        <dl className="hub-facts">
-          {checks.map(check => (
-            <React.Fragment key={check.id}>
-              <dt>
-                <span className={`hub-badge ${check.state === "ok" ? "passed" : check.state === "fail" ? "failed" : check.state === "warn" ? "unknown" : ""}`}>{check.state}</span>
-                {tr(doctorTitles[check.id] || check.id)}
-              </dt>
-              <dd>{check.detail}</dd>
-            </React.Fragment>
-          ))}
-        </dl>
-      )}
-    </section>
-  );
-}
 
-// LogsSection shows the Hub's own diagnostic records. They are redacted
-// before they are written, so they are safe to read here.
-function LogsSection({ active = true }) {
-  const tr = useTranslation();
-  const [events, setEvents] = useState([]);
-  const [level, setLevel] = useState("");
-  const [retention, setRetention] = useState(0);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const load = async (nextLevel = level, quiet = false) => {
+  const loadLogs = async (nextLevel = level, quiet = false) => {
     if (!quiet) {
       setLoading(true);
-      setError("");
+      setLogError("");
     }
     try {
       const data = await hubApi(nextLevel ? `/logs?level=${nextLevel}` : "/logs");
       setEvents(data.events || []);
       setRetention(data.retention_days || 0);
-      if (quiet) setError("");
+      if (quiet) setLogError("");
     } catch (e) {
-      setError(e.message);
+      setLogError(e.message);
     } finally {
       if (!quiet) setLoading(false);
     }
   };
-  useEffect(() => { load(""); }, []);
-  // Coming back to the page reads the records again behind what is shown.
-  usePageShown(active, () => { load(level, true); });
+  useEffect(() => { loadLogs(""); }, []);
+  usePageShown(active, () => { loadLogs(level, true); });
+
+  const sources = useMemo(
+    () => [...new Set(events.map(e => e.source).filter(Boolean))].sort(),
+    [events],
+  );
+  const visibleEvents = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    return events.filter(e => {
+      if (sourceFilter && e.source !== sourceFilter) return false;
+      if (!needle) return true;
+      return `${e.source || ""} ${e.message || ""}`.toLowerCase().includes(needle);
+    });
+  }, [events, sourceFilter, query]);
+
+  const copyReport = async () => {
+    setDoctorError("");
+    const lines = [
+      `Cage ${hub.version} (${hub.platform})`,
+      `Root: ${hub.root}`,
+    ];
+    if (checks?.length) {
+      lines.push("", "Doctor:");
+      for (const c of checks) lines.push(`- [${c.state}] ${tr(doctorTitles[c.id] || c.id)}: ${c.detail}`);
+    }
+    const warnOrError = events.filter(e => e.level === "warn" || e.level === "error").slice(-20);
+    if (warnOrError.length) {
+      lines.push("", "Recent warnings/errors:");
+      for (const e of warnOrError) lines.push(`- ${e.time} [${e.level}] ${e.source}: ${e.message}`);
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      setCopiedReport(true);
+      setTimeout(() => setCopiedReport(false), 1500);
+    } catch {
+      setDoctorError(tr("复制失败，请手动选中复制"));
+    }
+  };
+
   return (
-    <section className="hub-section">
-      <div className="hub-section-heading">
-        <div>
-          <h2>{tr("诊断日志")}</h2>
-          <p className="field-help">{tr("管理中心最近的诊断记录，写入前已脱敏；保留 {0} 天。", retention || 14)}</p>
+    <div className="sys-tabs-panel">
+      <section className="sys-card">
+        <div className="hub-section-heading">
+          <div>
+            <h2>{tr("自检")}</h2>
+            <p className="field-help">{tr("自检只读取状态，不改动任何东西。")}</p>
+          </div>
+          <div className="hub-actions">
+            <button className="quiet-button" type="button" onClick={copyReport}>
+              {copiedReport ? <Check size={14} /> : <Copy size={14} />}
+              {copiedReport ? tr("已复制") : tr("复制诊断报告")}
+            </button>
+            <button className="quiet-button" type="button" disabled={doctorBusy} onClick={runDoctor}>
+              {doctorBusy ? <LoaderCircle size={14} className="spin" /> : <Play size={14} />}{tr("运行自检")}
+            </button>
+          </div>
         </div>
-        <div className="hub-intro-actions">
-          <select value={level} aria-label={tr("诊断日志")} onChange={e => { setLevel(e.target.value); load(e.target.value); }}>
+        {doctorError && <p className="hub-error" role="alert">{localizeBackendMessage(doctorError, tr)}</p>}
+        {checks && checks.length === 0 && <p className="field-help">{tr("暂无日志")}</p>}
+        {checks && checks.length > 0 && (
+          <dl className="hub-facts">
+            {checks.map(check => (
+              <React.Fragment key={check.id}>
+                <dt>
+                  <span className={`hub-badge ${check.state === "ok" ? "passed" : check.state === "fail" ? "failed" : check.state === "warn" ? "unknown" : ""}`}>{check.state}</span>
+                  {tr(doctorTitles[check.id] || check.id)}
+                </dt>
+                <dd>{check.detail}</dd>
+              </React.Fragment>
+            ))}
+          </dl>
+        )}
+      </section>
+
+      <section className="sys-card">
+        <div className="hub-section-heading">
+          <div>
+            <h2>{tr("诊断日志")}</h2>
+            <p className="field-help">{tr("管理中心最近的诊断记录，写入前已脱敏；保留 {0} 天。", retention || 14)}</p>
+          </div>
+          <button className="quiet-button" type="button" onClick={() => loadLogs()}>
+            <RefreshCw size={14} />{tr("刷新")}
+          </button>
+        </div>
+        <div className="proxy-toolbar">
+          <label className="proxy-search-box">
+            <Search size={14} aria-hidden="true" />
+            <input
+              aria-label={tr("搜索日志")}
+              placeholder={tr("搜索来源或日志内容")}
+              value={query}
+              onChange={e => setQuery(e.target.value)}
+            />
+            {query && (
+              <button type="button" className="icon-button proxy-search-clear" aria-label={tr("清空筛选")} onClick={() => setQuery("")}>
+                <X size={13} />
+              </button>
+            )}
+          </label>
+          <select aria-label={tr("筛选来源")} value={sourceFilter} onChange={e => setSourceFilter(e.target.value)}>
+            <option value="">{tr("全部来源")}</option>
+            {sources.map(src => <option key={src} value={src}>{src}</option>)}
+          </select>
+          <select aria-label={tr("诊断日志")} value={level} onChange={e => { setLevel(e.target.value); loadLogs(e.target.value); }}>
             <option value="">{tr("全部")}</option>
             <option value="warn">{tr("警告及以上")}</option>
             <option value="error">{tr("仅错误")}</option>
           </select>
-          <button className="quiet-button" type="button" onClick={() => load()}>{tr("刷新")}</button>
         </div>
-      </div>
-      {loading && <p role="status"><LoaderCircle size={16} className="spin" />{tr("正在读取…")}</p>}
-      {error && <p className="hub-error" role="alert">{error}</p>}
-      {!loading && !error && events.length === 0 && <p className="field-help">{tr("暂无日志")}</p>}
-      {events.length > 0 && (
-        <ul className="hub-log-list">
-          {events.map((event, index) => (
-            <li key={`${event.time}-${index}`}>
-              <span className={`hub-badge ${event.level === "error" ? "failed" : event.level === "warn" ? "unknown" : "passed"}`}>{event.level}</span>
-              <code>{event.time}</code>
-              <strong>{event.source}</strong>
-              <p>{event.message}</p>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+        {loading && <p role="status"><LoaderCircle size={16} className="spin" /> {tr("正在读取…")}</p>}
+        {logError && <p className="hub-error" role="alert">{localizeBackendMessage(logError, tr)}</p>}
+        {!loading && !logError && visibleEvents.length === 0 && <p className="field-help">{tr("暂无日志")}</p>}
+        {visibleEvents.length > 0 && (
+          <ul className="sys-log-list">
+            {visibleEvents.map((event, index) => (
+              <li key={`${event.time}-${index}`}>
+                <span className={`hub-badge ${event.level === "error" ? "failed" : event.level === "warn" ? "unknown" : "passed"}`}>{event.level}</span>
+                <time title={event.time}>{formatLogTime(event.time, lang)}</time>
+                <strong>{event.source}</strong>
+                <span className="sys-log-msg">{event.message}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
   );
 }
 
-export function SystemPage({ hub, onLanguage, active = true }) {
+// ---- SystemPage ----
+
+export function SystemPage({ hub, onLanguage, onHubChange, initialTab = "general", active = true }) {
   const tr = useTranslation();
-  const [error, setError] = useState("");
-  const [saving, setSaving] = useState(false);
-  const choose = async language => {
-    setSaving(true);
-    setError("");
-    try {
-      await onLanguage(await hubApi("/hub/language", { language }));
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setSaving(false);
-    }
+  const [tab, setTab] = useState(validTabs.has(initialTab) ? initialTab : "general");
+  useEffect(() => {
+    if (validTabs.has(initialTab)) setTab(initialTab);
+  }, [initialTab]);
+  const switchTab = id => {
+    setTab(id);
+    history.pushState(null, "", `#system/${id}`);
   };
   return (
     <div className="hub-panel">
-      <section className="hub-section">
-        <h2>{tr("界面语言")}</h2>
-        <label className="hub-field">
-          <span>{tr("界面语言")}</span>
-          <select value={hub.language} disabled={saving} onChange={e => choose(e.target.value)}>
-            <option value="system">{tr("跟随系统")}</option>
-            {languages.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
-          </select>
-        </label>
-        <p className="field-help">{tr("管理中心与 Cage 桌面应用使用同一个界面语言设置。")}</p>
-        {error && <p className="hub-error" role="alert">{error}</p>}
-      </section>
-      <section className="hub-section">
-        <h2>{tr("默认配置")}</h2>
-        <dl className="hub-facts">
-          <dt>Instances</dt><dd><code>{hub.global_config?.instances_root || hub.root}</code></dd>
-          <dt>Base</dt><dd><code>{hub.global_config?.base_profile || "—"}</code></dd>
-          <dt>Proxy</dt><dd><code>{hub.global_config?.proxy_profile || "—"}</code></dd>
-          <dt>RAM</dt><dd>{hub.default_memory_gib ?? "—"} GiB</dd>
-          <dt>CPU</dt><dd>{hub.default_cpus ?? "—"}</dd>
-        </dl>
-        <details className="hub-config-json">
-          <summary>JSON</summary>
-          <pre>{JSON.stringify(hub.global_config || {}, null, 2)}</pre>
-        </details>
-        <p className="field-help">Hub global paths and default compute resources.</p>
-      </section>
-      <BaseSection />
-      <MCPSection active={active} />
-      <DoctorSection />
-      <LogsSection active={active} />
-      <section className="hub-section">
-        <h2>{tr("关于")}</h2>
-        <dl className="hub-facts">
-          <dt>{tr("版本")}</dt><dd>{hub.version}</dd>
-          <dt>{tr("数据目录")}</dt><dd><code>{hub.root}</code></dd>
-          <dt>{tr("系统")}</dt><dd>{hub.platform}</dd>
-        </dl>
-        <p className="field-help">{tr("每个实例的虚拟机、指纹和登录状态互相独立；所有实例共用代理管理中的节点库和代理核心。")}</p>
-      </section>
+      <div role="tablist" aria-label={tr("系统设置")} className="proxy-tabs hub-tabs">
+        {tabs.map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} onClick={() => switchTab(id)}>{tr(label)}</button>
+        ))}
+      </div>
+      {tab === "general" && <GeneralTab hub={hub} onLanguage={onLanguage} onHubChange={onHubChange} />}
+      {tab === "base" && <BaseTab />}
+      {tab === "mcp" && <MCPTab hub={hub} onHubChange={onHubChange} active={active && tab === "mcp"} />}
+      {tab === "diagnostics" && <DiagnosticsTab hub={hub} active={active && tab === "diagnostics"} />}
     </div>
   );
 }

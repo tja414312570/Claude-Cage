@@ -69,6 +69,7 @@ export function InstanceSettingsPage({ id }) {
         resources: reply.resources,
       };
       setData({ ...reply, draft: next });
+      setRestartPending(Boolean(reply.restart_pending));
       setDraft(clone(next));
       setProxies(proxyStatus.proxies || []);
       if (!cloneName) setCloneName(`${reply.instance.name} 2`);
@@ -102,7 +103,6 @@ export function InstanceSettingsPage({ id }) {
         if (e.status === 409) {
           setLocked(e.payload?.holder || {});
           setError(e.message);
-          setTimeout(() => window.close(), 1800);
         }
       });
     }, 8000);
@@ -144,7 +144,9 @@ export function InstanceSettingsPage({ id }) {
     setError("");
     setNotice("");
     try {
-      const reply = await hubApi(`/instances/${id}/settings`, draft, "PUT");
+      const reply = await hubApi(`/instances/${id}/settings`, {
+        ...draft, session: session.current, revision: data.instance.settings_revision,
+      }, "PUT");
       setRestartPending(Boolean(reply.restart_pending));
       if (restart && reply.restart_pending) {
         const action = await hubApi("/instances", { action: "restart", instance: id });

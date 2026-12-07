@@ -45,6 +45,13 @@ func TestBaseRevisionCanBeActivatedAndPinsNewInstances(t *testing.T) {
 	if err != nil || string(data) != "template-disk" {
 		t.Fatalf("revision disk = %q, %v", data, err)
 	}
+	if err := os.WriteFile(filepath.Join(home, "disk"), []byte("changed-builder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(filepath.Join(revisionDir, "state", "lima", "base", "disk"))
+	if err != nil || string(data) != "template-disk" {
+		t.Fatalf("published revision changed with the builder disk: %q %v", data, err)
+	}
 	versions, err := s.baseVersions()
 	if err != nil || len(versions) != 1 || !versions[0].Ready || versions[0].Active {
 		t.Fatalf("versions before activation = %+v, %v", versions, err)
@@ -120,7 +127,12 @@ func TestPinnedTemplateIsNotMovedByDefaultRollback(t *testing.T) {
 	}
 	pinnedPointer, _, _ := cage.SharedBase(s.Instances.Profile(pinned))
 	defaultPointer, _, _ := cage.SharedBase(s.Instances.Profile(defaulted))
-	if pinnedPointer != firstDir || defaultPointer != secondDir {
-		t.Fatalf("pointers pinned=%q default=%q, want %q and %q", pinnedPointer, defaultPointer, firstDir, secondDir)
+	future, err := s.Instances.Create("future", "0000000a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	futurePointer, _, _ := cage.SharedBase(s.Instances.Profile(future))
+	if pinnedPointer != firstDir || defaultPointer != firstDir || futurePointer != secondDir {
+		t.Fatalf("rollback moved existing profiles or failed to change the new default: %q / %q / %q", pinnedPointer, defaultPointer, futurePointer)
 	}
 }

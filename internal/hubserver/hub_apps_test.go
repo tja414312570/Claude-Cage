@@ -247,3 +247,58 @@ func jsonEscape(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b[1 : len(b)-1])
 }
+
+func TestAppsPermissionsAndRunCleanupEndpoints(t *testing.T) {
+	s, _ := testServer(t)
+	s.Apps = apps.New(context.Background(), s.Root, s.Instances, func(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{}`), nil
+	}, apps.InProcessLauncher)
+
+	w := do(s, "POST", "/api/apps", `{"action":"install","name":"douyin-browse"}`, true)
+	if w.Code != 200 {
+		t.Fatalf("install %d %s", w.Code, w.Body)
+	}
+	// Grant only instances.read out of [instances.read, browser.control, ai]
+	w = do(s, "POST", "/api/apps", `{"action":"permissions","name":"douyin-browse","permissions":["instances.read"],"network":[]}`, true)
+	if w.Code != 200 {
+		t.Fatalf("permissions %d %s", w.Code, w.Body)
+	}
+	var view apps.AppView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if !view.Granted || !view.Enabled || len(view.GrantedPermissions) != 1 || view.GrantedPermissions[0] != "instances.read" {
+		t.Fatalf("unexpected permissions view: %+v", view)
+	}
+
+	// Run once and verify delete & clear run endpoints.
+	w = do(s, "POST", "/api/apps/run", `{"name":"douyin-browse","action":"browse","inputs":{"seconds":1}}`, true)
+	if w.Code != 200 {
+		t.Fatalf("run %d %s", w.Code, w.Body)
+	}
+	var run apps.Run
+	_ = json.Unmarshal(w.Body.Bytes(), &run)
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		wd := do(s, "GET", "/api/apps/runs/"+run.ID+"?after=0", "", true)
+		var detail apps.RunDetail
+		_ = json.Unmarshal(wd.Body.Bytes(), &detail)
+		if detail.State != apps.StateRunning {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if w = do(s, "DELETE", "/api/apps/runs/"+run.ID, "", true); w.Code != 200 {
+		t.Fatalf("delete run %d %s", w.Code, w.Body)
+	}
+	if w = do(s, "POST", "/api/apps/runs/clear", `{}`, true); w.Code != 200 {
+		t.Fatalf("clear runs %d %s", w.Code, w.Body)
+	}
+	// Scope & status-bar endpoints
+	if w = do(s, "POST", "/api/apps", `{"action":"scope","name":"douyin-browse","scope":{"mode":"selected","instances":["inst-1"]}}`, true); w.Code != 200 || !strings.Contains(w.Body.String(), `"selected"`) {
+		t.Fatalf("scope %d %s", w.Code, w.Body)
+	}
+	if w = do(s, "GET", "/api/apps/status-bar", "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"items"`) {
+		t.Fatalf("status-bar %d %s", w.Code, w.Body)
+	}
+}

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  browserTabCloseTargets,
   isClientProjectPath,
   mergeBrowserTabs,
   mergeTabs,
@@ -11,6 +12,18 @@ import {
   tabName,
   togglePinnedProject,
 } from "./workspace-state.mjs";
+
+test("browser bulk close follows the displayed order and keeps pinned tabs and terminals", () => {
+  const tabs = ["left", "keep", "pinned", "right", "terminal"].map(id => ({ id, kind: id === "terminal" ? "terminal" : "web" }));
+  const saved = { pinned: { pinned: true } };
+  const ids = (keepID, afterOnly) => browserTabCloseTargets(tabs, saved, keepID, afterOnly).map(tab => tab.id);
+  assert.deepEqual(ids("keep", false), ["left", "right"]);
+  assert.deepEqual(ids("keep", true), ["right"]);
+  assert.deepEqual(browserTabCloseTargets([...tabs].reverse(), saved, "keep", true).map(tab => tab.id), ["left"]);
+  assert.deepEqual(ids("right", true), []);
+  assert.deepEqual(ids("missing", false), []);
+  assert.deepEqual(ids("terminal", false), []);
+});
 
 test("tabName translates the default Claude sign-in title and preserves custom titles", () => {
   const title = "Claude 账号登录";
