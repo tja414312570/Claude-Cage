@@ -20,9 +20,10 @@
 .app-menu-search input { width: 220px; min-width: 0; padding: 7px 10px 7px 30px; border: 1px solid var(--line); border-radius: 9px; background: var(--input); color: var(--ink); font-size: 13px; }
 .app-menu-search input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
-.app-menu-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 12px; border: 1px solid var(--line-subtle); border-radius: 12px; background: color-mix(in srgb, var(--ink) 1.5%, transparent); }
-.app-menu-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
-.app-menu-filter select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--input); color: var(--ink); font-size: 12px; }
+.app-menu-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 12px; border: 1px solid var(--line-subtle); border-radius: 12px; background: color-mix(in srgb, var(--ink) 1.5%, var(--paper)); }
+.app-menu-filter { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.app-menu-filter > span { white-space: nowrap; flex-shrink: 0; }
+.app-menu-filter select { flex: 0 0 auto; width: auto; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--input); color: var(--ink); font-size: 12px; }
 .app-menu-filter select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
 .app-menu-status { margin: 0; color: var(--muted); }
@@ -33,20 +34,20 @@
    columns, and right action column fixed while panning. */
 .app-menu-table-wrap { min-height: 280px; max-height: calc(100vh - 250px); overflow: auto; border: 1px solid var(--line); border-radius: 14px; background: var(--paper); box-shadow: 0 1px 2px rgb(0 0 0 / 2.5%); }
 .app-menu-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
-.app-menu-table th, .app-menu-table td { text-align: start; padding: 9px 12px; border-bottom: 1px solid var(--line-subtle); white-space: nowrap; vertical-align: middle; }
-.app-menu-table thead th { position: sticky; top: 0; z-index: 2; background: color-mix(in srgb, var(--paper) 94%, var(--ink) 2%); color: var(--muted); font-size: 12px; font-weight: 600; }
+.app-menu-table th, .app-menu-table td { text-align: start; padding: 8px 10px; border-bottom: 1px solid var(--line-subtle); white-space: nowrap; vertical-align: middle; }
+.app-menu-table thead th { position: sticky; top: 0; z-index: 2; background: color-mix(in srgb, var(--paper) 95%, var(--ink) 5%); color: var(--muted); font-size: 12px; font-weight: 600; }
 
-.app-menu-check-col { width: 38px; min-width: 38px; text-align: center !important; padding: 9px 8px !important; }
+.app-menu-check-col { width: 36px; min-width: 36px; text-align: center !important; padding: 8px 6px !important; }
 .app-menu-check-col input { accent-color: var(--accent); cursor: pointer; }
 .app-menu-table th:first-child, .app-menu-table td:first-child { position: sticky; left: 0; z-index: 2; background: inherit; }
-.app-menu-table thead th:first-child { z-index: 4; background: color-mix(in srgb, var(--paper) 94%, var(--ink) 2%); }
-.app-menu-table th:nth-child(2), .app-menu-table td:nth-child(2) { position: sticky; left: 38px; z-index: 2; background: inherit; box-shadow: 1px 0 0 var(--line-subtle); }
-.app-menu-table thead th:nth-child(2) { z-index: 4; background: color-mix(in srgb, var(--paper) 94%, var(--ink) 2%); }
-.app-menu-actions-col { position: sticky; right: 0; z-index: 2; background: inherit; width: 92px; text-align: end !important; box-shadow: -1px 0 0 var(--line-subtle); }
-.app-menu-table thead th.app-menu-actions-col { z-index: 4; background: color-mix(in srgb, var(--paper) 94%, var(--ink) 2%); }
+.app-menu-table thead th:first-child { z-index: 4; background: color-mix(in srgb, var(--paper) 95%, var(--ink) 5%); }
+.app-menu-table th:nth-child(2), .app-menu-table td:nth-child(2) { position: sticky; left: 36px; z-index: 2; background: inherit; box-shadow: 1px 0 0 var(--line-subtle); }
+.app-menu-table thead th:nth-child(2) { z-index: 4; background: color-mix(in srgb, var(--paper) 95%, var(--ink) 5%); }
+.app-menu-actions-col { position: sticky; right: 0; z-index: 2; background: inherit; width: 88px; text-align: end !important; box-shadow: -1px 0 0 var(--line-subtle); }
+.app-menu-table thead th.app-menu-actions-col { z-index: 4; background: color-mix(in srgb, var(--paper) 95%, var(--ink) 5%); }
 
 .app-menu-table tbody tr { background: var(--paper); cursor: pointer; }
-.app-menu-table tbody tr:hover { background: color-mix(in srgb, var(--ink) 2.5%, transparent); }
+.app-menu-table tbody tr:hover { background: color-mix(in srgb, var(--ink) 2.5%, var(--paper)); }
 .app-menu-table tbody tr.is-selected { background: color-mix(in srgb, var(--accent) 6%, var(--paper)); }
 .app-menu-table tbody tr:last-child td { border-bottom: 0; }
 
