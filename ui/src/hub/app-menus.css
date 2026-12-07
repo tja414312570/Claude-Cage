@@ -129,10 +129,10 @@
 .app-action-heading { min-width: 0; }
 .app-action-heading h2 { font-size: 17px; }
 .app-action-description { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
-.app-action-tabs { display: flex; gap: 6px; padding: 10px 22px 0; border-bottom: 1px solid var(--line); }
-.app-action-tab { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; cursor: pointer; }
+.app-action-tabs { display: inline-flex; align-items: center; gap: 2px; margin: 14px 22px 0; padding: 3px; border: 1px solid var(--line-subtle); border-radius: 10px; background: color-mix(in srgb, var(--ink) 4%, var(--paper)); align-self: flex-start; }
+.app-action-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 6px 14px; min-height: 30px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; line-height: 1; cursor: pointer; transition: background 0.14s, color 0.14s, border-color 0.14s, box-shadow 0.14s; }
 .app-action-tab:hover:not(:disabled) { color: var(--ink); }
-.app-action-tab.active { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+.app-action-tab.active { background: var(--paper); color: var(--ink); border-color: var(--line-subtle); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06); }
 .app-action-error { margin: 0; padding: 12px 22px 0; }
 .app-action-form { display: flex; flex-direction: column; min-height: 0; }
 .app-action-body { display: flex; flex-direction: column; gap: 14px; padding: 18px 22px; overflow: auto; }
