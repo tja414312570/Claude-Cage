@@ -173,6 +173,16 @@ function Cell({ column, value, inDrawer = false }) {
       ? <span className="app-menu-bool" title={tr("是")}><Check size={14} aria-hidden="true" /></span>
       : <span className="app-menu-bool off" title={tr("否")}><X size={14} aria-hidden="true" /></span>;
   }
+  if (column.tone === "danger") {
+    const label = String(value);
+    if (label === "无") return <span className="app-menu-muted">{tr("无")}</span>;
+    return (
+      <span className="app-menu-danger-pill" title={label}>
+        <AlertTriangle size={12} aria-hidden="true" />
+        <span>{label}</span>
+      </span>
+    );
+  }
   if (column.kind === "datetime") {
     const time = formatDateTime(value);
     return time ? <time className="app-menu-time" dateTime={String(value)} title={time.title}>{time.text}</time> : <span className="app-menu-text">{String(value)}</span>;
@@ -300,43 +310,141 @@ function primaryKeyOf(column, record) {
   return text.toLowerCase();
 }
 
-function parseJSONImportText(rawText, columns) {
-  const trimmed = String(rawText || "").trim();
-  if (!trimmed) return { items: [], errorKey: "" };
-  let parsed;
-  try {
-    parsed = JSON.parse(trimmed);
-  } catch {
-    return { items: [], errorKey: "JSON 格式无效" };
+function normalizeImportValue(col, rawVal) {
+  if (rawVal === undefined || rawVal === null) return undefined;
+  if (col.kind === "bool") {
+    if (typeof rawVal === "boolean") return rawVal;
+    const low = String(rawVal).trim().toLowerCase();
+    if (!low || low === "—" || low === "-") return undefined;
+    if (low === "true" || low === "是" || low === "1" || low === "yes") return true;
+    if (low === "false" || low === "否" || low === "0" || low === "no") return false;
+    return undefined;
   }
-  let list = null;
-  if (Array.isArray(parsed)) {
-    list = parsed;
-  } else if (parsed && typeof parsed === "object") {
-    if (Array.isArray(parsed.records)) list = parsed.records;
-    else if (Array.isArray(parsed.accounts)) list = parsed.accounts;
-    else if (Array.isArray(parsed.items)) list = parsed.items;
-    else list = [parsed];
+  if (typeof rawVal === "string") {
+    if (rawVal === "" || rawVal.trim() === "—") return undefined;
+    if (col.suffix && rawVal.endsWith(col.suffix)) {
+      return rawVal.slice(0, -col.suffix.length);
+    }
+    return rawVal;
   }
-  if (!list) return { items: [], errorKey: "JSON 格式无效" };
-  const byKey = new Map(columns.map(c => [c.key, c]));
-  const items = [];
-  for (const raw of list) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const cleaned = {};
-    for (const [k, v] of Object.entries(raw)) {
-      const col = byKey.get(k);
-      if (!col || v === undefined || v === null) continue;
-      if (col.kind === "bool" && typeof v === "string" && !v.trim()) continue;
-      if (col.suffix && typeof v === "string" && v.endsWith(col.suffix)) {
-        cleaned[k] = v.slice(0, -col.suffix.length);
+  return rawVal;
+}
+
+function buildColumnLookup(columns, tr) {
+  const byExact = new Map();
+  const byLower = new Map();
+  for (const col of columns) {
+    const names = [col.key, col.title, tr(col.title)].filter(Boolean);
+    for (const name of names) {
+      if (!byExact.has(name)) byExact.set(name, col);
+      const low = String(name).trim().toLowerCase();
+      if (low && !byLower.has(low)) byLower.set(low, col);
+    }
+  }
+  return name => byExact.get(name) || byLower.get(String(name || "").trim().toLowerCase()) || null;
+}
+
+function parseCSVRows(rawText) {
+  const text = String(rawText || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === "\"") {
+        if (text[i + 1] === "\"") {
+          cell += "\"";
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
       } else {
-        cleaned[k] = v;
+        cell += ch;
       }
+      continue;
+    }
+    if (ch === "\"") {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") i += 1;
+      row.push(cell);
+      if (row.some(v => v !== "")) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell);
+  if (inQuotes) return { rows: [], unclosedQuote: true };
+  if (row.some(v => v !== "")) rows.push(row);
+  return { rows, unclosedQuote: false };
+}
+
+function parseFileImportText(rawText, columns, fileName = "", tr = s => s) {
+  const trimmed = String(rawText || "").replace(/^\uFEFF/, "").trim();
+  if (!trimmed) return { items: [], errorKey: "" };
+  const lookup = buildColumnLookup(columns, tr);
+  const looksJSON = fileName.toLowerCase().endsWith(".json") || trimmed.startsWith("[") || trimmed.startsWith("{");
+  if (looksJSON) {
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { items: [], errorKey: "文件格式无效" };
+    }
+    let list = null;
+    if (Array.isArray(parsed)) {
+      list = parsed;
+    } else if (parsed && typeof parsed === "object") {
+      if (Array.isArray(parsed.records)) list = parsed.records;
+      else if (Array.isArray(parsed.accounts)) list = parsed.accounts;
+      else if (Array.isArray(parsed.items)) list = parsed.items;
+      else list = [parsed];
+    }
+    if (!list) return { items: [], errorKey: "文件格式无效" };
+    const byKey = new Map(columns.map(c => [c.key, c]));
+    const items = [];
+    for (const raw of list) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const cleaned = {};
+      for (const [k, v] of Object.entries(raw)) {
+        const col = byKey.get(k) || lookup(k);
+        if (!col) continue;
+        const normalized = normalizeImportValue(col, v);
+        if (normalized !== undefined) cleaned[col.key] = normalized;
+      }
+      if (Object.keys(cleaned).length > 0) items.push(cleaned);
+    }
+    if (items.length === 0) return { items: [], errorKey: "未在文件中找到有效记录" };
+    return { items, errorKey: "" };
+  }
+
+  const { rows, unclosedQuote } = parseCSVRows(trimmed);
+  if (unclosedQuote || rows.length < 2) {
+    return { items: [], errorKey: "文件格式无效" };
+  }
+  const headerCols = rows[0].map(h => lookup(h));
+  if (!headerCols.some(Boolean)) {
+    return { items: [], errorKey: "未在文件中找到有效记录" };
+  }
+  const items = [];
+  for (let r = 1; r < rows.length; r += 1) {
+    const cleaned = {};
+    for (let c = 0; c < headerCols.length; c += 1) {
+      const col = headerCols[c];
+      if (!col) continue;
+      const normalized = normalizeImportValue(col, rows[r][c] ?? "");
+      if (normalized !== undefined) cleaned[col.key] = normalized;
     }
     if (Object.keys(cleaned).length > 0) items.push(cleaned);
   }
-  if (items.length === 0) return { items: [], errorKey: "未在 JSON 中找到有效记录" };
+  if (items.length === 0) return { items: [], errorKey: "未在文件中找到有效记录" };
   return { items, errorKey: "" };
 }
 
@@ -489,20 +597,14 @@ function RecordDrawer({ columns, mode, values, onChange, onSubmit, onClose, busy
   );
 }
 
-function ImportJSONDialog({ columns, primaryColumn, existingRecords, onImport, onClose, busy, error }) {
+function FileImportForm({ columns, primaryColumn, existingRecords, onImport, onClose, busy }) {
   const tr = useTranslation();
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState("");
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const fileRef = useRef(null);
 
-  useEffect(() => {
-    const close = event => { if (event.key === "Escape" && !busy) onClose(); };
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [onClose, busy]);
-
-  const parsed = useMemo(() => parseJSONImportText(text, columns), [text, columns]);
+  const parsed = useMemo(() => parseFileImportText(text, columns, fileName, tr), [text, columns, fileName, tr]);
   const existingKeys = useMemo(() => {
     const set = new Set();
     if (!primaryColumn) return set;
@@ -539,63 +641,84 @@ function ImportJSONDialog({ columns, primaryColumn, existingRecords, onImport, o
   };
 
   return (
+    <form className="app-action-form" onSubmit={submit}>
+      <div className="app-action-body">
+        <p className="field-help app-menu-import-hint">{tr("支持上传或粘贴 JSON / CSV 文件（CSV 可直接导入本页导出的文件）")}</p>
+        <div className="app-menu-json-file-row">
+          <input ref={fileRef} type="file" accept=".json,.csv,application/json,text/csv" hidden onChange={e => handleFile(e.target.files?.[0])} />
+          <button type="button" className="quiet-button" disabled={busy} onClick={() => fileRef.current?.click()}>
+            <FileUp size={14} />{tr("选择文件 (JSON / CSV)")}
+          </button>
+          {fileName && <span className="app-menu-source">{fileName}</span>}
+        </div>
+        <div className="hub-field">
+          <textarea
+            className="app-menu-json-input"
+            rows={8}
+            value={text}
+            disabled={busy}
+            placeholder={'[{"username": "alice@proton.me", "password": "..."}]'}
+            onChange={e => { setText(e.target.value); if (fileName && !e.target.value.trim()) setFileName(""); }}
+          />
+        </div>
+        {primaryColumn && (
+          <label className="app-menu-field inline">
+            <span>{tr("跳过重复记录")}</span>
+            <input type="checkbox" checked={skipDuplicates} disabled={busy} onChange={e => setSkipDuplicates(e.target.checked)} />
+          </label>
+        )}
+        {text.trim() && parsed.errorKey && (
+          <p className="hub-error" role="alert">{tr(parsed.errorKey)}</p>
+        )}
+        {parsed.items.length > 0 && (
+          <p className="field-help">{tr("解析到 {0} 条记录（新增 {1} 条）", parsed.items.length, candidates.length)}</p>
+        )}
+      </div>
+      <footer className="app-action-footer">
+        <button type="button" className="quiet-button" disabled={busy} onClick={onClose}>{tr("取消")}</button>
+        <button type="submit" className="primary" disabled={busy || candidates.length === 0}>
+          <FileUp size={14} />{tr("确认导入")}
+        </button>
+      </footer>
+    </form>
+  );
+}
+
+function FileImportDialog({ columns, primaryColumn, existingRecords, onImport, onClose, busy, error }) {
+  const tr = useTranslation();
+  useEffect(() => {
+    const close = event => { if (event.key === "Escape" && !busy) onClose(); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [onClose, busy]);
+
+  return (
     <div className="app-menu-dialog-backdrop" onMouseDown={e => { if (!busy && e.target === e.currentTarget) onClose(); }}>
-      <section className="app-menu-dialog app-action-dialog" role="dialog" aria-modal="true" aria-label={tr("导入 JSON")}>
+      <section className="app-menu-dialog app-action-dialog" role="dialog" aria-modal="true" aria-label={tr("从文件导入")}>
         <header className="app-menu-dialog-header">
           <div className="app-action-heading">
-            <h2>{tr("导入 JSON")}</h2>
-            <p className="app-action-description">{tr("粘贴或拖入 JSON 数据（支持对象数组、[...records] 或单个对象）")}</p>
+            <h2>{tr("从文件导入")}</h2>
           </div>
           <button type="button" className="icon-button" disabled={busy} aria-label={tr("关闭")} title={tr("关闭")} onClick={onClose}><X size={18} /></button>
         </header>
         {error && <p className="hub-error app-action-error" role="alert">{error}</p>}
-        <form className="app-action-form" onSubmit={submit}>
-          <div className="app-action-body">
-            <div className="app-menu-json-file-row">
-              <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={e => handleFile(e.target.files?.[0])} />
-              <button type="button" className="quiet-button" disabled={busy} onClick={() => fileRef.current?.click()}>
-                <FileUp size={14} />{tr("选择 JSON 文件")}
-              </button>
-              {fileName && <span className="app-menu-source">{fileName}</span>}
-            </div>
-            <div className="hub-field">
-              <textarea
-                className="app-menu-json-input"
-                rows={9}
-                value={text}
-                disabled={busy}
-                placeholder='[{"username": "alice@proton.me", "password": "..."}]'
-                onChange={e => setText(e.target.value)}
-              />
-            </div>
-            {primaryColumn && (
-              <label className="app-menu-field inline">
-                <span>{tr("跳过重复记录")}</span>
-                <input type="checkbox" checked={skipDuplicates} disabled={busy} onChange={e => setSkipDuplicates(e.target.checked)} />
-              </label>
-            )}
-            {text.trim() && parsed.errorKey && (
-              <p className="hub-error" role="alert">{tr(parsed.errorKey)}</p>
-            )}
-            {parsed.items.length > 0 && (
-              <p className="field-help">{tr("解析到 {0} 条记录（新增 {1} 条）", parsed.items.length, candidates.length)}</p>
-            )}
-          </div>
-          <footer className="app-action-footer">
-            <button type="button" className="quiet-button" disabled={busy} onClick={onClose}>{tr("取消")}</button>
-            <button type="submit" className="primary" disabled={busy || candidates.length === 0}>
-              <FileUp size={14} />{tr("确认导入")}
-            </button>
-          </footer>
-        </form>
+        <FileImportForm
+          columns={columns}
+          primaryColumn={primaryColumn}
+          existingRecords={existingRecords}
+          onImport={onImport}
+          onClose={onClose}
+          busy={busy}
+        />
       </section>
     </div>
   );
 }
 
 // MenuActionDialog runs one of the app's own actions from the menu's toolbar or batch bar.
-function MenuActionDialog({ app, action, initialValues = null, onClose, onFinished }) {
+function MenuActionDialog({ app, action, initialValues = null, fileImport = null, onClose, onFinished }) {
   const tr = useTranslation();
+  const [mode, setMode] = useState("manual");
   const [values, setValues] = useState(() => ({
     ...Object.fromEntries((action.inputs || []).filter(i => i.default !== undefined).map(i => [i.id, i.default])),
     ...(initialValues || {}),
@@ -606,6 +729,11 @@ function MenuActionDialog({ app, action, initialValues = null, onClose, onFinish
   const [run, setRun] = useState(null);
   const finishedRef = useRef(onFinished);
   useEffect(() => { finishedRef.current = onFinished; }, [onFinished]);
+  useEffect(() => {
+    const close = event => { if (event.key === "Escape" && !busy && !fileImport?.busy && !runId) onClose(); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [onClose, busy, fileImport, runId]);
   useEffect(() => {
     if (!(action.inputs || []).some(i => i.type === "instances")) return;
     hubApi("/instances").then(r => setInstances(r.instances || r || [])).catch(() => setInstances([]));
@@ -663,13 +791,15 @@ function MenuActionDialog({ app, action, initialValues = null, onClose, onFinish
     return () => { live = false; clearTimeout(timer); };
   }, [runId]);
   const running = Boolean(runId) && (!run || run.state === "running");
+  const canSwitchFile = Boolean(fileImport) && !running && !run;
+  const shownError = mode === "file" ? (fileImport?.error || "") : error;
   const toBackground = () => {
     if (runId) addBackgroundRun({ app, action: action.action, runId, title: appInfo?.title || action.title, actionTitle: action.title, window: appInfo?.actions?.find(a => a.id === action.action)?.window || null });
     onClose();
   };
   return (
     <div className="app-menu-dialog-backdrop" onMouseDown={event => {
-      if (event.target === event.currentTarget && !runId) onClose();
+      if (event.target === event.currentTarget && !runId && !busy && !fileImport?.busy) onClose();
     }}>
       <section className="app-menu-dialog app-action-dialog" role="dialog" aria-modal="true" aria-label={tr(action.title)}>
         <header className="app-menu-dialog-header">
@@ -677,9 +807,21 @@ function MenuActionDialog({ app, action, initialValues = null, onClose, onFinish
             <h2>{tr(action.title)}</h2>
             {description && <p className="app-action-description">{tr(description)}</p>}
           </div>
-          <button type="button" className="icon-button" aria-label={tr("关闭")} title={tr("关闭")} onClick={running ? toBackground : onClose}><X size={18} /></button>
+          <button type="button" className="icon-button" disabled={busy || Boolean(fileImport?.busy)} aria-label={tr("关闭")} title={tr("关闭")} onClick={running ? toBackground : onClose}><X size={18} /></button>
         </header>
-        {error && <p className="hub-error app-action-error" role="alert">{error}</p>}
+        {canSwitchFile && (
+          <div className="app-action-tabs" role="tablist">
+            <button type="button" role="tab" aria-selected={mode === "manual"} className={`app-action-tab${mode === "manual" ? " active" : ""}`}
+              disabled={busy || Boolean(fileImport?.busy)} onClick={() => setMode("manual")}>
+              {tr("手动填写")}
+            </button>
+            <button type="button" role="tab" aria-selected={mode === "file"} className={`app-action-tab${mode === "file" ? " active" : ""}`}
+              disabled={busy || Boolean(fileImport?.busy)} onClick={() => setMode("file")}>
+              <FileUp size={13} aria-hidden="true" />{tr("从文件导入")}
+            </button>
+          </div>
+        )}
+        {shownError && <p className="hub-error app-action-error" role="alert">{shownError}</p>}
         {running
           ? (
             <>
@@ -716,22 +858,33 @@ function MenuActionDialog({ app, action, initialValues = null, onClose, onFinish
                 </footer>
               </>
             )
-            : (
-              <form className="app-action-form" onSubmit={start}>
-                {(action.inputs || []).length > 0 && (
-                  <div className="app-action-body">
-                    {(action.inputs || []).map(input => (
-                      <InputField key={input.id} input={input} value={values[input.id]} instances={instances}
-                        onChange={v => setValues(current => ({ ...current, [input.id]: v }))} />
-                    ))}
-                  </div>
-                )}
-                <footer className="app-action-footer">
-                  <button className="quiet-button" type="button" onClick={onClose}>{tr("取消")}</button>
-                  <button className="primary" type="submit" disabled={busy}><ActionIcon name={action.icon} size={14} />{tr("开始运行")}</button>
-                </footer>
-              </form>
-            )}
+            : mode === "file" && fileImport
+              ? (
+                <FileImportForm
+                  columns={fileImport.columns}
+                  primaryColumn={fileImport.primaryColumn}
+                  existingRecords={fileImport.existingRecords}
+                  onImport={fileImport.onImport}
+                  onClose={onClose}
+                  busy={fileImport.busy}
+                />
+              )
+              : (
+                <form className="app-action-form" onSubmit={start}>
+                  {(action.inputs || []).length > 0 && (
+                    <div className="app-action-body">
+                      {(action.inputs || []).map(input => (
+                        <InputField key={input.id} input={input} value={values[input.id]} instances={instances}
+                          onChange={v => setValues(current => ({ ...current, [input.id]: v }))} />
+                      ))}
+                    </div>
+                  )}
+                  <footer className="app-action-footer">
+                    <button className="quiet-button" type="button" onClick={onClose}>{tr("取消")}</button>
+                    <button className="primary" type="submit" disabled={busy}><ActionIcon name={action.icon} size={14} />{tr("开始运行")}</button>
+                  </footer>
+                </form>
+              )}
       </section>
     </div>
   );
@@ -794,6 +947,7 @@ export function AppMenuPage({ app, menu, active = true }) {
   const filterColumns = useMemo(() => columns.filter(c => c.filterable), [columns]);
   const toolbarActions = useMemo(() => (state.data?.view.actions || []).filter(a => a.scope !== "batch"), [state.data]);
   const batchActions = useMemo(() => (state.data?.view.actions || []).filter(a => a.scope === "batch"), [state.data]);
+  const hasMergedFileImport = useMemo(() => toolbarActions.some(a => a.file_import), [toolbarActions]);
   const primaryColumn = visible[0] || columns[0] || null;
 
   const filterOptions = useMemo(() => {
@@ -801,11 +955,20 @@ export function AppMenuPage({ app, menu, active = true }) {
     const out = {};
     for (const c of filterColumns) {
       if (c.kind === "bool") continue;
-      const values = new Set();
+      const declared = Array.isArray(c.filter_options)
+        ? c.filter_options.map(v => String(v).trim()).filter(Boolean)
+        : [];
+      const declaredSet = new Set(declared);
+      const extra = new Set();
       for (const r of records) {
-        if (!isEmpty(r[c.key])) values.add(String(r[c.key]));
+        if (isEmpty(r[c.key])) continue;
+        const val = String(r[c.key]);
+        if (!declaredSet.has(val)) extra.add(val);
       }
-      out[c.key] = [...values].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+      out[c.key] = [
+        ...declared,
+        ...[...extra].sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" })),
+      ];
     }
     return out;
   }, [filterColumns, state.data]);
@@ -813,10 +976,10 @@ export function AppMenuPage({ app, menu, active = true }) {
   const summaryStats = useMemo(() => {
     const records = state.data?.records || [];
     return filterColumns
-      .filter(c => c.kind === "bool")
+      .filter(c => c.kind === "bool" || c.tone === "danger")
       .map(c => ({
         column: c,
-        count: records.filter(r => r[c.key] === true).length,
+        count: records.filter(r => (c.kind === "bool" ? r[c.key] === true : !isEmpty(r[c.key]) && String(r[c.key]) !== "无")).length,
       }))
       .filter(item => item.column.tone !== "danger" || item.count > 0);
   }, [filterColumns, state.data]);
@@ -910,9 +1073,9 @@ export function AppMenuPage({ app, menu, active = true }) {
     }
   };
 
-  const submitJSONImport = async items => {
+  const submitFileImport = async items => {
     if (!state.data || !items.length) return;
-    if (await act({ action: "insert-many", revision: state.data.revision, items }, () => setImportOpen(false))) {
+    if (await act({ action: "insert-many", revision: state.data.revision, items }, () => { setImportOpen(false); setActionModal(null); })) {
       setNotice(tr("已导入 {0} 条记录。", items.length));
     }
   };
@@ -1022,16 +1185,20 @@ export function AppMenuPage({ app, menu, active = true }) {
         <div className="app-menu-actions">
           {toolbarActions.map(item => (
             <button key={item.id} type="button" className={item.primary ? "primary" : "quiet-button"} disabled={locked}
-              onClick={() => setActionModal({ action: item, initialValues: null })}>
+              onClick={() => { setError(""); setActionModal({ action: item, initialValues: null }); }}>
               <ActionIcon name={item.icon} size={14} />{tr(item.title)}
             </button>
           ))}
-          <button type="button" className="quiet-button" disabled={locked} onClick={() => { setError(""); setImportOpen(true); }}>
-            <FileUp size={14} />{tr("导入 JSON")}
-          </button>
-          <button type="button" className="quiet-button" disabled={locked} onClick={openAddDrawer}>
-            <Plus size={14} />{tr("添加")}
-          </button>
+          {!hasMergedFileImport && (
+            <button type="button" className="quiet-button" disabled={locked} onClick={() => { setError(""); setImportOpen(true); }}>
+              <FileUp size={14} />{tr("从文件导入")}
+            </button>
+          )}
+          {data.view.creatable !== false && (
+            <button type="button" className="quiet-button" disabled={locked} onClick={openAddDrawer}>
+              <Plus size={14} />{tr("添加")}
+            </button>
+          )}
           <button type="button" className="icon-button" onClick={load} aria-label={tr("刷新")} title={tr("刷新")}><RefreshCw size={16} /></button>
         </div>
       </div>
@@ -1039,7 +1206,7 @@ export function AppMenuPage({ app, menu, active = true }) {
       {data.refreshing && <p className="hub-notice" role="status">{tr("正在检测…")}</p>}
       {data.refresh_error && <p className="hub-error" role="alert">{localizeBackendMessage(data.refresh_error, tr)}</p>}
       {notice && <p className="hub-notice" role="status">{notice}</p>}
-      {error && !drawer && !importOpen && <p className="hub-error" role="alert">{error}</p>}
+      {error && !drawer && !importOpen && !actionModal?.action?.file_import && <p className="hub-error" role="alert">{error}</p>}
 
       {/* Tier 2: Unified Table Control Bar (Search/Filter/Export <-> Batch Actions in place) */}
       {(total > 0 || selected.size > 0) && (
@@ -1234,11 +1401,11 @@ export function AppMenuPage({ app, menu, active = true }) {
       )}
 
       {importOpen && (
-        <ImportJSONDialog
+        <FileImportDialog
           columns={columns}
           primaryColumn={primaryColumn}
           existingRecords={data.records}
-          onImport={submitJSONImport}
+          onImport={submitFileImport}
           onClose={() => setImportOpen(false)}
           busy={busy}
           error={error}
@@ -1250,6 +1417,14 @@ export function AppMenuPage({ app, menu, active = true }) {
           app={app}
           action={actionModal.action}
           initialValues={actionModal.initialValues}
+          fileImport={actionModal.action.file_import ? {
+            columns,
+            primaryColumn,
+            existingRecords: data.records,
+            onImport: submitFileImport,
+            busy,
+            error,
+          } : null}
           onClose={() => setActionModal(null)}
           onFinished={load}
         />

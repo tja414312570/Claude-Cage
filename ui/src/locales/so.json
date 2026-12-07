@@ -4612,5 +4612,12 @@
   "，登录后会在这里出现。": ", waxay ka muuqan doontaa halkan ka dib markaad gasho.",
   "：发现": ": waxaa la helay",
   "；": "; ",
-  "；可在来源下查看跳过原因": "; sababaha laga booday waxaad ka eegi kartaa isha hoosteeda"
+  "；可在来源下查看跳过原因": "; sababaha laga booday waxaad ka eegi kartaa isha hoosteeda",
+  "无": "Waxba",
+  "手动填写": "Gelin gacanta ah",
+  "从文件导入": "Ka soo deji fayl",
+  "支持上传或粘贴 JSON / CSV 文件（CSV 可直接导入本页导出的文件）": "Soo rar ama ku dheji fayl JSON / CSV ah (faylasha CSV ee boggan laga dhoofiyay toos baa loo soo dejin karaa)",
+  "选择文件 (JSON / CSV)": "Dooro fayl (JSON / CSV)",
+  "文件格式无效": "Qaabka faylku waa mid aan sax ahayn",
+  "未在文件中找到有效记录": "Faylka lagama helin diiwaanno sax ah"
 }

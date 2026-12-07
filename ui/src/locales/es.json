@@ -4612,5 +4612,12 @@
   "，登录后会在这里出现。": "; tras iniciar sesión, la cuenta aparecerá aquí.",
   "：发现": ": encontrados",
   "；": "; ",
-  "；可在来源下查看跳过原因": "; puede ver los motivos de omisión en cada fuente"
+  "；可在来源下查看跳过原因": "; puede ver los motivos de omisión en cada fuente",
+  "无": "Ninguno",
+  "手动填写": "Entrada manual",
+  "从文件导入": "Importar desde archivo",
+  "支持上传或粘贴 JSON / CSV 文件（CSV 可直接导入本页导出的文件）": "Sube o pega un archivo JSON / CSV (los archivos CSV exportados desde esta página se pueden reimportar directamente)",
+  "选择文件 (JSON / CSV)": "Seleccionar archivo (JSON / CSV)",
+  "文件格式无效": "Formato de archivo no válido",
+  "未在文件中找到有效记录": "No se encontraron registros válidos en el archivo"
 }

@@ -74,6 +74,7 @@
 .app-menu-bool { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 20px; height: 20px; padding: 0 4px; border-radius: 999px; background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); font-size: 12px; }
 .app-menu-bool.off { background: color-mix(in srgb, var(--inactive) 14%, transparent); color: var(--inactive); }
 .app-menu-bool.danger { background: color-mix(in srgb, var(--danger, #c6463d) 16%, transparent); color: var(--danger, #c6463d); }
+.app-menu-danger-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: color-mix(in srgb, var(--danger, #c6463d) 14%, transparent); color: var(--danger, #c6463d); font-size: 12px; font-weight: 500; }
 
 .app-menu-secret { display: inline-flex; align-items: center; gap: 2px; }
 .app-menu-secret code { font-family: var(--code-font-family); font-size: 12px; }
@@ -116,6 +117,7 @@
 .app-menu-empty-fields[open] summary { margin-bottom: 8px; }
 .app-menu-json { font-family: var(--code-font-family); font-size: 12px; }
 .app-menu-json-file-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.app-menu-import-hint { margin: 0; }
 
 /* Action & import dialogs */
 .app-menu-dialog-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; background: rgba(20, 20, 20, .44); backdrop-filter: blur(4px); }
@@ -127,6 +129,10 @@
 .app-action-heading { min-width: 0; }
 .app-action-heading h2 { font-size: 17px; }
 .app-action-description { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.app-action-tabs { display: flex; gap: 6px; padding: 10px 22px 0; border-bottom: 1px solid var(--line); }
+.app-action-tab { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; cursor: pointer; }
+.app-action-tab:hover:not(:disabled) { color: var(--ink); }
+.app-action-tab.active { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
 .app-action-error { margin: 0; padding: 12px 22px 0; }
 .app-action-form { display: flex; flex-direction: column; min-height: 0; }
 .app-action-body { display: flex; flex-direction: column; gap: 14px; padding: 18px 22px; overflow: auto; }
