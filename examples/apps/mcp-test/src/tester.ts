@@ -37,10 +37,30 @@ function parseLines(text: string): Line[] {
 
 // The fields the tester fills in; cleared when an account has no key left.
 export const TESTED = [
-  "registered_at", "account_age_days", "banned", "kyc_required", "plan_tier",
+  "registered_at", "account_age_days", "banned", "kyc_required", "kyc_status", "plan_tier",
+  "sub_kyc_status", "portal_kyc_state", "portal_kyc_reason", "portal_kyc_url",
   "tester_status", "tester_status_code", "tester_email", "tester_org_name",
   "tester_org_uuid", "tester_latency_ms",
 ];
+
+// formatKycStatus normalizes subscription KYC and portal KYC responses into
+// "无", "订阅 KYC", "门户 KYC", or "订阅 KYC / 门户 KYC".
+export function formatKycStatus(data: any): string | null {
+  const subStatus = String(data?.kyc?.status ?? "").trim().toLowerCase();
+  const portal = data?.portalKyc ?? data?.portal_kyc ?? data?.portal;
+  const portalState = String(portal?.state ?? "").trim().toLowerCase();
+  const subRequired = Boolean(subStatus) && !["not_required", "none", "passed", "verified"].includes(subStatus);
+  const portalRequired = Boolean(portal?.verificationUrl) || (
+    Boolean(portalState) && !["unknown", "none", "clear", "not_required", "ok", "passed", "verified"].includes(portalState)
+  );
+  if (subRequired && portalRequired) return "订阅 KYC / 门户 KYC";
+  if (subRequired) return "订阅 KYC";
+  if (portalRequired) return "门户 KYC";
+  if (subStatus === "not_required" || portalState === "clear" || portalState === "none" || portalState === "not_required") {
+    return "无";
+  }
+  return null;
+}
 
 // formatPlanTier turns Claude's raw rate_limit_tier identifiers into readable plan names.
 export function formatPlanTier(raw: any): string | null {
@@ -87,6 +107,9 @@ export function derive(record: any) {
   if (record.plan_tier != null) {
     record.plan_tier = formatPlanTier(record.plan_tier);
   }
+  if (!record.kyc_status && typeof record.kyc_required === "boolean") {
+    record.kyc_status = record.kyc_required ? "订阅 KYC" : "无";
+  }
 }
 
 // applyResult writes one answer of the tester into a record and reports
@@ -108,9 +131,17 @@ function applyResult(record: any, data: any, now: string): boolean {
   if (status === "restricted") record.banned = true;
   else if (status === "alive") record.banned = false;
   else delete record.banned;
-  const kyc = data.kyc?.status;
-  if (kyc) record.kyc_required = kyc !== "not_required";
-  else delete record.kyc_required;
+  const kycStatus = formatKycStatus(data);
+  if (kycStatus) record.kyc_status = kycStatus;
+  else delete record.kyc_status;
+  delete record.kyc_required;
+  const rawSub = String(data.kyc?.status ?? "").trim();
+  record.sub_kyc_status = rawSub ? (rawSub === "not_required" ? "无需 KYC" : rawSub) : null;
+  const portal = data.portalKyc ?? data.portal_kyc ?? data.portal;
+  const rawPortal = String(portal?.state ?? "").trim();
+  record.portal_kyc_state = rawPortal ? (rawPortal === "unknown" ? "未知" : (rawPortal === "clear" || rawPortal === "none" ? "未见限制" : rawPortal)) : null;
+  record.portal_kyc_reason = portal?.reason ?? null;
+  record.portal_kyc_url = portal?.verificationUrl ?? null;
   if (status === "alive") {
     record.check_state = "正常";
     delete record.check_error;

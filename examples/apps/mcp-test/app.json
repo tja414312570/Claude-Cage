@@ -119,6 +119,7 @@
         "view": {
           "type": "records",
           "store": "accounts",
+          "creatable": false,
           "sort": { "key": "created", "order": "desc" },
           "empty": "还没有注册任何账号。",
           "detail": true,
@@ -129,6 +130,7 @@
               "title": "导入账号",
               "icon": "upload",
               "primary": true,
+              "file_import": true,
               "action": "import-account",
               "inputs": [
                 { "id": "email", "title": "邮箱", "type": "string", "required": true },
@@ -162,8 +164,8 @@
             { "key": "registered_at", "title": "注册时间", "kind": "datetime", "group": "Claude 状态", "readonly": true },
             { "key": "account_age_days", "title": "账号年龄（天）", "group": "Claude 状态", "readonly": true },
             { "key": "banned", "title": "已被禁用", "kind": "bool", "group": "Claude 状态", "tone": "danger", "filterable": true, "readonly": true },
-            { "key": "kyc_required", "title": "需要 KYC", "kind": "bool", "group": "Claude 状态", "tone": "danger", "filterable": true, "readonly": true },
-            { "key": "plan_tier", "title": "Claude 当前套餐", "group": "Claude 状态", "filterable": true, "readonly": true },
+            { "key": "kyc_status", "title": "KYC 状态", "group": "Claude 状态", "tone": "danger", "filterable": true, "filter_options": ["无", "订阅 KYC", "门户 KYC"], "readonly": true },
+            { "key": "plan_tier", "title": "Claude 套餐", "group": "Claude 状态", "filterable": true, "readonly": true },
             { "key": "password", "title": "Proton 密码", "secret": true, "hidden": true, "editable": true, "group": "账号与凭据" },
             { "key": "exit_location", "title": "出口位置", "hidden": true, "readonly": true, "group": "网络出口" },
             { "key": "instance", "title": "实例", "hidden": true, "readonly": true, "group": "网络出口" },
@@ -183,7 +185,11 @@
             { "key": "tester_email", "title": "检测到的 Claude 邮箱", "hidden": true, "readonly": true, "group": "检测详情" },
             { "key": "tester_org_name", "title": "组织", "hidden": true, "readonly": true, "group": "检测详情" },
             { "key": "tester_org_uuid", "title": "组织 UUID", "hidden": true, "readonly": true, "group": "检测详情" },
-            { "key": "tester_latency_ms", "title": "检测耗时（毫秒）", "hidden": true, "readonly": true, "group": "检测详情" }
+            { "key": "tester_latency_ms", "title": "检测耗时（毫秒）", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "sub_kyc_status", "title": "订阅 KYC 状态", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "portal_kyc_state", "title": "门户 KYC 状态", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "portal_kyc_reason", "title": "门户检测说明", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "portal_kyc_url", "title": "门户验证链接", "kind": "url", "hidden": true, "readonly": true, "group": "检测详情" }
           ]
         }
       }
