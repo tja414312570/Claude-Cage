@@ -555,3 +555,23 @@ func TestMenuColumnMetadataAndBatchDelete(t *testing.T) {
 		t.Fatalf("records after delete-many = %+v", d.Records)
 	}
 }
+
+func TestExamplesMCPTestManifestLoadsCleanly(t *testing.T) {
+	m, err := LoadManifest(filepath.Join("..", "..", "examples", "apps", "mcp-test"))
+	if err != nil {
+		t.Fatalf("LoadManifest(examples/apps/mcp-test) failed: %v", err)
+	}
+	if m.Name != "mcp-test" {
+		t.Fatalf("m.Name = %q, want mcp-test", m.Name)
+	}
+	if len(m.Contributes.Menus) != 1 {
+		t.Fatalf("len(menus) = %d, want 1", len(m.Contributes.Menus))
+	}
+	view := m.Contributes.Menus[0].View
+	if len(view.Actions) != 3 {
+		t.Fatalf("len(actions) = %d, want 3", len(view.Actions))
+	}
+	if len(view.Columns) != 30 {
+		t.Fatalf("len(columns) = %d, want 30", len(view.Columns))
+	}
+}
