@@ -1,0 +1,175 @@
+{
+  "name": "mcp-test",
+  "displayName": "一键自动化",
+  "version": "0.6.0",
+  "description": "一站式账号注册、断点继续补全、导入与状态检测自动化工具。支持并发实例滚动启停、严格环境清理与 AI 异常诊断协助。",
+  "author": "Cage",
+  "readme": "README.md",
+  "icon": "ui/icon.png",
+  "permissions": ["mcp", "network", "ai", "ui.topmost"],
+  "network": ["ssessionkeytester.zeabur.app"],
+  "entries": {
+    "launch": {
+      "page": "ui/index.html",
+      "title": "一键自动化",
+      "width": 640,
+      "height": 760
+    }
+  },
+  "contributes": {
+    "settings": [
+      {
+        "id": "tester_password",
+        "title": "检测服务口令",
+        "description": "登录 ssessionkeytester.zeabur.app 的口令，用于查询 Claude 账号状态。",
+        "type": "secret",
+        "required": true
+      },
+      {
+        "id": "show_instance_window",
+        "title": "运行时显示实例窗口",
+        "description": "填 on：运行时一直打开并置顶实例窗口，方便查看操作过程；留空则只在需要人机验证时弹出。",
+        "type": "string"
+      },
+      {
+        "id": "recovery_email",
+        "title": "辅助邮箱（密保邮箱）",
+        "description": "Proton 注册后绑定验证的邮箱地址（需已在「邮箱管理」接入 Gmail）；留空使用默认邮箱。",
+        "type": "string"
+      }
+    ],
+    "statusBar": [
+      {
+        "id": "launcher",
+        "title": "一键自动化",
+        "page": "ui/index.html"
+      }
+    ],
+    "actions": [
+      {
+        "id": "test",
+        "title": "批量自动化注册",
+        "description": "支持并发自动开启实例、注册后自动停止并滚动开启下一批实例，可配置注册方式、目标数量、并发数与每实例最大账号数。",
+        "script": "src/main.ts",
+        "timeout_seconds": 21600,
+        "window": { "width": 640, "height": 760 },
+        "inputs": [
+          { "id": "flow_mode", "title": "注册方式", "type": "choice", "choices": ["full", "proton_only", "claude_only"], "default": "full" },
+          { "id": "instance_mode", "title": "实例调度方式", "type": "choice", "choices": ["auto_rolling", "running_only", "selected"], "default": "auto_rolling" },
+          { "id": "target_count", "title": "目标账号数", "type": "integer", "default": 2, "minimum": 1, "maximum": 100 },
+          { "id": "concurrency", "title": "并发实例数", "type": "integer", "default": 2, "minimum": 1, "maximum": 8 },
+          { "id": "max_accounts_per_instance", "title": "每实例最多账号数", "type": "integer", "default": 1, "minimum": 1, "maximum": 10 },
+          { "id": "stop_when_done", "title": "跑完自动停机", "type": "boolean", "default": true },
+          { "id": "reset_browser", "title": "注册前清理浏览器", "type": "boolean", "default": true },
+          { "id": "test_after", "title": "完成后检测状态", "type": "boolean", "default": true },
+          { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
+          { "id": "ai_provider", "title": "AI 服务标识", "type": "string" },
+          { "id": "instances", "title": "指定实例", "type": "instances" }
+        ]
+      },
+      {
+        "id": "resume-accounts",
+        "title": "继续未完成账号",
+        "description": "按阶段检查账号管理中的半成品账号（未验证 Proton、未绑密保、缺 Claude Key、未检测），并发分配到不同实例续跑补全。",
+        "script": "src/resume.ts",
+        "timeout_seconds": 21600,
+        "inputs": [
+          { "id": "stages", "title": "处理阶段", "type": "instances" },
+          { "id": "usernames", "title": "指定账号用户名", "type": "instances" },
+          { "id": "unverified_policy", "title": "未创建账号处理方式", "type": "choice", "choices": ["mark_invalid", "reregister", "ask_user"], "default": "mark_invalid" },
+          { "id": "instance_mode", "title": "实例调度方式", "type": "choice", "choices": ["auto_rolling", "running_only", "selected"], "default": "auto_rolling" },
+          { "id": "concurrency", "title": "并发实例数", "type": "integer", "default": 2, "minimum": 1, "maximum": 3 },
+          { "id": "stop_when_done", "title": "跑完自动停机", "type": "boolean", "default": true },
+          { "id": "test_after", "title": "完成后检测状态", "type": "boolean", "default": true },
+          { "id": "include_marked_invalid", "title": "包含已标记未创建的账号", "type": "boolean", "default": false },
+          { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
+          { "id": "ai_provider", "title": "AI 服务标识", "type": "string" },
+          { "id": "instances", "title": "指定实例", "type": "instances" }
+        ]
+      },
+      {
+        "id": "import-account",
+        "title": "导入账号",
+        "description": "导入已有的 Proton 邮箱或 Claude Session Key；未填写 Session Key 时将启动实例登录取回并自动检测状态。",
+        "script": "src/import-account.ts",
+        "timeout_seconds": 3600,
+        "inputs": [
+          { "id": "email", "title": "邮箱", "type": "string", "required": true },
+          { "id": "password", "title": "Proton 密码", "type": "string", "secret": true, "description": "没有 Session Key 时需要" },
+          { "id": "ip", "title": "IP（可选）", "type": "string", "description": "用这个出口 IP 的代理所绑定的实例登录；留空或找不到时让你选实例" },
+          { "id": "session_key", "title": "Claude Session Key（可选）", "type": "string", "secret": true },
+          { "id": "stop_when_done", "title": "导入后停止本次启动的实例", "type": "boolean", "default": false },
+          { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
+          { "id": "ai_provider", "title": "AI 服务标识", "type": "string" }
+        ]
+      },
+      {
+        "id": "check-keys",
+        "title": "检测账号状态",
+        "description": "调用检测服务批量查询已保存账号的注册时间、账号年龄、封禁状态、KYC 要求和当前套餐，写回账号管理。",
+        "script": "src/check-keys.ts",
+        "timeout_seconds": 600
+      }
+    ],
+    "menus": [
+      {
+        "id": "accounts",
+        "title": "账号管理",
+        "icon": "users",
+        "view": {
+          "type": "records",
+          "store": "accounts",
+          "sort": { "key": "created", "order": "desc" },
+          "empty": "还没有注册任何账号。",
+          "detail": true,
+          "refresh": { "action": "check-keys", "max_age_seconds": 300 },
+          "actions": [
+            {
+              "id": "import",
+              "title": "导入",
+              "action": "import-account",
+              "inputs": [
+                { "id": "email", "title": "邮箱", "type": "string", "required": true },
+                { "id": "password", "title": "Proton 密码", "type": "string", "secret": true, "description": "没有 Session Key 时需要" },
+                { "id": "ip", "title": "IP（可选）", "type": "string", "description": "用这个出口 IP 的代理所绑定的实例登录；留空或找不到时让你选实例" },
+                { "id": "session_key", "title": "Claude Session Key（可选）", "type": "string", "secret": true }
+              ]
+            }
+          ],
+          "columns": [
+            { "key": "username", "title": "账号", "suffix": "@proton.me" },
+            { "key": "exit_ip", "title": "IP" },
+            { "key": "exit_country", "title": "国家" },
+            { "key": "claude_registered", "title": "已注册 Claude", "kind": "bool" },
+            { "key": "recovery_email_bound", "title": "已绑定辅助邮箱", "kind": "bool" },
+            { "key": "registered_at", "title": "注册时间", "kind": "datetime" },
+            { "key": "account_age_days", "title": "账号年龄（天）" },
+            { "key": "banned", "title": "已被禁用", "kind": "bool" },
+            { "key": "kyc_required", "title": "需要 KYC", "kind": "bool" },
+            { "key": "plan_tier", "title": "Claude 当前套餐" },
+            { "key": "password", "title": "Proton 密码", "secret": true, "hidden": true },
+            { "key": "exit_location", "title": "出口位置", "hidden": true },
+            { "key": "instance", "title": "实例", "hidden": true },
+            { "key": "created", "title": "保存时间", "kind": "datetime", "hidden": true },
+            { "key": "recovery_email", "title": "辅助邮箱", "hidden": true },
+            { "key": "recovery_email_verified", "title": "辅助邮箱已验证", "kind": "bool", "hidden": true },
+            { "key": "claude_email", "title": "Claude 邮箱", "hidden": true },
+            { "key": "claude_chat_url", "title": "Claude 对话", "kind": "url", "hidden": true },
+            { "key": "claude_hello_reply", "title": "Claude 回复", "hidden": true },
+            { "key": "claude_session_key", "title": "Claude Session Key", "secret": true, "hidden": true },
+            { "key": "claude_session_key_expires", "title": "Session Key 过期时间", "kind": "datetime", "hidden": true },
+            { "key": "check_state", "title": "检测状态", "hidden": true },
+            { "key": "check_error", "title": "检测说明", "hidden": true },
+            { "key": "checked_at", "title": "检测时间", "kind": "datetime", "hidden": true },
+            { "key": "tester_status", "title": "检测服务状态", "hidden": true },
+            { "key": "tester_status_code", "title": "检测服务状态码", "hidden": true },
+            { "key": "tester_email", "title": "检测到的 Claude 邮箱", "hidden": true },
+            { "key": "tester_org_name", "title": "组织", "hidden": true },
+            { "key": "tester_org_uuid", "title": "组织 UUID", "hidden": true },
+            { "key": "tester_latency_ms", "title": "检测耗时（毫秒）", "hidden": true }
+          ]
+        }
+      }
+    ]
+  }
+}

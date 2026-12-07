@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>一键自动化</title>
+  <link rel="stylesheet" href="app.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar-title">
+        <h1>一键自动化</h1>
+        <span id="app-version" class="badge">v0.6.0</span>
+      </div>
+      <div class="topbar-meta">
+        <span id="instances-pill" class="pill">实例读取中…</span>
+        <span id="accounts-pill" class="pill">账号读取中…</span>
+        <button id="refresh-btn" type="button" class="btn ghost">刷新</button>
+      </div>
+    </header>
+
+    <div id="alert-box" class="alert" hidden></div>
+
+    <main id="launcher-view" class="stack">
+      <section class="ai-bar">
+        <label class="check-item">
+          <input id="cfg-ai-assist" type="checkbox" checked />
+          <span>启用 AI 异常协助</span>
+        </label>
+        <div class="ai-bar-right">
+          <select id="cfg-ai-provider" aria-label="AI 服务"></select>
+          <span id="ai-provider-hint" class="muted" hidden></span>
+        </div>
+      </section>
+
+      <section class="cards" aria-label="可选功能">
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>批量自动化注册</h2>
+              <p>按配置并发运行实例，完成后清理环境并停机，滚动开启下一批实例；遇到未知异常自动请求 AI 协助恢复或隔离故障。</p>
+              <div id="batch-summary-text" class="config-summary">完整流程 · 自动启停轮换 · 并发 2 台 · 目标 2 个 · 每台最多 1 个</div>
+            </div>
+            <div class="card-actions">
+              <button id="toggle-batch-btn" type="button" class="btn secondary">配置参数</button>
+              <button id="start-register-btn" type="button" class="btn primary">开始批量注册</button>
+            </div>
+          </div>
+
+          <form id="batch-form" class="sub-form" hidden>
+            <div class="field-grid">
+              <label class="field">
+                <span>注册方式</span>
+                <select id="cfg-flow">
+                  <option value="full">完整流程（Proton + Claude + 检测）</option>
+                  <option value="proton_only">仅注册 Proton 邮箱（含密保验证）</option>
+                  <option value="claude_only">已有 Proton 补注册 Claude</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>实例调度方式</span>
+                <select id="cfg-instance-mode">
+                  <option value="auto_rolling">自动启停轮换（不够自动开机，跑完停机换下一批）</option>
+                  <option value="running_only">仅使用当前运行中的实例</option>
+                  <option value="selected">手动指定实例</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>目标账号总数</span>
+                <input id="cfg-target" type="number" min="1" max="100" value="2" />
+              </label>
+              <label class="field">
+                <span>并发实例数（同时开几台）</span>
+                <input id="cfg-concurrency" type="number" min="1" max="8" value="2" />
+              </label>
+              <label class="field">
+                <span>每实例最多账号数</span>
+                <input id="cfg-max-per-inst" type="number" min="1" max="10" value="1" />
+              </label>
+            </div>
+
+            <div class="checks-row">
+              <label class="check-item">
+                <input id="cfg-stop-done" type="checkbox" checked />
+                <span>跑完自动停机（仅停止本次自动开启的实例）</span>
+              </label>
+              <label class="check-item">
+                <input id="cfg-reset-browser" type="checkbox" checked />
+                <span>全新注册前清理并校验浏览器环境（最多保留 4 个标签页）</span>
+              </label>
+              <label class="check-item">
+                <input id="cfg-test-after" type="checkbox" checked />
+                <span>获取 Session Key 后自动检测账号状态</span>
+              </label>
+            </div>
+
+            <div id="instance-picker-box" class="instance-picker" hidden>
+              <div class="picker-head">
+                <strong>选择参与批量的实例</strong>
+                <div class="picker-tools">
+                  <button id="pick-all-btn" type="button" class="btn mini ghost">全选</button>
+                  <button id="pick-unused-btn" type="button" class="btn mini ghost">仅选无号实例</button>
+                  <button id="pick-clear-btn" type="button" class="btn mini ghost">清空</button>
+                </div>
+              </div>
+              <div id="instance-checklist" class="instance-checklist"></div>
+            </div>
+
+            <div id="batch-preview" class="preview-line">正在评估可用实例配额…</div>
+          </form>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>继续未完成账号</h2>
+              <p>检查尚未完成全流程的账号（探测未验证 Proton、补绑密保、补注册 Claude 或检测状态），并发分配到不同实例续跑。</p>
+              <div id="resume-summary-badges" class="resume-badges"></div>
+            </div>
+            <div class="card-actions">
+              <button id="toggle-resume-btn" type="button" class="btn secondary">选择处理方式</button>
+              <button id="start-resume-btn" type="button" class="btn primary">开始继续</button>
+            </div>
+          </div>
+
+          <form id="resume-form" class="sub-form" hidden>
+            <div class="checks-row">
+              <strong class="sub-label">按阶段筛选处理</strong>
+              <div class="stage-checks">
+                <label class="check-item">
+                  <input id="res-stage-unver" type="checkbox" checked />
+                  <span>未验证 Proton</span>
+                </label>
+                <label class="check-item">
+                  <input id="res-stage-rec" type="checkbox" checked />
+                  <span>待绑密保邮箱</span>
+                </label>
+                <label class="check-item">
+                  <input id="res-stage-claude" type="checkbox" checked />
+                  <span>待注册 Claude</span>
+                </label>
+                <label class="check-item">
+                  <input id="res-stage-check" type="checkbox" checked />
+                  <span>待检测状态</span>
+                </label>
+              </div>
+              <label class="check-item">
+                <input id="res-include-invalid" type="checkbox" />
+                <span>包含此前已标记「未创建」的记录</span>
+              </label>
+            </div>
+
+            <div class="field-grid">
+              <label class="field">
+                <span>未验证账号若 Proton 不存在时</span>
+                <select id="res-unverified-policy">
+                  <option value="mark_invalid">标记为“未创建”并跳过（推荐）</option>
+                  <option value="reregister">沿用原账号密码重新注册 Proton</option>
+                  <option value="ask_user">发现不存在时弹窗由 AI 给出选项让我决定</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>并发实例数（不同实例并行）</span>
+                <select id="res-concurrency">
+                  <option value="1">1 路并发</option>
+                  <option value="2" selected>2 路并发（推荐）</option>
+                  <option value="3">3 路并发</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>实例调度方式</span>
+                <select id="res-instance-mode">
+                  <option value="auto_rolling">自动启停轮换（优先匹配原出口 IP / 实例）</option>
+                  <option value="running_only">仅使用当前运行中的实例</option>
+                  <option value="selected">使用上方「手动指定实例」列表</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="checks-row">
+              <label class="check-item">
+                <input id="res-stop-done" type="checkbox" checked />
+                <span>单台完成并清理环境后自动停机（仅自动开机的实例，遇 AI 故障仅暂停该实例任务）</span>
+              </label>
+            </div>
+
+            <div class="instance-picker">
+              <div class="picker-head">
+                <strong>指定要继续的账号（不勾选则处理所有匹配账号）</strong>
+                <div class="picker-tools">
+                  <button id="res-pick-all-btn" type="button" class="btn mini ghost">全选当前</button>
+                  <button id="res-pick-half-btn" type="button" class="btn mini ghost">仅选已有 Proton（待绑/待Claude）</button>
+                  <button id="res-pick-clear-btn" type="button" class="btn mini ghost">清空</button>
+                </div>
+              </div>
+              <div id="resume-account-list" class="instance-checklist"></div>
+            </div>
+
+            <div id="resume-preview" class="preview-line">正在扫描账号状态…</div>
+          </form>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>导入账号</h2>
+              <p>导入已有的 Proton 邮箱；填写 Session Key 将直接校验入库，留空则启动实例自动登录提取。</p>
+            </div>
+            <button id="toggle-import-btn" type="button" class="btn secondary">填写导入信息</button>
+          </div>
+          <form id="import-form" class="sub-form" hidden>
+            <div class="field-grid">
+              <label class="field">
+                <span>邮箱 *</span>
+                <input id="imp-email" name="email" type="email" required placeholder="user@proton.me" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>Proton 密码</span>
+                <input id="imp-password" name="password" type="password" placeholder="没有 Session Key 时需要" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>IP（可选）</span>
+                <input id="imp-ip" name="ip" type="text" placeholder="按出口 IP 匹配代理绑定实例" autocomplete="off" />
+              </label>
+              <label class="field">
+                <span>Claude Session Key（可选）</span>
+                <input id="imp-key" name="session_key" type="password" placeholder="sk-ant-sid01-..." autocomplete="off" />
+              </label>
+            </div>
+            <label class="check-item">
+              <input id="imp-stop-done" type="checkbox" />
+              <span>如果本次导入自动启动了实例，完成后清理并自动停机</span>
+            </label>
+            <div class="form-actions">
+              <button id="cancel-import-btn" type="button" class="btn ghost">收起</button>
+              <button id="submit-import-btn" type="submit" class="btn primary">开始导入</button>
+            </div>
+          </form>
+        </article>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <h2>检测账号状态</h2>
+              <p>批量调用检测服务刷新已保存账号的注册时间、账号年龄、封禁/KYC 状态及当前套餐。</p>
+            </div>
+            <button id="start-check-btn" type="button" class="btn secondary">开始检测</button>
+          </div>
+        </article>
+      </section>
+
+      <section class="recent-section">
+        <div class="section-head">
+          <h3>最近执行</h3>
+          <span class="muted">点击任意记录查看详细步骤与日志</span>
+        </div>
+        <ul id="recent-list" class="recent-list"></ul>
+      </section>
+    </main>
+
+    <main id="monitor-view" class="stack" hidden>
+      <div class="monitor-head">
+        <div class="monitor-title">
+          <strong id="run-title">正在读取…</strong>
+          <span id="run-meta" class="muted"></span>
+        </div>
+        <div class="monitor-actions">
+          <button id="cancel-run-btn" type="button" class="btn danger" hidden>停止运行</button>
+          <button id="back-btn" type="button" class="btn ghost">返回功能选择</button>
+        </div>
+      </div>
+
+      <div id="question-box" class="question-box" hidden></div>
+      <div id="status-banner" class="status-banner" hidden></div>
+      <div id="run-error" class="alert" hidden></div>
+      <div id="result-box" class="result-box" hidden></div>
+
+      <ol id="steps-list" class="steps-list" hidden></ol>
+
+      <section class="log-panel">
+        <div class="log-head">
+          <span>运行日志</span>
+          <span id="log-count" class="muted">0 条</span>
+        </div>
+        <pre id="logs-pre" class="logs-pre">等待日志输出…</pre>
+      </section>
+    </main>
+  </div>
+
+  <div id="singleton-overlay" class="singleton-overlay" hidden>
+    <div class="singleton-card" role="dialog" aria-modal="true" aria-labelledby="singleton-title">
+      <h2 id="singleton-title">应用已在其他窗口打开</h2>
+      <p id="singleton-desc" class="muted">为保证任务进度与界面控制一致，「一键自动化」同一时间仅允许一个活动窗口。</p>
+      <div class="singleton-actions">
+        <button id="takeover-btn" type="button" class="btn primary">迁移并接管到当前窗口</button>
+        <button id="close-dup-btn" type="button" class="btn ghost">关闭此窗口</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="close-confirm-overlay" class="singleton-overlay" hidden>
+    <div class="singleton-card" role="dialog" aria-modal="true" aria-labelledby="close-confirm-title">
+      <h2 id="close-confirm-title">任务正在运行中</h2>
+      <p id="close-confirm-desc" class="muted">检测到当前仍有自动化任务正在执行。关闭窗口不会自动终止任务，请选择要执行的操作：</p>
+      <div class="singleton-actions">
+        <button id="close-stay-btn" type="button" class="btn primary">留在窗口</button>
+        <button id="close-bg-btn" type="button" class="btn secondary">后台运行并关闭</button>
+        <button id="close-stop-btn" type="button" class="btn danger">停止任务并关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
