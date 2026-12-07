@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Copy, FolderOpen, LoaderCircle, Play, RefreshCw, Search, Square, X } from "lucide-react";
+import { Check, Copy, FolderOpen, History, LoaderCircle, Play, RefreshCw, Search, Shield, Square, X } from "lucide-react";
 import { activeInterfaceLanguage, languages, useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
+import { AuditLogModal, PermissionMatrixEditor, TrustBadge, isTrustActive, useAuthzCatalog } from "./authz.jsx";
 import { usePageShown } from "./page-cache.mjs";
 import { BaseProgress, useBase } from "./base-setup";
 
@@ -446,9 +447,15 @@ function MCPTab({ hub, onHubChange, active = true }) {
   const [copied, setCopied] = useState("");
   const [clients, setClients] = useState([]);
   const [clientName, setClientName] = useState("");
-  const [scopes, setScopes] = useState([]);
+  const [issuePreset, setIssuePreset] = useState("browser_auto");
+  const [issueTrust, setIssueTrust] = useState("none");
+  const [editingClient, setEditingClient] = useState(null);
+  const [editPolicies, setEditPolicies] = useState({});
+  const [editTrust, setEditTrust] = useState({ mode: "none" });
+  const [auditTarget, setAuditTarget] = useState(null);
   const [issued, setIssued] = useState(null);
   const [showConfig, setShowConfig] = useState(false);
+  const { catalog } = useAuthzCatalog();
 
   const runningPort = useMemo(() => {
     try { return mcp?.url ? new URL(mcp.url).port : ""; }
@@ -530,10 +537,19 @@ function MCPTab({ hub, onHubChange, active = true }) {
     setError("");
     setNotice("");
     try {
-      const reply = await hubApi("/mcp/clients", { action, id, name: clientName, scopes });
+      let body = { action, id };
+      if (action === "issue") {
+        const preset = (catalog?.presets || []).find(p => p.id === issuePreset);
+        body = {
+          action: "issue",
+          name: clientName,
+          permissions: preset?.policies || {},
+          trust: { mode: issueTrust },
+        };
+      }
+      const reply = await hubApi("/mcp/clients", body);
       if (action === "issue") {
         setClientName("");
-        setScopes([]);
         setIssued(reply);
         setShowConfig(false);
       } else if (issued?.client?.id === id) {
@@ -541,6 +557,34 @@ function MCPTab({ hub, onHubChange, active = true }) {
         setShowConfig(false);
       }
       await loadClients();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const openClientPermissions = client => {
+    setError("");
+    setEditingClient(client);
+    setEditPolicies({ ...(client.permissions || {}) });
+    setEditTrust(client.trust || { mode: "none" });
+  };
+
+  const saveClientPermissions = async () => {
+    if (!editingClient) return;
+    setBusy("update");
+    setError("");
+    try {
+      await hubApi("/mcp/clients", {
+        action: "update",
+        id: editingClient.id,
+        permissions: editPolicies,
+        trust: editTrust,
+      });
+      setEditingClient(null);
+      await loadClients();
+      setNotice(tr("已保存 MCP 客户端权限。"));
     } catch (e) {
       setError(e.message);
     } finally {
@@ -611,7 +655,12 @@ function MCPTab({ hub, onHubChange, active = true }) {
 
       {mcp && (
         <section className="sys-card">
-          <h2>{tr("客户端授权")}</h2>
+          <div className="hub-section-heading">
+            <h2>{tr("客户端授权")}</h2>
+            <button type="button" className="quiet-button" onClick={() => setAuditTarget({ principalType: "mcp", principalID: "", title: tr("MCP 权限审计日志") })}>
+              <History size={14} aria-hidden="true" />{tr("审计记录")}
+            </button>
+          </div>
           <form className="hub-source-form" onSubmit={e => { e.preventDefault(); if (mcp.running && mcp.secured && clientName.trim() && !busy) void clientAction("issue"); }}>
             <div className="hub-row-form">
               <input
@@ -621,21 +670,21 @@ function MCPTab({ hub, onHubChange, active = true }) {
                 maxLength={60}
                 onChange={e => setClientName(e.target.value)}
               />
+              <select aria-label={tr("预设模板")} value={issuePreset} disabled={Boolean(busy)} onChange={e => setIssuePreset(e.target.value)}>
+                {(catalog?.presets || [
+                  { id: "browser_auto", title: "浏览器自动化" },
+                  { id: "readonly", title: "只读观察" },
+                  { id: "operator", title: "常规操作员" },
+                  { id: "ask_all", title: "全部按需询问" },
+                ]).map(p => <option key={p.id} value={p.id}>{tr(p.title)}</option>)}
+              </select>
+              <select aria-label={tr("信任模式")} value={issueTrust} disabled={Boolean(busy)} onChange={e => setIssueTrust(e.target.value)}>
+                <option value="none">{tr("不信任")}</option>
+                <option value="24h">{tr("信任 24 小时")}</option>
+                <option value="always">{tr("永久信任")}</option>
+              </select>
               <button type="submit" className="primary" disabled={!mcp.running || !mcp.secured || !clientName.trim() || Boolean(busy)}>{tr("授权")}</button>
               {mcp.running && !mcp.secured && <span className="hub-warning">{tr("需要重启")}</span>}
-            </div>
-            <div className="sys-scopes" aria-label={tr("授权")}>
-              {Object.entries(mcpScopeLabels).map(([scope, label]) => (
-                <label key={scope}>
-                  <input
-                    type="checkbox"
-                    checked={scope === "read" || scopes.includes(scope)}
-                    disabled={scope === "read" || Boolean(busy)}
-                    onChange={e => setScopes(e.target.checked ? [...scopes, scope] : scopes.filter(value => value !== scope))}
-                  />
-                  {tr(label)}
-                </label>
-              ))}
             </div>
           </form>
           {issued && (
@@ -654,22 +703,81 @@ function MCPTab({ hub, onHubChange, active = true }) {
           )}
           {clients.length > 0 && (
             <ul className="hub-list">
-              {clients.map(client => (
-                <li className="hub-item proxy-item-compact" key={client.id}>
-                  <div className="hub-item-main">
-                    <div className="hub-item-info">
-                      <strong>{client.name}</strong>
-                      <span className="hub-meta">{client.scopes.map(scope => tr(mcpScopeLabels[scope] || scope)).join(" / ")}</span>
+              {clients.map(client => {
+                const pols = Object.values(client.permissions || {});
+                const allowCount = pols.filter(v => v === "allow").length;
+                const askCount = pols.filter(v => v === "ask").length;
+                const denyCount = pols.filter(v => v === "deny").length;
+                const trusted = isTrustActive(client.trust);
+                return (
+                  <li className="hub-item proxy-item-compact" key={client.id}>
+                    <div className="hub-item-main">
+                      <div className="hub-item-info">
+                        <div className="proxy-core-headline">
+                          <strong>{client.name}</strong>
+                          <TrustBadge trust={client.trust} />
+                        </div>
+                        <span className="hub-meta">
+                          {trusted
+                            ? tr("自动放行所有 MCP 工具")
+                            : pols.length > 0
+                              ? tr("允许 {0} · 询问 {1} · 拒绝 {2}", allowCount, askCount, denyCount)
+                              : (client.scopes || []).map(scope => tr(mcpScopeLabels[scope] || scope)).join(" / ")}
+                        </span>
+                      </div>
+                      <div className="hub-actions">
+                        <button className="quiet-button" type="button" disabled={Boolean(busy)} onClick={() => openClientPermissions(client)}>
+                          <Shield size={14} aria-hidden="true" />{tr("权限管理")}
+                        </button>
+                        <button className="quiet-button" type="button" disabled={Boolean(busy)} onClick={() => setAuditTarget({ principalType: "mcp", principalID: client.id, title: tr("“{0}”审计记录", client.name) })}>
+                          <History size={14} aria-hidden="true" />
+                        </button>
+                        <button className="quiet-button danger" type="button" disabled={Boolean(busy)} onClick={() => clientAction("revoke", client.id)}>{tr("撤销")}</button>
+                      </div>
                     </div>
-                    <div className="hub-actions">
-                      <button className="quiet-button danger" type="button" disabled={Boolean(busy)} onClick={() => clientAction("revoke", client.id)}>{tr("撤销")}</button>
-                    </div>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
+      )}
+      {editingClient && (
+        <div className="app-modal-backdrop" onMouseDown={e => { if (busy !== "update" && e.target === e.currentTarget) setEditingClient(null); }}>
+          <section className="app-modal wide" role="dialog" aria-modal="true" aria-label={tr("“{0}”权限管理", editingClient.name)}>
+            <header className="app-modal-header">
+              <h2>{tr("“{0}”权限管理", editingClient.name)}</h2>
+              <button type="button" className="icon-button" disabled={busy === "update"} aria-label={tr("关闭")} onClick={() => setEditingClient(null)}>
+                <X size={18} />
+              </button>
+            </header>
+            <div className="app-modal-body">
+              <PermissionMatrixEditor
+                catalog={catalog}
+                policies={editPolicies}
+                onChangePolicies={setEditPolicies}
+                trust={editTrust}
+                onChangeTrust={setEditTrust}
+                busy={busy === "update"}
+              />
+            </div>
+            <footer className="app-modal-footer app-modal-footer-split">
+              <span className="field-help">{tr("修改后立即生效，无需重新签发凭证。")}</span>
+              <div className="hub-actions">
+                <button type="button" className="quiet-button" disabled={busy === "update"} onClick={() => setEditingClient(null)}>{tr("取消")}</button>
+                <button type="button" className="primary" disabled={busy === "update"} onClick={saveClientPermissions}>{tr("保存权限")}</button>
+              </div>
+            </footer>
+          </section>
+        </div>
+      )}
+      {auditTarget && (
+        <AuditLogModal
+          principalType={auditTarget.principalType}
+          principalID={auditTarget.principalID}
+          title={auditTarget.title}
+          onClose={() => setAuditTarget(null)}
+        />
       )}
     </div>
   );

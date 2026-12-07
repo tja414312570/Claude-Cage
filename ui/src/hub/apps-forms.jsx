@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AppWindow as AppWindowIcon, FolderOpen, Play, Shield, X } from "lucide-react";
+import { AppWindow as AppWindowIcon, FolderOpen, History, Play, Shield, X } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
+import { AuditLogModal, PermissionMatrixEditor, TrustBadge, isTrustActive, useAuthzCatalog } from "./authz.jsx";
 import { MarkdownView } from "./markdown";
 import {
   EVENT_LABELS,
@@ -75,22 +76,30 @@ export function Permissions({ app }) {
 
 export function PermissionSummary({ app, onManage }) {
   const tr = useTranslation();
+  const fineIds = app.declared_fine_permissions || [];
   if (!app.permissions.length && !(app.network?.length > 0)) {
     return <span className="app-perm-pill">{tr("无需权限")}</span>;
   }
-  const grantedPerms = new Set(app.granted ? (app.granted_permissions ?? app.permissions) : []);
-  const totalCount = app.permissions.length;
-  const activeCount = app.permissions.filter(p => grantedPerms.has(p)).length;
+  const policies = app.permission_policies || {};
+  const totalCount = fineIds.length || app.permissions.length;
+  const allowCount = fineIds.length
+    ? fineIds.filter(id => policies[id] === "allow").length
+    : (app.granted ? (app.granted_permissions ?? app.permissions).length : 0);
+  const trusted = isTrustActive(app.trust);
   const hasMCP = app.permissions.includes("mcp");
-  const mcpOn = grantedPerms.has("mcp");
   return (
     <div className="app-perm-pills">
+      <TrustBadge trust={app.trust} />
       <button type="button" className="app-perm-pill app-perm-summary" onClick={onManage} title={tr("点击管理权限")}>
         <Shield size={11} aria-hidden="true" />
-        {app.granted ? tr("权限 {0}/{1}", activeCount, totalCount) : tr("待确认权限")}
+        {trusted
+          ? tr("全部放行")
+          : app.granted
+            ? tr("允许 {0}/{1}", allowCount, totalCount)
+            : tr("待确认权限")}
       </button>
-      {hasMCP && (
-        <button type="button" className={`app-perm-pill app-perm-summary danger${mcpOn ? "" : " off"}`} onClick={onManage} title={tr(PERMISSION_TEXT.mcp)}>
+      {hasMCP && !trusted && (
+        <button type="button" className="app-perm-pill app-perm-summary danger" onClick={onManage} title={tr(PERMISSION_TEXT.mcp)}>
           <code>mcp</code>
         </button>
       )}
@@ -100,51 +109,37 @@ export function PermissionSummary({ app, onManage }) {
 
 export function PermissionManagerModal({ app, onDone, onCancel }) {
   const tr = useTranslation();
-  const [perms, setPerms] = useState(() => new Set(
-    app.granted ? (app.granted_permissions ?? app.permissions) : app.permissions,
-  ));
+  const { catalog } = useAuthzCatalog();
+  const [policies, setPolicies] = useState(() => ({ ...(app.permission_policies || {}) }));
+  const [trust, setTrust] = useState(() => (app.trust || { mode: "none" }));
   const [network, setNetwork] = useState(() => new Set(
     app.granted ? (app.granted_network ?? app.network ?? []) : (app.network || []),
   ));
+  const [auditOpen, setAuditOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const hasMCP = app.permissions.includes("mcp");
 
-  const togglePerm = p => {
-    setPerms(current => {
-      const next = new Set(current);
-      if (next.has(p)) {
-        next.delete(p);
-      } else {
-        next.add(p);
-        if (p === "network" && network.size === 0 && app.network?.length) {
-          setNetwork(new Set(app.network));
-        }
-      }
-      return next;
-    });
-  };
-
   const toggleHost = host => {
     setNetwork(current => {
       const next = new Set(current);
-      if (next.has(host)) {
-        next.delete(host);
-      } else {
-        next.add(host);
-        setPerms(p => new Set([...p, "network"]));
-      }
+      if (next.has(host)) next.delete(host);
+      else next.add(host);
       return next;
     });
   };
 
-  const grantAll = () => {
-    setPerms(new Set(app.permissions));
+  const allowAll = () => {
+    const next = { ...policies };
+    for (const id of (app.declared_fine_permissions || [])) next[id] = "allow";
+    setPolicies(next);
     setNetwork(new Set(app.network || []));
   };
 
-  const clearAll = () => {
-    setPerms(new Set());
+  const denyAll = () => {
+    const next = { ...policies };
+    for (const id of (app.declared_fine_permissions || [])) next[id] = "deny";
+    setPolicies(next);
     setNetwork(new Set());
   };
 
@@ -155,8 +150,9 @@ export function PermissionManagerModal({ app, onDone, onCancel }) {
       const updated = await postAppAction({
         action: "permissions",
         name: app.name,
-        permissions: [...perms],
-        network: perms.has("network") ? [...network] : [],
+        policies,
+        trust,
+        network: policies["network.fetch"] === "deny" ? [] : [...network],
       });
       onDone(updated);
     } catch (e) {
@@ -166,55 +162,54 @@ export function PermissionManagerModal({ app, onDone, onCancel }) {
   };
 
   return (
-    <AppModal
-      title={tr("“{0}”权限管理", app.title)}
-      busy={busy}
-      onClose={onCancel}
-      footer={(
-        <footer className="app-modal-footer app-modal-footer-split">
-          <div className="hub-actions">
-            <button type="button" className="quiet-button" disabled={busy} onClick={grantAll}>{tr("全部授予")}</button>
-            <button type="button" className="quiet-button" disabled={busy} onClick={clearAll}>{tr("全部取消")}</button>
-          </div>
-          <div className="hub-actions">
-            <button type="button" className="quiet-button" disabled={busy} onClick={onCancel}>{tr("取消")}</button>
-            <button type="button" className="primary" disabled={busy} onClick={save}>{tr(app.granted ? "保存权限" : "确认并启用")}</button>
-          </div>
-        </footer>
+    <>
+      <AppModal
+        title={tr("“{0}”权限管理", app.title)}
+        size="wide"
+        busy={busy}
+        onClose={onCancel}
+        footer={(
+          <footer className="app-modal-footer app-modal-footer-split">
+            <div className="hub-actions">
+              <button type="button" className="quiet-button" disabled={busy} onClick={allowAll}>{tr("全部允许")}</button>
+              <button type="button" className="quiet-button" disabled={busy} onClick={denyAll}>{tr("全部拒绝")}</button>
+              <button type="button" className="quiet-button" disabled={busy} onClick={() => setAuditOpen(true)}>
+                <History size={13} aria-hidden="true" />{tr("审计记录")}
+              </button>
+            </div>
+            <div className="hub-actions">
+              <button type="button" className="quiet-button" disabled={busy} onClick={onCancel}>{tr("取消")}</button>
+              <button type="button" className="primary" disabled={busy} onClick={save}>{tr(app.granted ? "保存权限" : "确认并启用")}</button>
+            </div>
+          </footer>
+        )}
+      >
+        {hasMCP && (
+          <p className="hub-warning">{tr("此应用声明了 MCP 兼容能力，已在下方拆分为细粒度权限并支持按需审批与风险分级。")}</p>
+        )}
+        <PermissionMatrixEditor
+          catalog={catalog}
+          declaredIds={app.declared_fine_permissions || []}
+          policies={policies}
+          onChangePolicies={setPolicies}
+          trust={trust}
+          onChangeTrust={setTrust}
+          network={app.network || []}
+          allowedHosts={network}
+          onToggleHost={toggleHost}
+          busy={busy}
+        />
+        {error && <p className="hub-error" role="alert">{error}</p>}
+      </AppModal>
+      {auditOpen && (
+        <AuditLogModal
+          principalType="app"
+          principalID={app.name}
+          title={tr("“{0}”权限审计记录", app.title)}
+          onClose={() => setAuditOpen(false)}
+        />
       )}
-    >
-      {hasMCP
-        ? <p className="hub-warning">{tr("此应用申请了 MCP 权限，开启后可执行 Cage 的全部管理与敏感操作，请谨慎授权。")}</p>
-        : <p className="field-help">{tr("按需开启或关闭权限；未开启的权限在运行时会向你动态申请。")}</p>}
-      <div className="app-perm-list">
-        {app.permissions.length === 0 && <p className="field-help">{tr("不需要任何权限")}</p>}
-        {app.permissions.map(p => (
-          <div key={p}>
-            <label className="app-perm-row">
-              <input type="checkbox" checked={perms.has(p)} disabled={busy} onChange={() => togglePerm(p)} />
-              <span className="app-perm-row-body">
-                <span className="app-perm-row-head">
-                  <code>{p}</code>
-                  {p === "mcp" && <span className="hub-badge warn">{tr("高风险")}</span>}
-                </span>
-                <span className="hub-meta">{tr(PERMISSION_TEXT[p] || p)}</span>
-              </span>
-            </label>
-            {p === "network" && app.network?.length > 0 && (
-              <div className="app-perm-hosts">
-                {app.network.map(host => (
-                  <label key={host} className="app-check">
-                    <input type="checkbox" checked={perms.has("network") && network.has(host)} disabled={busy} onChange={() => toggleHost(host)} />
-                    <code>{host}</code>
-                  </label>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-      {error && <p className="hub-error" role="alert">{error}</p>}
-    </AppModal>
+    </>
   );
 }
 

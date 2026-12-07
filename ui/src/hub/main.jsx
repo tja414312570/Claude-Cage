@@ -13,6 +13,7 @@ import { BaseSetup } from "./base-setup";
 import { OperationsPage } from "./operations";
 import { AppsPage, AppWindowPage } from "./apps";
 import { AppMenuPage, menuIcon, useAppMenus } from "./app-menus";
+import { ApprovalModal } from "./authz.jsx";
 import { HubStatusBar } from "./status-bar";
 import { baseSetupVisible } from "./setup-state";
 import logo from "../logo.png";
@@ -264,6 +265,7 @@ function Hub() {
       </div>
       </div>
       <HubStatusBar />
+      <ApprovalModal active={state.ready} />
     </div>
   );
 }
