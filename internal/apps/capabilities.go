@@ -303,7 +303,7 @@ func (rc *runCtx) authorizeFine(ctx context.Context, finePerm, legacyPerm, toolN
 	if host != "" {
 		msg = fmt.Sprintf("应用“%s”正在请求访问网站 %s。是否允许？", rc.m.Title(), host)
 	}
-	answer, err := rc.e.ask(rc.run, Question{
+	answer, err := rc.e.ask(ctx, rc.run, Question{
 		ID:      newID(),
 		Title:   "动态权限申请",
 		Message: msg,
@@ -373,7 +373,8 @@ var methodPermission = map[string]string{
 	"settings.get": "", "store.get": "", "store.set": "", "store.delete": "", "artifact.save": "",
 	// Asking the person who started the run needs no permission: it reaches
 	// nobody but them, through the window they are already using.
-	"ask": "",
+	"ask":         "",
+	"ask.dismiss": "",
 }
 
 func (rc *runCtx) dispatch(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -427,7 +428,9 @@ func (rc *runCtx) dispatch(ctx context.Context, method string, params json.RawMe
 	case method == "artifact.save":
 		return rc.artifact(params)
 	case method == "ask":
-		return rc.ask(params)
+		return rc.ask(ctx, params)
+	case method == "ask.dismiss":
+		return map[string]any{"dismissed": rc.e.dismissQuestion(rc.run.ID)}, nil
 	}
 	return nil, fmt.Errorf("没有接口 %s", method)
 }
@@ -490,7 +493,7 @@ func sanitizeQuestionAction(in *QuestionAction) (*QuestionAction, error) {
 
 // ask puts a question to the person who started the run and waits for the
 // answer. The run ends, or the wait times out, when nobody answers.
-func (rc *runCtx) ask(params json.RawMessage) (any, error) {
+func (rc *runCtx) ask(ctx context.Context, params json.RawMessage) (any, error) {
 	in, err := decode[askInput](params)
 	if err != nil {
 		return nil, err
@@ -543,7 +546,7 @@ func (rc *runCtx) ask(params json.RawMessage) (any, error) {
 	if in.TimeoutSeconds > 0 {
 		timeout = min(time.Duration(in.TimeoutSeconds)*time.Second, askMaxTimeout)
 	}
-	answer, err := rc.e.ask(rc.run, Question{
+	answer, err := rc.e.ask(ctx, rc.run, Question{
 		ID: newID(), Title: in.Title, Message: in.Message, Options: in.Options, Action: action, Text: in.Text, AskedAt: time.Now().UTC(),
 	}, timeout)
 	if err != nil {

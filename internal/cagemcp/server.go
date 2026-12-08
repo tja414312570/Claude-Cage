@@ -283,12 +283,27 @@ func tail(text string, limit int) string {
 
 // ---- instances ----
 
+type instanceListInput struct {
+	Group         string   `json:"group,omitempty" jsonschema:"optional group filter (use \"__ungrouped__\" for ungrouped instances)"`
+	Groups        []string `json:"groups,omitempty" jsonschema:"optional list of group names to include (also supports \"__ungrouped__\")"`
+	ExcludeGroups []string `json:"exclude_groups,omitempty" jsonschema:"optional list of group names to exclude (also supports \"__ungrouped__\")"`
+	Tag           string   `json:"tag,omitempty" jsonschema:"optional tag filter"`
+	Tags          []string `json:"tags,omitempty" jsonschema:"optional list of tags (matches instances having any listed tag)"`
+	Country       string   `json:"country,omitempty" jsonschema:"optional exit ISO country code (e.g. JP, SG, US)"`
+	Countries     []string `json:"countries,omitempty" jsonschema:"optional list of exit ISO country codes"`
+	State         string   `json:"state,omitempty" jsonschema:"optional state filter: running, stopped, or service"`
+	Proxy         string   `json:"proxy,omitempty" jsonschema:"optional proxy id or name filter"`
+	Query         string   `json:"query,omitempty" jsonschema:"optional substring search across name, id, proxy, group, tags, and exit ip"`
+}
+
 type createInput struct {
 	instances.SettingsSpec
-	Base string `json:"base,omitempty"`
-	RequestID string `json:"request_id,omitempty"`
-	Name  string `json:"name" jsonschema:"name of the new instance"`
-	Proxy string `json:"proxy" jsonschema:"id or name of the proxy (from proxy_status) all of the instance's traffic leaves through"`
+	Base      string   `json:"base,omitempty"`
+	RequestID string   `json:"request_id,omitempty"`
+	Name      string   `json:"name" jsonschema:"name of the new instance"`
+	Proxy     string   `json:"proxy" jsonschema:"id or name of the proxy (from proxy_status) all of the instance's traffic leaves through"`
+	Group     string   `json:"group,omitempty" jsonschema:"optional initial group name"`
+	Tags      []string `json:"tags,omitempty" jsonschema:"optional initial tags (up to 20 tags of 32 chars)"`
 }
 type setProxyInput struct {
 	Instance string `json:"instance" jsonschema:"stopped instance"`
@@ -325,27 +340,84 @@ type deleteInput struct {
 func (s *Server) registerInstanceTools(server *mcp.Server) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "instance_list",
-		Description: "List Cage instances (independent environments, each with its own VM, proxy and logins) and whether each runs.",
+		Description: "List Cage instances (independent environments, each with its own VM, proxy and logins) and whether each runs. Optional filters narrow by group, tag, exit country, state, proxy, or query.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in instanceListInput) (*mcp.CallToolResult, any, error) {
 		list, err := s.Instances.List(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		return jsonResult(list)
+		if s.Proxies != nil {
+			if exits, exErr := s.Proxies.Exits(ctx); exErr == nil && len(exits) > 0 {
+				exitsByKey := make(map[string]*proxyhub.Verification, len(exits)*2)
+				for _, ex := range exits {
+					if ex.Verification == nil {
+						continue
+					}
+					if id := strings.TrimSpace(ex.ID); id != "" {
+						exitsByKey[id] = ex.Verification
+					}
+					if name := strings.TrimSpace(ex.Name); name != "" {
+						if _, exists := exitsByKey[name]; !exists {
+							exitsByKey[name] = ex.Verification
+						}
+					}
+				}
+				for i := range list {
+					v := exitsByKey[strings.TrimSpace(list[i].Proxy)]
+					if v == nil {
+						v = exitsByKey[strings.TrimSpace(list[i].ProxyName)]
+					}
+					if v != nil {
+						list[i].ExitIP = strings.TrimSpace(v.IP)
+						list[i].ExitCountry = strings.ToUpper(strings.TrimSpace(v.CountryCode))
+						list[i].ExitCountryName = strings.TrimSpace(v.Country)
+					}
+				}
+			}
+		}
+		filtered := instances.FilterInfos(list, instances.Filter{
+			Group:         in.Group,
+			Groups:        in.Groups,
+			ExcludeGroups: in.ExcludeGroups,
+			Tag:           in.Tag,
+			Tags:          in.Tags,
+			Country:       in.Country,
+			Countries:     in.Countries,
+			State:         in.State,
+			Proxy:         in.Proxy,
+			Query:         in.Query,
+		})
+		return jsonResult(filtered)
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "instance_create",
 		Description: "Make an empty instance bound to a proxy of proxy management. Starting it for the first time builds its environment; all of its traffic leaves through the proxy.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createInput) (*mcp.CallToolResult, any, error) {
 		if s.UseHubCommands {
-			inst, err := hubserver.CreatePlatformInstance(ctx, s.Root, in.Name, in.Proxy, in.Base, in.RequestID, in.SettingsSpec)
-			if err != nil { return nil, nil, err }
+			inst, err := hubserver.CreatePlatformInstanceWithLabels(ctx, s.Root, in.Name, in.Proxy, in.Base, in.RequestID, in.SettingsSpec, in.Group, in.Tags)
+			if err != nil {
+				return nil, nil, err
+			}
 			return jsonResult(inst)
 		}
 		inst, err := s.Instances.Create(in.Name, in.Proxy)
 		if err != nil {
 			return nil, nil, err
+		}
+		if g := strings.TrimSpace(in.Group); g != "" {
+			updated, setErr := s.Instances.SetGroup(inst.ID, g)
+			if setErr != nil {
+				return nil, nil, setErr
+			}
+			inst = updated
+		}
+		if len(in.Tags) > 0 {
+			updated, setErr := s.Instances.SetTags(inst.ID, in.Tags)
+			if setErr != nil {
+				return nil, nil, setErr
+			}
+			inst = updated
 		}
 		return jsonResult(inst)
 	})

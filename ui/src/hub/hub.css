@@ -1570,6 +1570,103 @@ button.primary.danger:disabled { opacity: 0.45; }
   font-weight: 500;
 }
 
+.instance-group-badge.is-clickable {
+  cursor: pointer;
+}
+
+.instance-group-badge.is-clickable:hover,
+.instance-labels-btn:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.instance-labels-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  border: 1px dashed var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  opacity: 0.72;
+}
+
+.hub-item:hover .instance-labels-btn {
+  opacity: 1;
+}
+
+.instances-filter-count {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.instance-labels-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.instance-labels-row {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.instance-labels-field {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.instance-labels-label {
+  font-size: 12px;
+  color: var(--muted);
+  padding-top: 4px;
+}
+
+.instance-tag-editor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 1;
+}
+
+.instance-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--chrome);
+  font-size: 12px;
+}
+
+.instance-tag-chip button {
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.instance-tag-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .instance-tag-badge {
   display: inline-flex;
   align-items: center;
@@ -1752,6 +1849,88 @@ button.primary.danger:disabled { opacity: 0.45; }
   width: 15px;
   height: 15px;
   accent-color: var(--accent);
+}
+
+.batch-country-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.batch-country-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.batch-country-chip:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.batch-country-chip.active {
+  background: color-mix(in srgb, var(--accent) 14%, var(--paper));
+  border-color: var(--accent);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.batch-proxy-selection-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.batch-hidden-warn {
+  color: var(--warn, #b45309);
+  font-size: 12px;
+}
+
+.batch-target-group-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 2%, var(--paper));
+}
+
+.batch-target-group-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.batch-target-group-head strong {
+  font-size: 12.5px;
+}
+
+.batch-target-group-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.batch-target-group-input {
+  width: 150px;
+  min-width: 110px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--input, var(--paper));
+  color: var(--ink);
+  font-size: 12px;
 }
 
 .batch-proxy-list {

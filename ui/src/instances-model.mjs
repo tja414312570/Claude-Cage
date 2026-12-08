@@ -129,22 +129,130 @@ export function exitOf(proxy, exitInfo) {
   return exitInfo?.[proxy?.id] || proxy?.exit || { state: "missing" };
 }
 
-// Batch creation filters proxies by the visible name, port, policy country
-// and the exit IP/country returned by network verification.
-export function filterBatchProxies(proxies, exitInfo, { query = "", country = "", verifiedOnly = false } = {}) {
+export const PRESET_GROUPS = ["轻量浏览器", "完整工作台", "Claude", "安卓虚拟机"];
+export const UNGROUPED_FILTER = "__ungrouped__";
+
+export function parseTagsInput(raw) {
+  const out = [];
+  const seen = new Set();
+  for (const part of String(raw || "").split(/[,，]/)) {
+    const tag = part.trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    out.push(tag);
+  }
+  return out;
+}
+
+/**
+ * Computes total, target-group, and other-group instance counts per proxy ID.
+ */
+export function buildProxyGroupUsage(proxies, instances = [], targetGroup = "") {
+  const cleanGroup = String(targetGroup || "").trim();
+  const byProxy = new Map();
+  const hasInstanceList = Array.isArray(instances) && instances.length > 0;
+
+  if (hasInstanceList) {
+    for (const inst of instances) {
+      const pid = String(inst?.proxy || "").trim();
+      if (!pid) continue;
+      const cur = byProxy.get(pid) || { total: 0, inGroup: 0, otherGroups: 0 };
+      cur.total += 1;
+      const g = String(inst?.group || "").trim();
+      if (cleanGroup && g === cleanGroup) {
+        cur.inGroup += 1;
+      } else if (cleanGroup) {
+        cur.otherGroups += 1;
+      }
+      byProxy.set(pid, cur);
+    }
+  }
+
+  for (const proxy of proxies || []) {
+    if (!proxy?.id) continue;
+    const existing = byProxy.get(proxy.id);
+    if (existing) continue;
+    const fallbackTotal = Array.isArray(proxy.used_by) ? proxy.used_by.length : 0;
+    byProxy.set(proxy.id, {
+      total: fallbackTotal,
+      inGroup: 0,
+      otherGroups: cleanGroup ? fallbackTotal : 0,
+    });
+  }
+  return byProxy;
+}
+
+// Batch creation filters proxies by target group scope, visible name, port,
+// policy country, usage status, unique exit IP and verified exit IP/country.
+export function filterBatchProxies(
+  proxies,
+  exitInfo,
+  {
+    query = "",
+    country = "",
+    countries = [],
+    verifiedOnly = false,
+    unusedOnly = false,
+    uniqueExitIP = false,
+    instances = [],
+    targetGroup = "",
+  } = {},
+) {
   const needle = String(query).trim().toLowerCase();
-  const wantedCountry = String(country).trim().toUpperCase();
-  return (proxies || []).filter(proxy => {
+  const cleanGroup = String(targetGroup || "").trim();
+  const wantedCountries = new Set(
+    Array.isArray(countries) && countries.length
+      ? countries.map(c => String(c || "").trim().toUpperCase()).filter(Boolean)
+      : (String(country || "").trim() ? [String(country).trim().toUpperCase()] : []),
+  );
+  const all = proxies || [];
+  const usageMap = buildProxyGroupUsage(all, instances, cleanGroup);
+  const isUsedInScope = proxy => {
+    if (cleanGroup) return (usageMap.get(proxy?.id)?.inGroup || 0) > 0;
+    const u = usageMap.get(proxy?.id);
+    return u ? u.total > 0 : (proxy?.used_by?.length || 0) > 0;
+  };
+
+  const usedExitIPs = new Set();
+  if (uniqueExitIP) {
+    for (const p of all) {
+      if (isUsedInScope(p)) {
+        const ip = String(exitOf(p, exitInfo).verification?.ip || "").trim();
+        if (ip) usedExitIPs.add(ip);
+      }
+    }
+  }
+  const filtered = all.filter(proxy => {
     const info = exitOf(proxy, exitInfo).verification || {};
     const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
+    const ip = String(info.ip || "").trim();
+    const used = isUsedInScope(proxy);
     const text = [
       proxy.name, proxy.node_name, proxy.port, code, info.country,
       info.ip, info.region, info.city,
     ].filter(Boolean).join(" ").toLowerCase();
     if (needle && !text.includes(needle)) return false;
-    if (wantedCountry && code !== wantedCountry) return false;
-    if (verifiedOnly && !info.ip) return false;
+    if (wantedCountries.size > 0 && !wantedCountries.has(code)) return false;
+    if (verifiedOnly && !ip) return false;
+    if (unusedOnly && used) return false;
+    if (unusedOnly && uniqueExitIP && ip && usedExitIPs.has(ip)) return false;
     return true;
+  });
+  if (!uniqueExitIP) return filtered;
+  const preferredIdByIP = new Map();
+  for (const proxy of filtered) {
+    const ip = String(exitOf(proxy, exitInfo).verification?.ip || "").trim();
+    if (!ip) continue;
+    const prev = preferredIdByIP.get(ip);
+    const isUnused = !isUsedInScope(proxy);
+    if (!prev || (prev.used && isUnused)) {
+      preferredIdByIP.set(ip, { id: proxy.id, used: !isUnused });
+    }
+  }
+  return filtered.filter(proxy => {
+    const ip = String(exitOf(proxy, exitInfo).verification?.ip || "").trim();
+    if (!ip) return true;
+    return preferredIdByIP.get(ip)?.id === proxy.id;
   });
 }
 
@@ -155,19 +263,34 @@ export function instanceStatus(item) {
   return instanceState(item);
 }
 
+/**
+ * Resolves the uppercase exit country code of an instance from its bound proxy.
+ */
+export function instanceCountryCode(item, proxyById, exitInfo) {
+  const proxy = item?.proxy && proxyById ? proxyById.get(item.proxy) : null;
+  if (!proxy) return "";
+  const info = exitOf(proxy, exitInfo).verification || {};
+  return String(info.country_code || proxy.exit_policy?.country_code || "").trim().toUpperCase();
+}
+
 // The instance list is filtered by an already-created instance's name, proxy,
-// stable status and labels. These controls never participate in creating an
-// instance.
-export function filterInstances(items, nameQuery, proxy, status = "", group = "", tag = "") {
+// stable status, labels and exit country.
+export function filterInstances(items, nameQuery, proxy, status = "", group = "", tag = "", country = "", proxyById = null, exitInfo = null) {
   const query = String(nameQuery || "").trim().toLocaleLowerCase();
+  const wantedCountry = String(country || "").trim().toUpperCase();
   return items.filter(item => {
     const haystack = `${item.name || ""} ${item.proxy_name || ""} ${item.proxy || ""}`.toLocaleLowerCase();
     const matchesName = !query || haystack.includes(query);
     const matchesProxy = !proxy || item.proxy === proxy;
     const matchesStatus = !status || instanceStatus(item) === status;
-    const matchesGroup = !group || (item.group || "") === group;
+    const matchesGroup = !group
+      ? true
+      : group === UNGROUPED_FILTER
+        ? !String(item.group || "").trim()
+        : (item.group || "") === group;
     const matchesTag = !tag || (item.tags || []).includes(tag);
-    return matchesName && matchesProxy && matchesStatus && matchesGroup && matchesTag;
+    const matchesCountry = !wantedCountry || instanceCountryCode(item, proxyById, exitInfo) === wantedCountry;
+    return matchesName && matchesProxy && matchesStatus && matchesGroup && matchesTag && matchesCountry;
   });
 }
 
@@ -199,6 +322,18 @@ export function sortInstances(items, order = "") {
     case "proxy":
       return list.sort((a, b) =>
         String(a.proxy_name || "").localeCompare(String(b.proxy_name || "")) || byName(a, b));
+    case "group": {
+      const groupRank = g => {
+        const clean = String(g || "").trim();
+        if (!clean) return Number.MAX_SAFE_INTEGER;
+        const idx = PRESET_GROUPS.indexOf(clean);
+        return idx >= 0 ? idx : PRESET_GROUPS.length;
+      };
+      return list.sort((a, b) =>
+        groupRank(a.group) - groupRank(b.group)
+        || String(a.group || "").localeCompare(String(b.group || ""))
+        || byName(a, b));
+    }
     case "created":
       return list.sort((a, b) => String(b.created || "").localeCompare(String(a.created || "")) || byName(a, b));
     default:

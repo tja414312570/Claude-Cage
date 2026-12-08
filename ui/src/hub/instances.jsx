@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { LoaderCircle, Network, Plus, RefreshCw, Search, Server, Upload } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { useWindowVisibility } from "../window-visibility";
-import { canBatchSelect, canDeleteInstance, copyName, exitOf, filterBatchProxies, filterInstances, formatBytes, instanceLabels, instanceState, nextInstanceName, pollDelay, sortInstances, suggestedProxy } from "../instances-model.mjs";
-import { cloneInstanceConfig as clone } from "../instance-config.mjs";
+import { buildProxyGroupUsage, canBatchSelect, canDeleteInstance, copyName, exitOf, filterBatchProxies, filterInstances, formatBytes, instanceCountryCode, instanceLabels, instanceState, nextInstanceName, parseTagsInput, pollDelay, sortInstances, suggestedProxy } from "../instances-model.mjs";
+import { cloneInstanceConfig as clone, presetFeatures } from "../instance-config.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hostClientMode } from "./runtime-env.mjs";
 import { openAsyncUrlInNewTab, openUrlInNewTab } from "./window-open.mjs";
@@ -25,7 +25,7 @@ import {
   updateInstanceNetwork,
   waitInstanceOperation,
 } from "./instances-api.mjs";
-import { BatchCreateInstanceForm, CreateConfigModal, CreateInstanceForm, ImportInstanceForm } from "./instances-forms.jsx";
+import { BatchCreateInstanceForm, CreateConfigModal, CreateInstanceForm, GroupSuggestionsDatalist, ImportInstanceForm } from "./instances-forms.jsx";
 import { InstanceList, InstancesBatchBar, InstancesFilterBar } from "./instances-list.jsx";
 
 export function InstancesPage({ onProxies, active = true }) {
@@ -37,7 +37,7 @@ export function InstancesPage({ onProxies, active = true }) {
   const [listError, setListError] = useState("");
   const [openingId, setOpeningId] = useState("");
   const [openReady, setOpenReady] = useState(null);
-  const [filterName, setFilterName] = useState(""), [filterProxy, setFilterProxy] = useState(""), [filterStatus, setFilterStatus] = useState("");
+  const [filterName, setFilterName] = useState(""), [filterProxy, setFilterProxy] = useState(""), [filterCountry, setFilterCountry] = useState(""), [filterStatus, setFilterStatus] = useState("");
   const [filterGroup, setFilterGroup] = useState(""), [filterTag, setFilterTag] = useState("");
   const [batchGroup, setBatchGroup] = useState(""), [batchTags, setBatchTags] = useState("");
   const [sortOrder, setSortOrder] = useState("");
@@ -45,17 +45,21 @@ export function InstancesPage({ onProxies, active = true }) {
   const [createMode, setCreateMode] = useState("");
   const [newName, setNewName] = useState(""), [newProxy, setNewProxy] = useState("");
   const [newBase, setNewBase] = useState("");
+  const [newGroup, setNewGroup] = useState(""), [newTags, setNewTags] = useState("");
   const [batchProxies, setBatchProxies] = useState([]);
   const [batchCount, setBatchCount] = useState("1"), [batchPrefix, setBatchPrefix] = useState("cage");
   const [batchBase, setBatchBase] = useState("");
+  const [batchCreateGroup, setBatchCreateGroup] = useState(""), [batchCreateTags, setBatchCreateTags] = useState("");
   const [importingOpen, setImportingOpen] = useState(false), [importing, setImporting] = useState(false);
   const [importFile, setImportFile] = useState(null), [importName, setImportName] = useState(""), [importProxy, setImportProxy] = useState("");
   const [selectedInstances, setSelectedInstances] = useState(new Set());
   const [batchDeleteConfirm, setBatchDeleteConfirm] = useState(false);
   const [batchDeleteProgress, setBatchDeleteProgress] = useState("");
   const [proxyQuery, setProxyQuery] = useState("");
-  const [proxyCountry, setProxyCountry] = useState("");
+  const [proxyCountries, setProxyCountries] = useState([]);
   const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [unusedOnly, setUnusedOnly] = useState(false);
+  const [uniqueExitIP, setUniqueExitIP] = useState(false);
   const [exitInfo, setExitInfo] = useState({});
   const [verifying, setVerifying] = useState(false);
   const [verifyProgress, setVerifyProgress] = useState({ done: 0, total: 0 });
@@ -173,6 +177,11 @@ export function InstancesPage({ onProxies, active = true }) {
     try {
       const defaults = await fetchInstanceDefaults();
       setConfigDefaults(defaults);
+      const initialFeatures = spec.group === "轻量浏览器"
+        ? presetFeatures("browser", defaults.features)
+        : (spec.group === "完整工作台" || spec.group === "Claude")
+          ? presetFeatures("workbench", defaults.features)
+          : clone(defaults.features);
       setConfigDraft({
         resources: {
           automatic: true,
@@ -180,7 +189,7 @@ export function InstancesPage({ onProxies, active = true }) {
           cpus: defaults.cpus,
           disk_gib: defaults.disk_gib,
         },
-        features: clone(defaults.features),
+        features: initialFeatures,
       });
       setCreateConfig({ ...spec, requestId: crypto.randomUUID?.() || `${Date.now()}-${Math.random()}` });
     } catch (e) {
@@ -192,7 +201,15 @@ export function InstancesPage({ onProxies, active = true }) {
     event.preventDefault();
     const name = newName.trim();
     if (!name || !newProxy) return;
-    await openCreateConfig({ mode: "single", name, proxy: newProxy, base: newBase, total: 1 });
+    await openCreateConfig({
+      mode: "single",
+      name,
+      proxy: newProxy,
+      base: newBase,
+      group: newGroup.trim(),
+      tags: parseTagsInput(newTags),
+      total: 1,
+    });
   };
 
   const openCreate = () => {
@@ -202,14 +219,20 @@ export function InstancesPage({ onProxies, active = true }) {
     setNewName(nextInstanceName(items || []));
     const activeBase = baseVersions.find(version => version.active)?.id || "";
     setNewBase(activeBase);
+    setNewGroup("");
+    setNewTags("");
     if (!newProxy && proxies.length) setNewProxy(suggestedProxy(proxies));
     setBatchProxies([]);
     setBatchCount("1");
     setBatchPrefix("cage");
     setBatchBase(activeBase);
+    setBatchCreateGroup("");
+    setBatchCreateTags("");
     setProxyQuery("");
-    setProxyCountry("");
+    setProxyCountries([]);
     setVerifiedOnly(false);
+    setUnusedOnly(false);
+    setUniqueExitIP(false);
     setCreateMode("single");
   };
 
@@ -258,13 +281,19 @@ export function InstancesPage({ onProxies, active = true }) {
       const spec = { resources: configDraft.resources, features: configDraft.features };
       if (createConfig.mode === "single") {
         const reply = await postInstances({
-          action: "create", request_id: createConfig.requestId, name: createConfig.name, proxy: createConfig.proxy, base: createConfig.base, ...spec,
+          action: "create", request_id: createConfig.requestId, name: createConfig.name, proxy: createConfig.proxy, base: createConfig.base,
+          ...(createConfig.group ? { group: createConfig.group } : {}),
+          ...(createConfig.tags?.length ? { tags: createConfig.tags } : {}),
+          ...spec,
         });
         if (reply?.id) count = 1;
       } else {
         const reply = await postInstances({
           action: "batch-create", request_id: createConfig.requestId, proxies: createConfig.proxies, count: createConfig.count,
-          prefix: createConfig.prefix, base: createConfig.base, ...spec,
+          prefix: createConfig.prefix, base: createConfig.base,
+          ...(createConfig.group ? { group: createConfig.group } : {}),
+          ...(createConfig.tags?.length ? { tags: createConfig.tags } : {}),
+          ...spec,
         });
         count = (reply?.created || []).length;
         failures = reply?.failed || [];
@@ -328,6 +357,8 @@ export function InstancesPage({ onProxies, active = true }) {
       count,
       prefix: batchPrefix.trim() || "cage",
       base: batchBase,
+      group: batchCreateGroup.trim(),
+      tags: parseTagsInput(batchCreateTags),
       total: batchProxies.length * count,
     });
   };
@@ -593,6 +624,27 @@ export function InstancesPage({ onProxies, active = true }) {
 
   const submitForm = async event => {
     event.preventDefault();
+    if (form.kind === "set-labels") {
+      setSending(true);
+      setError("");
+      setNotice("");
+      try {
+        await postInstances({ action: "set-group", instance: form.id, group: String(form.group || "").trim() });
+        const pendingTags = parseTagsInput(form.tagInput);
+        const nextTags = pendingTags.length ? [...new Set([...(form.tags || []), ...pendingTags])] : (form.tags || []);
+        await postInstances({ action: "set-tags", instance: form.id, tags: nextTags });
+        await load();
+        if (mounted.current) {
+          setForm(null);
+          setNotice(tr("已保存分组与标签"));
+        }
+      } catch (e) {
+        if (mounted.current) setError(e.message);
+      } finally {
+        if (mounted.current) setSending(false);
+      }
+      return;
+    }
     const body = { action: form.kind, instance: form.id };
     if (form.kind === "rename" || form.kind === "clone") body.name = form.value.trim();
     if (form.kind === "clone" || form.kind === "set-proxy") body.proxy = form.proxy;
@@ -693,19 +745,44 @@ export function InstancesPage({ onProxies, active = true }) {
   const usableProxies = proxies.filter(p => !p.problem);
   const usableProxyIDs = new Set(usableProxies.map(p => p.id));
   const countryNames = {};
+  const countryCounts = {};
   for (const proxy of usableProxies) {
     const info = exitOf(proxy, exitInfo).verification || {};
     const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
-    if (code) countryNames[code] = info.country || code;
+    if (code) {
+      countryNames[code] = info.country || code;
+      countryCounts[code] = (countryCounts[code] || 0) + 1;
+    }
   }
-  const countryOptions = Object.entries(countryNames).sort(([a], [b]) => a.localeCompare(b));
+  const countryOptions = Object.entries(countryNames)
+    .map(([code, name]) => [code, name, countryCounts[code] || 0])
+    .sort(([a], [b]) => a.localeCompare(b));
+  const proxyUsageMap = buildProxyGroupUsage(usableProxies, items || [], batchCreateGroup);
   const filteredBatchProxies = filterBatchProxies(usableProxies, exitInfo, {
-    query: proxyQuery, country: proxyCountry, verifiedOnly,
+    query: proxyQuery, countries: proxyCountries, verifiedOnly, unusedOnly, uniqueExitIP,
+    instances: items || [], targetGroup: batchCreateGroup,
   });
   const allFilteredSelected = filteredBatchProxies.length > 0 && filteredBatchProxies.every(proxy => batchProxies.includes(proxy.id));
   const someFilteredSelected = filteredBatchProxies.some(proxy => batchProxies.includes(proxy.id));
-  const filtered = sortInstances(filterInstances(items || [], filterName, filterProxy, filterStatus, filterGroup, filterTag), sortOrder);
-  const labels = instanceLabels(items || []);
+  const proxyById = new Map(proxies.map(p => [p.id, p]));
+  const instCountryNames = {};
+  const instCountryCounts = {};
+  for (const inst of items || []) {
+    const code = instanceCountryCode(inst, proxyById, exitInfo);
+    if (!code) continue;
+    const proxy = inst.proxy ? proxyById.get(inst.proxy) : null;
+    const info = proxy ? (exitOf(proxy, exitInfo).verification || {}) : {};
+    instCountryNames[code] = info.country || code;
+    instCountryCounts[code] = (instCountryCounts[code] || 0) + 1;
+  }
+  const instanceCountryOptions = Object.entries(instCountryNames)
+    .map(([code, name]) => [code, name, instCountryCounts[code] || 0])
+    .sort(([a], [b]) => a.localeCompare(b));
+  const filtered = sortInstances(filterInstances(items || [], filterName, filterProxy, filterStatus, filterGroup, filterTag, filterCountry, proxyById, exitInfo), sortOrder);
+  const labels = {
+    ...instanceLabels(items || []),
+    groupedCount: (items || []).filter(item => Boolean(String(item?.group || "").trim())).length,
+  };
   const selectableInstances = filtered.filter(canBatchSelect);
   const allSelected = selectableInstances.length > 0 && selectableInstances.every(item => selectedInstances.has(item.id));
   const someSelected = selectedInstances.size > 0;
@@ -713,8 +790,8 @@ export function InstancesPage({ onProxies, active = true }) {
     const item = (items || []).find(other => other.id === id);
     return item && canDeleteInstance(item);
   });
-  const filtering = Boolean(filterName.trim() || filterProxy || filterStatus || filterGroup || filterTag);
-  const clearFilters = () => { setFilterName(""); setFilterProxy(""); setFilterStatus(""); setFilterGroup(""); setFilterTag(""); };
+  const filtering = Boolean(filterName.trim() || filterProxy || filterCountry || filterStatus || filterGroup || filterTag);
+  const clearFilters = () => { setFilterName(""); setFilterProxy(""); setFilterCountry(""); setFilterStatus(""); setFilterGroup(""); setFilterTag(""); };
   const setLabels = async (action, extra) => {
     const ids = [...selectedInstances];
     if (!ids.length || sending) return;
@@ -830,6 +907,10 @@ export function InstancesPage({ onProxies, active = true }) {
               setNewProxy={setNewProxy}
               newBase={newBase}
               setNewBase={setNewBase}
+              newGroup={newGroup}
+              setNewGroup={setNewGroup}
+              newTags={newTags}
+              setNewTags={setNewTags}
               proxies={proxies}
               baseVersions={baseVersions}
               sending={sending}
@@ -841,14 +922,19 @@ export function InstancesPage({ onProxies, active = true }) {
               hideHeader
               proxyQuery={proxyQuery}
               setProxyQuery={setProxyQuery}
-              proxyCountry={proxyCountry}
-              setProxyCountry={setProxyCountry}
+              proxyCountries={proxyCountries}
+              setProxyCountries={setProxyCountries}
               countryOptions={countryOptions}
               verifiedOnly={verifiedOnly}
               setVerifiedOnly={setVerifiedOnly}
+              unusedOnly={unusedOnly}
+              setUnusedOnly={setUnusedOnly}
+              uniqueExitIP={uniqueExitIP}
+              setUniqueExitIP={setUniqueExitIP}
               verifying={verifying}
               verifyProgress={verifyProgress}
               verifyBatchExits={verifyBatchExits}
+              totalUsableProxies={usableProxies.length}
               filteredBatchProxies={filteredBatchProxies}
               allFilteredSelected={allFilteredSelected}
               someFilteredSelected={someFilteredSelected}
@@ -857,10 +943,16 @@ export function InstancesPage({ onProxies, active = true }) {
               setBatchProxies={setBatchProxies}
               toggleProxy={toggleProxy}
               exitInfo={exitInfo}
+              proxyUsageMap={proxyUsageMap}
+              availableGroups={labels.groups}
               batchCount={batchCount}
               setBatchCount={setBatchCount}
               batchPrefix={batchPrefix}
               setBatchPrefix={setBatchPrefix}
+              batchCreateGroup={batchCreateGroup}
+              setBatchCreateGroup={setBatchCreateGroup}
+              batchCreateTags={batchCreateTags}
+              setBatchCreateTags={setBatchCreateTags}
               baseVersions={baseVersions}
               batchBase={batchBase}
               setBatchBase={setBatchBase}
@@ -887,6 +979,7 @@ export function InstancesPage({ onProxies, active = true }) {
         />
       )}
 
+      <GroupSuggestionsDatalist groups={labels.groups} />
       {someSelected ? (
         <InstancesBatchBar
           allSelected={allSelected}
@@ -917,11 +1010,15 @@ export function InstancesPage({ onProxies, active = true }) {
           setFilterName={setFilterName}
           filterProxy={filterProxy}
           setFilterProxy={setFilterProxy}
+          filterCountry={filterCountry}
+          setFilterCountry={setFilterCountry}
+          instanceCountryOptions={instanceCountryOptions}
           filterStatus={filterStatus}
           setFilterStatus={setFilterStatus}
           totalCount={totalCount}
           runningCount={runningCount}
           stoppedCount={stoppedCount}
+          filteredCount={filtered.length}
           sortOrder={sortOrder}
           setSortOrder={setSortOrder}
           filterGroup={filterGroup}
@@ -970,7 +1067,7 @@ export function InstancesPage({ onProxies, active = true }) {
       )}
       {batchDeleteConfirm && (
         <div className="hub-callout">
-          <span>将删除 {selectedInstances.size} 个实例，无法恢复。</span>
+          <span>{tr("将删除 {0} 个实例，无法恢复。", selectedInstances.size)}</span>
           <div className="hub-form-actions">
             <button className="quiet-button" type="button" onClick={() => setBatchDeleteConfirm(false)}>{tr("取消")}</button>
             <button className="primary danger" type="button" disabled={sending} onClick={deleteSelectedInstances}>{tr("确认删除")}</button>

@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AppWindow as AppWindowIcon, ArrowDown, ArrowUp, Cpu, HardDrive, Layers, MemoryStick, Network } from "lucide-react";
+import { AppWindow as AppWindowIcon, ArrowDown, ArrowUp, BellRing, Cpu, HardDrive, Layers, MemoryStick, Network } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { useWindowVisibility } from "../window-visibility";
 import { formatBytes } from "../instances-model.mjs";
 import { hubApi } from "./api.mjs";
 import { openAppPage, openAppWindow } from "./apps";
 import { backgroundRuns, removeBackgroundRun } from "./app-background.mjs";
+import { listMinimizedModals, pendingTrayEventName, restoreModal } from "./pending-tray.mjs";
 import { isDesktopHost } from "./runtime-env.mjs";
 
 export function HubStatusBar() {
@@ -19,6 +20,7 @@ export function HubStatusBar() {
   const [background, setBackground] = useState(() => backgroundRuns());
   const [runStates, setRunStates] = useState({});
   const [statusItems, setStatusItems] = useState([]);
+  const [minimizedModals, setMinimizedModals] = useState(() => listMinimizedModals());
   const appsRef = useRef([]);
   const surfacedQuestions = useRef(new Set());
   useEffect(() => {
@@ -46,10 +48,14 @@ export function HubStatusBar() {
   }, [visible]);
   useEffect(() => {
     const sync = () => setBackground(backgroundRuns());
+    const syncTray = () => setMinimizedModals(listMinimizedModals());
+    const trayEv = pendingTrayEventName();
     window.addEventListener("cage-app-background-change", sync);
+    window.addEventListener(trayEv, syncTray);
     window.addEventListener("storage", sync);
     return () => {
       window.removeEventListener("cage-app-background-change", sync);
+      window.removeEventListener(trayEv, syncTray);
       window.removeEventListener("storage", sync);
     };
   }, []);
@@ -189,6 +195,17 @@ export function HubStatusBar() {
           </button>
         );
       })}
+      {minimizedModals.map(item => (
+        <button
+          key={item.id}
+          type="button"
+          className="hub-status-app waiting"
+          title={`${tr("点击恢复弹窗")}：${item.label || item.title}`}
+          onClick={() => restoreModal(item.kind, item.key)}
+        >
+          <BellRing size={13} aria-hidden="true" />{tr("待处理")} · {item.title || tr("请求")}
+        </button>
+      ))}
       <span className="hub-status-clock">{clock.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</span>
     </footer>
   );

@@ -107,3 +107,75 @@ test("runResumePool assigns distinct instances concurrently, cleans before/after
   assert.equal(stopped.includes("i3"), false);
   assert.deepEqual(stopped.sort(), started.sort());
 });
+
+test("classifyAccount treats invalid or expired Session Key as needs_claude", () => {
+  assert.equal(
+    classifyAccount({
+      username: "u_bad_key",
+      recovery_email: "a@gmail.com",
+      recovery_email_verified: true,
+      claude_session_key: "sk-ant-old",
+      check_state: "密钥无效",
+      checked_at: "2026-12-07T00:00:00Z",
+    }),
+    "needs_claude",
+  );
+  assert.equal(
+    classifyAccount({
+      username: "u_expired_key",
+      recovery_email: "a@gmail.com",
+      recovery_email_verified: true,
+      claude_session_key: "sk-ant-exp",
+      claude_session_key_expires: "2020-01-01T00:00:00Z",
+      check_state: "正常",
+      checked_at: "2026-12-07T00:00:00Z",
+    }),
+    "needs_claude",
+  );
+});
+
+test("runResumePool respects maxAccountsPerInstance and distributes accounts across distinct instances", async () => {
+  const targets = ["a1", "a2", "a3", "a4"].map(u => ({
+    account: { username: u, instance_id: "i1", exit_ip: "1.1.1.1" },
+    stage: "needs_claude",
+  }));
+  const instances = ["i1", "i2", "i3", "i4"].map((id, idx) => ({
+    id,
+    name: id,
+    proxy: `p${idx + 1}`,
+    state: { service: false, vm: false },
+  }));
+  const exitIPByProxy = new Map([["p1", "1.1.1.1"], ["p2", "2.2.2.2"], ["p3", "3.3.3.3"], ["p4", "4.4.4.4"]]);
+
+  const summary = await runResumePool({
+    targets,
+    instances,
+    cfg: { concurrency: 2, maxAccountsPerInstance: 1, instanceMode: "auto_rolling", selectedInstanceIds: [], stopWhenDone: true },
+    exitIPByProxy,
+    startInstance: async () => {},
+    stopInstance: async () => {},
+    cleanInstance: async () => {},
+    runAccount: async () => ({ ok: true }),
+  });
+
+  assert.equal(summary.completed, 4);
+  const usedIds = summary.rows.map(r => r.instance_id);
+  assert.equal(new Set(usedIds).size, 4, `expected 4 distinct instances, got ${usedIds.join(",")}`);
+
+  // Also test maxAccountsPerInstance = 2 capping cleanly when fewer instances exist.
+  const twoInstSummary = await runResumePool({
+    targets,
+    instances: instances.slice(0, 2),
+    cfg: { concurrency: 1, maxAccountsPerInstance: 2, instanceMode: "auto_rolling", selectedInstanceIds: [], stopWhenDone: true },
+    exitIPByProxy,
+    startInstance: async () => {},
+    stopInstance: async () => {},
+    cleanInstance: async () => {},
+    runAccount: async () => ({ ok: true }),
+  });
+  assert.equal(twoInstSummary.completed, 4);
+  const counts = new Map();
+  for (const r of twoInstSummary.rows) counts.set(r.instance_id, (counts.get(r.instance_id) || 0) + 1);
+  assert.equal(counts.get("i1"), 2);
+  assert.equal(counts.get("i2"), 2);
+});

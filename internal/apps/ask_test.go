@@ -373,3 +373,45 @@ export default app(async ({ cage, log }) => {
 		t.Fatalf("expected canceled while paused, got state=%s paused=%v", done2.State, done2.Paused)
 	}
 }
+
+func TestDismissPendingQuestion(t *testing.T) {
+	script := `
+import { app } from "cage:app";
+export default app(async ({ cage }) => {
+  const askPromise = cage.ask({
+    title: "需要人工操作",
+    action: { kind: "open_instance_workbench", instance_id: "i1", browser_view: true },
+  });
+  let res = null;
+  for (let i = 0; i < 40; i++) {
+    await cage.sleep(25);
+    res = await cage.dismissAsk();
+    if (res && res.dismissed) break;
+  }
+  const ans = await askPromise;
+  return { res, ans };
+});`
+	e, _, _ := newTestEngine(t, appFiles(askManifest, script))
+	installAndGrant(t, e)
+	e.HasDesktopShell = func() bool { return false }
+
+	r, err := e.StartRun("demo", "go", map[string]any{"email": "a@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done, err := e.Wait(ctx, r.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.State != StateSucceeded {
+		t.Fatalf("expected succeeded, got %s (%s)", done.State, done.Error)
+	}
+	if done.Question != nil {
+		t.Fatalf("expected pending question cleared, got %+v", done.Question)
+	}
+	if !strings.Contains(string(done.Result), `"dismissed":true`) || !strings.Contains(string(done.Result), `"ans":"__dismissed__"`) {
+		t.Fatalf("unexpected result: %s", done.Result)
+	}
+}

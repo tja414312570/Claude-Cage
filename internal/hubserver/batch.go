@@ -62,9 +62,37 @@ func (s *Server) batchCreateInstances(in instanceRequest) ([]instances.Instance,
 		base = dir
 	}
 	if in.RequestID == "" {
-		return BatchCreateInstancesFrom(s.Instances, in.Proxies, in.Count, in.Prefix, base, in.SettingsSpec)
+		created, failed, err := BatchCreateInstancesFrom(s.Instances, in.Proxies, in.Count, in.Prefix, base, in.SettingsSpec)
+		if err == nil {
+			for i := range created {
+				created[i] = applyCreatedLabels(s.Instances, created[i], in.Group, in.Tags)
+			}
+		}
+		return created, failed, err
 	}
 	return s.createRecordedBatch(in, base)
+}
+
+func applyCreatedLabels(m any, inst instances.Instance, group string, tags []string) instances.Instance {
+	if g := strings.TrimSpace(group); g != "" {
+		if sg, ok := m.(interface {
+			SetGroup(id, group string) (instances.Instance, error)
+		}); ok {
+			if updated, err := sg.SetGroup(inst.ID, g); err == nil {
+				inst = updated
+			}
+		}
+	}
+	if len(tags) > 0 {
+		if st, ok := m.(interface {
+			SetTags(id string, tags []string) (instances.Instance, error)
+		}); ok {
+			if updated, err := st.SetTags(inst.ID, tags); err == nil {
+				inst = updated
+			}
+		}
+	}
+	return inst
 }
 
 // The Hub holds baseVersionMu across this call. Persist the names before
@@ -73,7 +101,11 @@ func (s *Server) batchCreateInstances(in instanceRequest) ([]instances.Instance,
 func (s *Server) createRecordedBatch(in instanceRequest, base string) ([]instances.Instance, []BatchInstanceFailure, error) {
 	key := fmt.Sprintf("%x", sha256.Sum256([]byte(in.RequestID)))
 	file := filepath.Join(Dir(s.Root), "batch-requests", key+".json")
-	raw, _ := json.Marshal([]any{in.Proxies, in.Count, in.Prefix, in.Base, in.SettingsSpec})
+	fpParts := []any{in.Proxies, in.Count, in.Prefix, in.Base, in.SettingsSpec}
+	if strings.TrimSpace(in.Group) != "" || len(in.Tags) > 0 {
+		fpParts = append(fpParts, in.Group, in.Tags)
+	}
+	raw, _ := json.Marshal(fpParts)
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(raw))
 	var receipt batchCreateReceipt
 	save := func() error {
@@ -108,7 +140,11 @@ func (s *Server) createRecordedBatch(in instanceRequest, base string) ([]instanc
 		return nil, nil, err
 	}
 	created, failed := applyInstanceBatch(receipt.Slots, func(i int, slot batchInstanceSlot) (instances.Instance, error) {
-		return s.Instances.CreateConfiguredRequest(slot.Name, slot.Proxy, receipt.Base, fmt.Sprintf("batch:%s:%d", key, i), in.SettingsSpec)
+		inst, err := s.Instances.CreateConfiguredRequest(slot.Name, slot.Proxy, receipt.Base, fmt.Sprintf("batch:%s:%d", key, i), in.SettingsSpec)
+		if err != nil {
+			return inst, err
+		}
+		return applyCreatedLabels(s.Instances, inst, in.Group, in.Tags), nil
 	})
 	receipt.Complete, receipt.Created, receipt.Failed = true, created, failed
 	if err := save(); err != nil {

@@ -1,6 +1,10 @@
 import { app } from "cage:app";
 import { AiAssistConfig, aiRecoverStep } from "./ai-assist.ts";
-import { cleanInstanceEnvironment, ensureInstanceInternetOpen } from "./browser-env.ts";
+import {
+  cleanInstanceEnvironment,
+  ensureInstanceInternetOpen,
+  waitForBrowserHumanVerification,
+} from "./browser-env.ts";
 import { derive, testKeys } from "./tester.ts";
 
 // 导入账号 adds an account that already exists: a Proton mailbox, and either
@@ -95,30 +99,27 @@ const isBrowserHost = (cage: any) => cage?.app?.host_mode === "browser";
 // touches the check itself.
 const awaitHuman = async (cage: any, log: any, inst: any, tab: string, site: string, shown: (p: any) => boolean) => {
   if (isBrowserHost(cage)) {
-    cage.status(`检测到 ${site} 人机验证，请在新标签页打开“${inst.name}”实例工作台`);
-    await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true });
-    const ans = await cage.ask({
-      title: "需要人工操作",
+    await waitForBrowserHumanVerification({
+      cage,
+      log,
+      inst,
+      tab,
+      site,
       message: `${inst.name} 需要完成 ${site} 的人机验证。当前在浏览器环境运行，请在新标签页打开实例工作台完成操作。`,
-      action: {
-        kind: "open_instance_workbench",
-        instance_id: inst.id,
-        browser_view: true,
-        open_label: "在新标签页打开",
-        cancel_label: "取消",
-      },
+      shown,
+      checkFailed: CHECK_FAILED,
+      checkRetry: CHECK_RETRY,
+      humanWaitMs: HUMAN_WAIT_MS,
     });
-    if (ans === "canceled") throw new Error("用户取消了人工操作");
-    cage.status(`等待人机验证：请在新标签页打开的“${inst.name}”实例中完成 ${site} 的人机验证`);
-  } else {
-    cage.status(`等待人机验证：请在已置顶居中的“${inst.name}”窗口里完成 ${site} 的人机验证`);
-    const W = { instance: inst.id };
-    const state = await call(cage, "instance_window_state", W).catch(() => null);
-    if (!state?.open) await call(cage, "instance_open", W).catch(() => null);
-    await cage.sleep(3000);
-    await call(cage, "instance_arrange", { ...W, center: true, topmost: true }).catch(() => null);
-    await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true });
+    return;
   }
+  cage.status(`等待人机验证：请在已置顶居中的“${inst.name}”窗口里完成 ${site} 的人机验证`);
+  const W = { instance: inst.id };
+  const state = await call(cage, "instance_window_state", W).catch(() => null);
+  if (!state?.open) await call(cage, "instance_open", W).catch(() => null);
+  await cage.sleep(3000);
+  await call(cage, "instance_arrange", { ...W, center: true, topmost: true }).catch(() => null);
+  await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true });
   const deadline = Date.now() + HUMAN_WAIT_MS;
   for (;;) {
     await cage.sleep(4000);
@@ -201,15 +202,23 @@ const measuredExits = async (cage: any, log: any) => {
   });
 };
 
-// pickInstance finds the instance to log in from: the one bound to the proxy
-// that leaves through the IP the person gave, or the one they choose.
-const pickInstance = async (cage: any, log: any, wantedIP: string) => {
+// pickInstance finds the instance to log in from: explicit instance_id if
+// provided, the one bound to wantedIP, or the one the user chooses.
+const pickInstance = async (cage: any, log: any, wantedIP: string, wantedInstanceId = "") => {
   const all = await call(cage, "instance_list", {});
   const list = (all || []).map((i: any) => ({
     id: i.id, name: i.name, proxy: i.proxy, proxy_name: i.proxy_name,
     state: i.state?.service && i.state?.vm ? "running" : "stopped",
   }));
   if (!list.length) cage.abort("还没有实例，请先创建一台");
+  if (wantedInstanceId) {
+    const picked = list.find((i: any) => i.id === wantedInstanceId || i.name === wantedInstanceId);
+    if (picked) {
+      log.info(`按指定实例选择“${picked.name}”`);
+      return picked;
+    }
+    log.warn(`未找到指定的实例“${wantedInstanceId}”，改为自动/手动选择`);
+  }
   const exits = await measuredExits(cage, log);
   const byProxy = new Map<string, any>(exits.map((e: any) => [e.id, e]));
   if (!wantedIP) return askInstance(cage, list, "请选择要登录的实例", byProxy);
@@ -399,15 +408,81 @@ export default app(async ({ inputs, cage, log }: any) => {
       log.warn("AI 协助已开启，但当前未配置可用的 AI 服务（异常时无法自动诊断恢复）");
     }
   }
+  const parseBatchLines = (raw: string) => {
+    const out: { email: string; password: string; ip: string; sessionKey: string }[] = [];
+    for (const line of String(raw || "").split(/\r?\n/)) {
+      const s = line.trim();
+      if (!s || s.startsWith("#")) continue;
+      const parts = s.includes("----")
+        ? s.split("----")
+        : s.includes("\t")
+          ? s.split("\t")
+          : s.split(/[,;|]/);
+      const email = String(parts[0] || "").trim().toLowerCase();
+      if (!email || !email.includes("@")) continue;
+      out.push({
+        email,
+        password: String(parts[1] || "").trim(),
+        ip: String(parts[2] || "").trim(),
+        sessionKey: String(parts[3] || "").trim(),
+      });
+    }
+    return out;
+  };
+
+  const batchText = String(inputs.batch_text || "").trim();
+  const accounts: any[] = (await cage.store.get("accounts")) || [];
+
+  if (batchText) {
+    const items = parseBatchLines(batchText);
+    if (!items.length) cage.abort("批量导入内容中没有解析到有效邮箱行（格式：email----password----ip）");
+    const touched: any[] = [];
+    let pendingLogin = 0;
+    for (const item of items) {
+      const uname = item.email.split("@")[0];
+      let rec = accounts.find((r: any) => `${r.username}@proton.me`.toLowerCase() === item.email || String(r.username || "").toLowerCase() === uname);
+      if (!rec) {
+        rec = { created: new Date().toISOString(), run: cage.app.run_id, username: uname };
+        accounts.push(rec);
+      }
+      if (item.password) rec.password = item.password;
+      if (item.ip && !rec.exit_ip) rec.exit_ip = item.ip;
+      if (item.sessionKey) {
+        rec.claude_session_key = item.sessionKey;
+        rec.claude_session_key_saved_at = new Date().toISOString();
+      } else {
+        pendingLogin += 1;
+      }
+      derive(rec);
+      touched.push(rec);
+    }
+    await cage.store.set("accounts", accounts);
+    log.info(`批量解析并入库 ${touched.length} 条账号（其中 ${pendingLogin} 条待启动实例登录取 Key）`);
+    const withKeys = touched.filter((r: any) => r.claude_session_key);
+    let tested = 0;
+    let alive = 0;
+    if (withKeys.length > 0) {
+      const res = await testKeys(cage, log, withKeys);
+      tested = res.tested;
+      alive = res.alive;
+      for (const r of withKeys) derive(r);
+      await cage.store.set("accounts", accounts);
+    }
+    if (pendingLogin > 0) {
+      log.info(`提示：${pendingLogin} 条仅含邮箱/密码的账号已保存，可在「继续未完成账号」中按每实例 1–2 个自动分配登录。`);
+    }
+    return { imported: touched.length, tested, alive, pending_login: pendingLogin };
+  }
+
   const email = String(inputs.email || "").trim().toLowerCase();
   const password = String(inputs.password || "");
   const wantedIP = String(inputs.ip || "").trim();
+  const wantedInstanceId = String(inputs.instance_id || "").trim();
   const givenKey = String(inputs.session_key || "").trim();
   if (!email || !email.includes("@")) cage.abort("请填写邮箱");
   const username = email.split("@")[0];
 
   // 1. The record this import fills in.
-  const accounts: any[] = (await cage.store.get("accounts")) || [];
   let record = accounts.find((r: any) => `${r.username}@proton.me`.toLowerCase() === email || String(r.username || "").toLowerCase() === username);
   if (!record) {
     record = { created: new Date().toISOString(), run: cage.app.run_id, username };
@@ -433,7 +508,7 @@ export default app(async ({ inputs, cage, log }: any) => {
 
   // 3. The instance to log in from, and its exit.
   const stopWhenDone = Boolean(inputs.stop_when_done);
-  const inst = await pickInstance(cage, log, wantedIP);
+  const inst = await pickInstance(cage, log, wantedIP, wantedInstanceId);
   let startedByUs = false;
   await cage.step(`启动实例“${inst.name}”`, async () => {
     // Starting an instance that already runs fails: its controller is there.
@@ -785,7 +860,7 @@ export default app(async ({ inputs, cage, log }: any) => {
         if (!activeAiCfg.enabled || aiBoxRecoverCount >= 2) throw mailErr;
         aiBoxRecoverCount++;
         log.warn(`${email}：Proton 收信操作异常（${mailErr?.message || mailErr}），交由 AI 协助恢复…`);
-        await aiRecoverStep({
+        const rec = await aiRecoverStep({
           cage,
           log,
           inst,
@@ -795,6 +870,9 @@ export default app(async ({ inputs, cage, log }: any) => {
           errorText: String(mailErr?.message || mailErr),
           cfg: activeAiCfg,
         });
+        if (rec?.outcome === "need_human") {
+          await awaitHuman(cage, log, inst, P.tab, "Proton", protonCheck);
+        }
       }
     }
     cage.status("");

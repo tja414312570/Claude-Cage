@@ -610,8 +610,8 @@ func TestExamplesMCPTestManifestLoadsCleanly(t *testing.T) {
 	if len(view.Actions) != 3 {
 		t.Fatalf("len(actions) = %d, want 3", len(view.Actions))
 	}
-	if len(view.Columns) != 34 {
-		t.Fatalf("len(columns) = %d, want 34", len(view.Columns))
+	if len(view.Columns) != 35 {
+		t.Fatalf("len(columns) = %d, want 35", len(view.Columns))
 	}
 	if view.Creatable == nil || *view.Creatable {
 		t.Fatalf("expected mcp-test creatable=false, got %v", view.Creatable)

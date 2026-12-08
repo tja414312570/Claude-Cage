@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { AppWindow, Keyboard, LoaderCircle, MemoryStick, Minus, Monitor, MousePointer2, Network, Plus, RefreshCw, Rocket, Search, Send, Settings, Trash2, X, Zap } from "lucide-react";
+import { AppWindow, Keyboard, LoaderCircle, MemoryStick, Minus, Monitor, MousePointer2, Network, Plus, RefreshCw, Rocket, Search, Send, Settings, Tag, Trash2, X, Zap } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
-import { canDeleteInstance, exitOf, formatBytes } from "../instances-model.mjs";
+import { PRESET_GROUPS, canDeleteInstance, exitOf, formatBytes, parseTagsInput } from "../instances-model.mjs";
 import { estimateFeatures, presetFeatures } from "../instance-config.mjs";
 import { desktopQuery, sendInstanceDesktopInput, triggerInstanceAppAction } from "./instances-api.mjs";
 
@@ -216,7 +216,20 @@ export function AppsPanel({ item, apps, loading, error, onLoad, onOpenDesktop })
   );
 }
 
-export function CreateInstanceForm({ newName, setNewName, newProxy, setNewProxy, newBase, setNewBase, proxies, baseVersions, sending, onSubmit, onCancel, hideHeader = false }) {
+export function GroupSuggestionsDatalist({ id = "cage-group-suggestions", groups = [] }) {
+  const all = [...new Set([...PRESET_GROUPS, ...(groups || []).filter(Boolean)])];
+  return (
+    <datalist id={id}>
+      {all.map(group => <option key={group} value={group} />)}
+    </datalist>
+  );
+}
+
+export function CreateInstanceForm({
+  newName, setNewName, newProxy, setNewProxy, newBase, setNewBase,
+  newGroup, setNewGroup, newTags, setNewTags,
+  proxies, baseVersions, sending, onSubmit, onCancel, hideHeader = false,
+}) {
   const tr = useTranslation();
   return (
     <form className={hideHeader ? "instances-create-form-inner" : "hub-create-form"} onSubmit={onSubmit}>
@@ -238,6 +251,21 @@ export function CreateInstanceForm({ newName, setNewName, newProxy, setNewProxy,
           <option value="">{tr("当前版本（{0}）", baseVersions.find(version => version.active)?.label || tr("最新"))}</option>
           {baseVersions.map(version => <option key={version.id} value={version.id}>{version.label || version.id}</option>)}
         </select>}
+        <input
+          aria-label={tr("目标分组")}
+          placeholder={tr("选择或输入分组（可选）")}
+          list="cage-group-suggestions"
+          maxLength={40}
+          value={newGroup}
+          onChange={e => setNewGroup(e.target.value)}
+        />
+        <input
+          aria-label={tr("标签（可选）")}
+          placeholder={tr("如：主力, 东京")}
+          maxLength={80}
+          value={newTags}
+          onChange={e => setNewTags(e.target.value)}
+        />
         <button className="primary" type="submit" disabled={sending || !newName.trim() || !newProxy}>
           {sending ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{tr("下一步")}
         </button>
@@ -247,42 +275,122 @@ export function CreateInstanceForm({ newName, setNewName, newProxy, setNewProxy,
 }
 
 export function BatchCreateInstanceForm({
-  proxyQuery, setProxyQuery, proxyCountry, setProxyCountry, countryOptions,
-  verifiedOnly, setVerifiedOnly, verifying, verifyProgress, verifyBatchExits,
-  filteredBatchProxies, allFilteredSelected, someFilteredSelected, toggleFilteredProxies,
+  proxyQuery, setProxyQuery, proxyCountries, setProxyCountries, countryOptions,
+  verifiedOnly, setVerifiedOnly, unusedOnly, setUnusedOnly, uniqueExitIP, setUniqueExitIP,
+  verifying, verifyProgress, verifyBatchExits,
+  totalUsableProxies, filteredBatchProxies, allFilteredSelected, someFilteredSelected, toggleFilteredProxies,
   batchProxies, setBatchProxies, toggleProxy, exitInfo,
+  proxyUsageMap, availableGroups = [],
   batchCount, setBatchCount, batchPrefix, setBatchPrefix,
+  batchCreateGroup, setBatchCreateGroup, batchCreateTags, setBatchCreateTags,
   baseVersions, batchBase, setBatchBase, sending, onSubmit, onCancel, hideHeader = false,
 }) {
   const tr = useTranslation();
+  const count = Math.max(1, Number(batchCount) || 1);
+  const totalCreate = batchProxies.length * count;
+  const prefix = batchPrefix.trim() || "cage";
+  const cleanTargetGroup = String(batchCreateGroup || "").trim();
+  const groupChoices = [...new Set([...PRESET_GROUPS, ...(availableGroups || []).filter(Boolean)])];
+  const visibleIds = new Set(filteredBatchProxies.map(p => p.id));
+  const hiddenSelectedCount = batchProxies.filter(id => !visibleIds.has(id)).length;
+  const toggleCountry = code => {
+    setProxyCountries(current => current.includes(code)
+      ? current.filter(value => value !== code)
+      : [...current, code]);
+  };
   return (
     <form className={hideHeader ? "instances-create-form-inner" : "hub-create-form"} onSubmit={onSubmit}>
       {hideHeader ? (
-        <p className="field-help">选择代理；每个代理创建 1–20 个自动编号的实例。</p>
+        <p className="field-help">{tr("选择代理；每个代理创建 1–20 个自动编号的实例。")}</p>
       ) : (
         <div className="hub-section-heading">
           <div>
             <h2>{tr("新建实例")} × N</h2>
-            <p className="field-help">选择代理；每个代理创建 1–20 个自动编号的实例。</p>
+            <p className="field-help">{tr("选择代理；每个代理创建 1–20 个自动编号的实例。")}</p>
           </div>
           <button className="quiet-button" type="button" onClick={onCancel}>{tr("取消")}</button>
         </div>
       )}
+      <div className="batch-target-group-bar">
+        <div className="batch-target-group-head">
+          <strong>{tr("目标分组")}</strong>
+          <small className="field-help">
+            {cleanTargetGroup
+              ? tr("代理占用按「{0}」判断，其他分组已用 IP 仍可复用", cleanTargetGroup)
+              : tr("未指定分组时按全局全部实例判断占用")}
+          </small>
+        </div>
+        <div className="batch-target-group-pills">
+          <button
+            type="button"
+            className={`batch-country-chip${cleanTargetGroup === "" ? " active" : ""}`}
+            onClick={() => setBatchCreateGroup("")}
+          >
+            {tr("不指定分组")}
+          </button>
+          {groupChoices.map(group => (
+            <button
+              key={group}
+              type="button"
+              className={`batch-country-chip${cleanTargetGroup === group ? " active" : ""}`}
+              onClick={() => setBatchCreateGroup(cleanTargetGroup === group ? "" : group)}
+            >
+              {group}
+            </button>
+          ))}
+          <input
+            className="batch-target-group-input"
+            aria-label={tr("目标分组")}
+            placeholder={tr("或输入自定义分组")}
+            list="cage-group-suggestions"
+            maxLength={40}
+            value={batchCreateGroup}
+            onChange={e => setBatchCreateGroup(e.target.value)}
+          />
+        </div>
+      </div>
       <div className="batch-proxy-toolbar">
         <label className="batch-proxy-search">
           <Search size={15} aria-hidden="true" />
           <input aria-label={tr("筛选代理")} placeholder={tr("名称 / IP / 国家 / 端口")} value={proxyQuery} onChange={e => setProxyQuery(e.target.value)} />
         </label>
-        <select aria-label={tr("国家")} value={proxyCountry} onChange={e => setProxyCountry(e.target.value)}>
-          <option value="">{tr("全部国家")}</option>
-          {countryOptions.map(([code, name]) => <option key={code} value={code}>{name === code ? code : `${name} (${code})`}</option>)}
-        </select>
+        <label className="batch-verified-only">
+          <input type="checkbox" checked={unusedOnly} onChange={e => setUnusedOnly(e.target.checked)} />
+          {cleanTargetGroup ? tr("仅看「{0}」未使用", cleanTargetGroup) : tr("仅看未使用")}
+        </label>
+        <label className="batch-verified-only"><input type="checkbox" checked={uniqueExitIP} onChange={e => setUniqueExitIP(e.target.checked)} />{tr("按出口 IP 去重")}</label>
         <label className="batch-verified-only"><input type="checkbox" checked={verifiedOnly} onChange={e => setVerifiedOnly(e.target.checked)} />{tr("仅看已验证")}</label>
         <button className="quiet-button" type="button" disabled={verifying || !filteredBatchProxies.length} onClick={verifyBatchExits}>
           {verifying ? <LoaderCircle size={14} className="spin" /> : <Network size={14} />}
           {verifying ? tr("验证中 {0}/{1}", verifyProgress.done, verifyProgress.total) : tr("验证出口")}
         </button>
       </div>
+      {countryOptions.length > 0 && (
+        <div className="batch-country-chips" role="group" aria-label={tr("国家")}>
+          <button
+            type="button"
+            className={`batch-country-chip${proxyCountries.length === 0 ? " active" : ""}`}
+            onClick={() => setProxyCountries([])}
+          >
+            {tr("全部国家")}
+          </button>
+          {countryOptions.map(([code, name, countForCode]) => {
+            const active = proxyCountries.includes(code);
+            return (
+              <button
+                key={code}
+                type="button"
+                className={`batch-country-chip${active ? " active" : ""}`}
+                aria-pressed={active}
+                onClick={() => toggleCountry(code)}
+                title={name}
+              >
+                {code}{countForCode ? ` (${countForCode})` : ""}
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="batch-proxy-list">
         <div className="batch-proxy-head">
           <SelectBox checked={allFilteredSelected} indeterminate={someFilteredSelected && !allFilteredSelected} disabled={!filteredBatchProxies.length} onChange={toggleFilteredProxies} label={tr("全选筛选结果")} />
@@ -293,10 +401,19 @@ export function BatchCreateInstanceForm({
           const info = ex.verification || {};
           const code = String(info.country_code || proxy.exit_policy?.country_code || "").toUpperCase();
           const selected = batchProxies.includes(proxy.id);
+          const usage = proxyUsageMap?.get(proxy.id) || { total: proxy.used_by?.length || 0, inGroup: 0, otherGroups: 0 };
+          let usageLabel = "";
+          if (cleanTargetGroup) {
+            if (usage.inGroup > 0 && usage.otherGroups > 0) usageLabel = tr("本组已用 {0} 个 · 其他分组 {1} 个", usage.inGroup, usage.otherGroups);
+            else if (usage.inGroup > 0) usageLabel = tr("本组已用 {0} 个", usage.inGroup);
+            else if (usage.otherGroups > 0) usageLabel = tr("本组未用 · 其他分组已用 {0} 个", usage.otherGroups);
+          } else if (usage.total > 0) {
+            usageLabel = tr("被 {0} 个实例使用", usage.total);
+          }
           return (
             <label key={proxy.id} className={`batch-proxy-row ${selected ? "selected" : ""}`}>
               <SelectBox checked={selected} onChange={() => toggleProxy(proxy.id)} label={proxy.name} />
-              <span className="batch-proxy-name"><strong>{proxy.name}</strong>{proxy.used_by?.length > 0 && <small>{tr("被 {0} 个实例使用", proxy.used_by.length)}</small>}</span>
+              <span className="batch-proxy-name"><strong>{proxy.name}</strong>{usageLabel && <small>{usageLabel}</small>}</span>
               <span className="batch-proxy-port">{proxy.port}</span>
               <span className="batch-proxy-country">{code ? <><b>{code}</b><small>{info.country || ""}</small></> : <small>—</small>}</span>
               <span className="batch-proxy-exit">
@@ -310,16 +427,41 @@ export function BatchCreateInstanceForm({
         {!filteredBatchProxies.length && <div className="batch-proxy-empty">{tr("没有匹配的代理")}</div>}
       </div>
       <div className="batch-proxy-selection">
-        <span>{tr("已选择 {0} 个代理", batchProxies.length)}</span>
+        <div className="batch-proxy-selection-meta">
+          <span>{tr("显示 {0} / 共 {1} 个代理", filteredBatchProxies.length, totalUsableProxies)}</span>
+          <span>·</span>
+          <strong>{tr("已选择 {0} 个代理", batchProxies.length)}</strong>
+          {hiddenSelectedCount > 0 && (
+            <>
+              <span className="batch-hidden-warn">{tr("已选中有 {0} 个不在当前筛选结果中", hiddenSelectedCount)}</span>
+              <button
+                className="quiet-button"
+                type="button"
+                onClick={() => setBatchProxies(current => current.filter(id => visibleIds.has(id)))}
+              >
+                {tr("仅保留当前筛选已选")}
+              </button>
+            </>
+          )}
+        </div>
         <button className="quiet-button" type="button" disabled={!batchProxies.length} onClick={() => setBatchProxies([])}>{tr("清空选择")}</button>
       </div>
       <div className="hub-row-form">
-        <label className="hub-field">Instances per proxy
+        <label className="hub-field">{tr("每代理实例数")}
           <input className="hub-port-input" inputMode="numeric" value={batchCount}
             onChange={e => setBatchCount(e.target.value.replace(/\D/g, "").slice(0, 2))} />
         </label>
-        <label className="hub-field">Name prefix
+        <label className="hub-field">{tr("名称前缀")}
           <input maxLength={32} value={batchPrefix} onChange={e => setBatchPrefix(e.target.value)} />
+        </label>
+        <label className="hub-field">{tr("标签（可选）")}
+          <input
+            aria-label={tr("标签（可选）")}
+            placeholder={tr("如：主力, 东京")}
+            maxLength={80}
+            value={batchCreateTags}
+            onChange={e => setBatchCreateTags(e.target.value)}
+          />
         </label>
         {baseVersions.length > 0 && <label className="hub-field">{tr("基础模板")}
           <select value={batchBase} onChange={e => setBatchBase(e.target.value)}>
@@ -328,10 +470,15 @@ export function BatchCreateInstanceForm({
           </select>
         </label>}
       </div>
-      <p className="field-help">× {batchProxies.length * Math.max(1, Number(batchCount) || 1)}</p>
+      <p className="field-help">
+        {totalCreate > 0
+          ? tr("将创建 {0} 个实例（{1} 个代理 × 每代理 {2} 个），命名如 {3}", totalCreate, batchProxies.length, count, `${prefix}-01, ${prefix}-02…`)
+          : tr("选择代理；每个代理创建 1–20 个自动编号的实例。")}
+      </p>
       <div className="hub-form-actions">
         <button className="primary" type="submit" disabled={sending || batchProxies.length === 0 || Number(batchCount) < 1 || Number(batchCount) > 20}>
-          {sending ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}{tr("新建实例")} ×
+          {sending ? <LoaderCircle size={15} className="spin" /> : <Plus size={15} />}
+          {totalCreate > 0 ? tr("新建 {0} 个实例", totalCreate) : tr("新建实例")}
         </button>
       </div>
     </form>
@@ -505,7 +652,7 @@ export function InstanceNetworkPanel({ item, state, network, networkError, netwo
           )}
           <div className="hub-form-actions">
             <button className="quiet-button" type="button" onClick={onClose}>{tr("关闭")}</button>
-            <button className="primary" type="button" disabled={networkChecking || state !== "running"} onClick={() => checkNetwork(item)}>{networkChecking ? <LoaderCircle size={14} className="spin" /> : <Network size={14} />}连通性测试</button>
+            <button className="primary" type="button" disabled={networkChecking || state !== "running"} onClick={() => checkNetwork(item)}>{networkChecking ? <LoaderCircle size={14} className="spin" /> : <Network size={14} />}{tr("连通性测试")}</button>
           </div>
         </>
       )}
@@ -532,6 +679,75 @@ export function InstanceInlineForm({ editing, setForm, item, proxies, usableProx
       {(editing.kind === "rename" || editing.kind === "clone") && (
         <input aria-label={editing.kind === "clone" ? tr("副本名称") : tr("新名称")} maxLength={40} autoFocus value={editing.value} onChange={e => setForm({ ...editing, value: e.target.value })} />
       )}
+      {editing.kind === "set-labels" && (
+        <div className="instance-labels-editor">
+          <div className="instance-labels-row">
+            <label className="instance-labels-field">
+              <span>{tr("分组")}</span>
+              <input
+                aria-label={tr("分组名称")}
+                placeholder={tr("留空则不分组")}
+                list="cage-group-suggestions"
+                maxLength={40}
+                autoFocus
+                value={editing.group || ""}
+                onChange={e => setForm({ ...editing, group: e.target.value })}
+              />
+              {editing.group && (
+                <button className="quiet-button" type="button" onClick={() => setForm({ ...editing, group: "" })}>{tr("清空")}</button>
+              )}
+            </label>
+          </div>
+          <div className="instance-labels-row">
+            <span className="instance-labels-label">{tr("标签")}</span>
+            <div className="instance-tag-editor">
+              {(editing.tags || []).map(tag => (
+                <span key={tag} className="instance-tag-chip">
+                  <span>{tag}</span>
+                  <button
+                    type="button"
+                    aria-label={tr("移除 {0}", tag)}
+                    onClick={() => setForm({ ...editing, tags: (editing.tags || []).filter(t => t !== tag) })}
+                  >
+                    <X size={11} />
+                  </button>
+                </span>
+              ))}
+              {!(editing.tags || []).length && <small className="field-help">{tr("暂无标签")}</small>}
+              <div className="instance-tag-add">
+                <input
+                  aria-label={tr("标签")}
+                  placeholder={tr("输入新标签，回车添加")}
+                  value={editing.tagInput || ""}
+                  onChange={e => setForm({ ...editing, tagInput: e.target.value })}
+                  onKeyDown={e => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      const added = parseTagsInput(editing.tagInput);
+                      if (added.length) {
+                        setForm({ ...editing, tags: [...new Set([...(editing.tags || []), ...added])], tagInput: "" });
+                      }
+                    }
+                  }}
+                />
+                <button
+                  className="quiet-button"
+                  type="button"
+                  disabled={!parseTagsInput(editing.tagInput).length}
+                  onClick={() => {
+                    const added = parseTagsInput(editing.tagInput);
+                    if (added.length) {
+                      setForm({ ...editing, tags: [...new Set([...(editing.tags || []), ...added])], tagInput: "" });
+                    }
+                  }}
+                >
+                  <Tag size={12} />{tr("添加")}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
       {editing.kind === "clone" && <p className="field-help">{tr("复制需要原实例已停止。副本有新的机器标识，经所选代理联网。")}</p>}
       {editing.kind === "set-proxy" && <p className="field-help">{tr("实例下次启动时经新代理联网，并重新检查网络。")}</p>}
       {(editing.kind === "clone" || editing.kind === "set-proxy") && (
@@ -541,7 +757,7 @@ export function InstanceInlineForm({ editing, setForm, item, proxies, usableProx
         <button className="quiet-button" type="button" onClick={() => setForm(null)}>{tr("取消")}</button>
         {editing.kind === "delete" || editing.kind === "reinitialize"
           ? <button className="primary danger" type="submit" disabled={sending || (editing.kind === "delete" && !canDeleteInstance(item))} autoFocus>{tr(editing.kind === "delete" ? "确认删除" : "确认重新初始化")}</button>
-          : <button className="primary" type="submit" disabled={sending || (editing.kind !== "set-proxy" && !editing.value.trim()) || ((editing.kind === "clone" || editing.kind === "set-proxy") && !usableProxyIDs.has(editing.proxy))}>
+          : <button className="primary" type="submit" disabled={sending || ((editing.kind === "rename" || editing.kind === "clone") && !editing.value.trim()) || ((editing.kind === "clone" || editing.kind === "set-proxy") && !usableProxyIDs.has(editing.proxy))}>
             {editing.kind === "clone" ? tr("开始复制") : tr("保存")}
           </button>}
       </div>

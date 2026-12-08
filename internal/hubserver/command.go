@@ -37,6 +37,12 @@ func platformClient(ctx context.Context, root, exe string) (*HubClient, error) {
 // CreatePlatformInstance applies the same template pointer and configuration
 // validation to native, CLI and MCP creations.
 func CreatePlatformInstance(ctx context.Context, root, name, proxy, base, requestID string, spec instances.SettingsSpec) (instances.Instance, error) {
+	return CreatePlatformInstanceWithLabels(ctx, root, name, proxy, base, requestID, spec, "", nil)
+}
+
+// CreatePlatformInstanceWithLabels creates an instance via the Hub and optionally
+// assigns its initial group and tags.
+func CreatePlatformInstanceWithLabels(ctx context.Context, root, name, proxy, base, requestID string, spec instances.SettingsSpec, group string, tags []string) (instances.Instance, error) {
 	var inst instances.Instance
 	client, err := platformClient(ctx, root, "")
 	if err != nil {
@@ -48,13 +54,28 @@ func CreatePlatformInstance(ctx context.Context, root, name, proxy, base, reques
 			return inst, err
 		}
 	}
-	err = client.Do(ctx, http.MethodPost, "/api/instances", instanceRequest{Action: "create", RequestID: requestID, Name: name, Proxy: proxy, Base: base, SettingsSpec: spec}, &inst)
+	err = client.Do(ctx, http.MethodPost, "/api/instances", instanceRequest{
+		Action:       "create",
+		RequestID:    requestID,
+		Name:         name,
+		Proxy:        proxy,
+		Base:         base,
+		SettingsSpec: spec,
+		Group:        group,
+		Tags:         tags,
+	}, &inst)
 	return inst, err
 }
 
 // CreatePlatformBatch applies the same template and configuration to every
 // instance through the Hub's batch route.
 func CreatePlatformBatch(ctx context.Context, root string, proxies []string, count int, prefix, base, requestID string, spec instances.SettingsSpec) ([]instances.Instance, []BatchInstanceFailure, error) {
+	return CreatePlatformBatchWithLabels(ctx, root, proxies, count, prefix, base, requestID, spec, "", nil)
+}
+
+// CreatePlatformBatchWithLabels creates a batch of instances via the Hub and
+// optionally assigns their initial group and tags.
+func CreatePlatformBatchWithLabels(ctx context.Context, root string, proxies []string, count int, prefix, base, requestID string, spec instances.SettingsSpec, group string, tags []string) ([]instances.Instance, []BatchInstanceFailure, error) {
 	client, err := platformClient(ctx, root, "")
 	if err != nil {
 		return nil, nil, err
@@ -69,7 +90,17 @@ func CreatePlatformBatch(ctx context.Context, root string, proxies []string, cou
 			return nil, nil, err
 		}
 	}
-	input := instanceRequest{Action: "batch-create", RequestID: requestID, Proxies: proxies, Count: count, Prefix: prefix, Base: base, SettingsSpec: spec}
+	input := instanceRequest{
+		Action:       "batch-create",
+		RequestID:    requestID,
+		Proxies:      proxies,
+		Count:        count,
+		Prefix:       prefix,
+		Base:         base,
+		SettingsSpec: spec,
+		Group:        group,
+		Tags:         tags,
+	}
 	err = client.Do(ctx, http.MethodPost, "/api/instances", input, &result)
 	return result.Created, result.Failed, err
 }

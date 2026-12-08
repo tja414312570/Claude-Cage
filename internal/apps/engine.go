@@ -310,7 +310,7 @@ func (q Question) accepts(value string) bool {
 }
 
 // ask registers a run's question and waits for the answer.
-func (e *Engine) ask(r *Run, q Question, timeout time.Duration) (string, error) {
+func (e *Engine) ask(ctx context.Context, r *Run, q Question, timeout time.Duration) (string, error) {
 	e.mu.Lock()
 	if r.State != StateRunning {
 		e.mu.Unlock()
@@ -336,6 +336,8 @@ func (e *Engine) ask(r *Run, q Question, timeout time.Duration) (string, error) 
 		return v, nil
 	case <-p.abort:
 		return "", errors.New("运行已结束，问题没有回答")
+	case <-ctx.Done():
+		return "", errors.New("运行已结束，问题没有回答")
 	case <-timer.C:
 		return "", errors.New("等待回答超时")
 	}
@@ -349,6 +351,27 @@ func (e *Engine) clearQuestion(runID string) {
 		r.Question = nil
 		_ = writeJSONFile(e.dir("runs", runID, "run.json"), r)
 	}
+}
+
+// dismissQuestion cancels a pending question on behalf of the running script
+// (for example when browser-based verification completed in another tab).
+func (e *Engine) dismissQuestion(runID string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	p, ok := e.questions[runID]
+	if !ok {
+		return false
+	}
+	delete(e.questions, runID)
+	if r, ok := e.runs[runID]; ok && r.Question != nil {
+		r.Question = nil
+		_ = writeJSONFile(e.dir("runs", runID, "run.json"), r)
+	}
+	select {
+	case p.answer <- "__dismissed__":
+	default:
+	}
+	return true
 }
 
 // Answer answers the question a running run is waiting on.

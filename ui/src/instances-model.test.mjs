@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceLabels, instanceState, instanceStatus, nextInstanceName, pollDelay, sortInstances, suggestedProxy, waitOperation } from "./instances-model.mjs";
+import { PRESET_GROUPS, UNGROUPED_FILTER, buildProxyGroupUsage, canBatchSelect, canDeleteInstance, canPreview, copyName, filterBatchProxies, filterInstances, formatBytes, instanceActions, instanceLabels, instanceState, instanceStatus, nextInstanceName, parseTagsInput, pollDelay, sortInstances, suggestedProxy, waitOperation } from "./instances-model.mjs";
 
 test("byte sizes use compact binary units", () => {
   assert.equal(formatBytes(0), "0 B");
@@ -215,4 +215,85 @@ test("the list can be ordered by name, state, proxy or age without changing it",
   assert.deepEqual(sortInstances(list, "created").map(i => i.id), ["2", "1", "3"]);
   assert.deepEqual(list.map(i => i.id), ["1", "2", "3"], "the caller's list must stay as it was");
   assert.deepEqual(sortInstances(null, "name"), []);
+});
+
+test("batch proxy filters support multi-country, unusedOnly, and uniqueExitIP", () => {
+  const proxies = [
+    { id: "jp1", name: "日本 01", port: 18100, used_by: ["i1"], exit: { state: "fresh", verification: { ip: "1.1.1.1", country_code: "JP" } } },
+    { id: "sg1", name: "新加坡 01", port: 18101, used_by: ["i2"], exit: { state: "fresh", verification: { ip: "67.159.48.146", country_code: "SG" } } },
+    { id: "sg2", name: "高速专线 01", port: 18134, exit: { state: "fresh", verification: { ip: "67.159.48.146", country_code: "US" } } },
+    { id: "us1", name: "美国 01", port: 18126, exit: { state: "fresh", verification: { ip: "162.251.162.203", country_code: "US" } } },
+    { id: "us2", name: "美国 02", port: 18127, exit: { state: "fresh", verification: { ip: "162.251.162.203", country_code: "US" } } },
+  ];
+  assert.deepEqual(filterBatchProxies(proxies, {}, { countries: ["SG", "US"] }).map(p => p.id), ["sg1", "sg2", "us1", "us2"]);
+  assert.deepEqual(filterBatchProxies(proxies, {}, { unusedOnly: true }).map(p => p.id), ["sg2", "us1", "us2"]);
+  assert.deepEqual(filterBatchProxies(proxies, {}, { unusedOnly: true, uniqueExitIP: true }).map(p => p.id), ["us1"]);
+  assert.deepEqual(filterBatchProxies(proxies, {}, { uniqueExitIP: true }).map(p => p.id), ["jp1", "sg2", "us1"]);
+});
+
+test("group presets, ungrouped filter, sort by group, and tag parsing work accurately", () => {
+  assert.deepEqual(PRESET_GROUPS, ["轻量浏览器", "完整工作台", "Claude", "安卓虚拟机"]);
+  assert.deepEqual(parseTagsInput("a, b，a , c , "), ["a", "b", "c"]);
+  const list = [
+    { id: "1", name: "c1", group: "Claude" },
+    { id: "2", name: "n1" },
+    { id: "3", name: "b1", group: "轻量浏览器" },
+  ];
+  assert.deepEqual(filterInstances(list, "", "", "", UNGROUPED_FILTER).map(i => i.id), ["2"]);
+  assert.deepEqual(sortInstances(list, "group").map(i => i.id), ["3", "1", "2"]);
+});
+
+test("group-scoped proxy filtering allows reusing another group's proxies and exit IPs", () => {
+  const proxies = [
+    { id: "p1", name: "日本-01", used_by: ["i1"], exit: { state: "fresh", verification: { ip: "1.1.1.1", country_code: "JP" } } },
+    { id: "p2", name: "日本-02", used_by: ["i2"], exit: { state: "fresh", verification: { ip: "2.2.2.2", country_code: "JP" } } },
+    { id: "p1-dup", name: "专线-01", exit: { state: "fresh", verification: { ip: "1.1.1.1", country_code: "JP" } } },
+    { id: "p3", name: "新加坡-01", used_by: ["i3"], exit: { state: "fresh", verification: { ip: "3.3.3.3", country_code: "SG" } } },
+    { id: "p4", name: "美国-01", exit: { state: "fresh", verification: { ip: "4.4.4.4", country_code: "US" } } },
+  ];
+  const instances = [
+    { id: "i1", name: "jp-b1", proxy: "p1", group: "轻量浏览器" },
+    { id: "i2", name: "jp-b2", proxy: "p2", group: "轻量浏览器" },
+    { id: "i3", name: "sg-a1", proxy: "p3", group: "安卓虚拟机" },
+  ];
+
+  // Creating more 轻量浏览器 instances: hides p1, p2 (and p1-dup when uniqueExitIP=true), keeps p3 (安卓虚拟机) & p4.
+  assert.deepEqual(
+    filterBatchProxies(proxies, {}, { instances, targetGroup: "轻量浏览器", unusedOnly: true }).map(p => p.id),
+    ["p1-dup", "p3", "p4"],
+  );
+  assert.deepEqual(
+    filterBatchProxies(proxies, {}, { instances, targetGroup: "轻量浏览器", unusedOnly: true, uniqueExitIP: true }).map(p => p.id),
+    ["p3", "p4"],
+  );
+
+  // Creating 安卓虚拟机 instances: p1 & p2 are unused in 安卓虚拟机, hides only p3, and deduplicates 1.1.1.1 cleanly!
+  assert.deepEqual(
+    filterBatchProxies(proxies, {}, { instances, targetGroup: "安卓虚拟机", unusedOnly: true }).map(p => p.id),
+    ["p1", "p2", "p1-dup", "p4"],
+  );
+  assert.deepEqual(
+    filterBatchProxies(proxies, {}, { instances, targetGroup: "安卓虚拟机", unusedOnly: true, uniqueExitIP: true }).map(p => p.id),
+    ["p1", "p2", "p4"],
+  );
+
+  const usage = buildProxyGroupUsage(proxies, instances, "安卓虚拟机");
+  assert.deepEqual(usage.get("p1"), { total: 1, inGroup: 0, otherGroups: 1 });
+  assert.deepEqual(usage.get("p3"), { total: 1, inGroup: 1, otherGroups: 0 });
+});
+
+test("filterInstances filters instances by resolved proxy exit country code", () => {
+  const proxyById = new Map([
+    ["p-jp", { id: "p-jp", exit_policy: { country_code: "JP" } }],
+    ["p-sg", { id: "p-sg", exit: { state: "fresh", verification: { country_code: "SG" } } }],
+    ["p-us", { id: "p-us" }],
+  ]);
+  const exitInfo = { "p-us": { state: "fresh", verification: { country_code: "US" } } };
+  const items = [
+    { id: "1", name: "jp-1", proxy: "p-jp" },
+    { id: "2", name: "sg-1", proxy: "p-sg" },
+    { id: "3", name: "us-1", proxy: "p-us" },
+  ];
+  assert.deepEqual(filterInstances(items, "", "", "", "", "", "SG", proxyById, exitInfo).map(i => i.id), ["2"]);
+  assert.deepEqual(filterInstances(items, "", "", "", "", "", "US", proxyById, exitInfo).map(i => i.id), ["3"]);
 });

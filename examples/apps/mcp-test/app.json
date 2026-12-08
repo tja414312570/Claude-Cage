@@ -34,7 +34,7 @@
       {
         "id": "recovery_email",
         "title": "辅助邮箱（密保邮箱）",
-        "description": "Proton 注册后绑定验证的邮箱地址（需已在「邮箱管理」接入 Gmail）；留空使用默认邮箱。",
+        "description": "Proton 绑定的辅助邮箱或域名模板，默认 {username}@iyanan.uk（支持填 {username}@iyanan.uk、@iyanan.uk 或固定邮箱，并自动到「邮箱管理」已接入的 Gmail 查收转发验证邮件）。",
         "type": "string"
       }
     ],
@@ -59,11 +59,18 @@
           { "id": "target_count", "title": "目标账号数", "type": "integer", "default": 2, "minimum": 1, "maximum": 100 },
           { "id": "concurrency", "title": "并发实例数", "type": "integer", "default": 2, "minimum": 1, "maximum": 8 },
           { "id": "max_accounts_per_instance", "title": "每实例最多账号数", "type": "integer", "default": 1, "minimum": 1, "maximum": 10 },
+          { "id": "ip_quota_window_hours", "title": "IP 统计时间窗口（小时）", "type": "integer", "default": 24, "minimum": 1, "maximum": 168 },
+          { "id": "ip_quota_max_count", "title": "窗口内单 IP 最多完成数", "type": "integer", "default": 3, "minimum": 0, "maximum": 20 },
+          { "id": "bad_ip_policy", "title": "网络/IP异常策略", "type": "choice", "choices": ["transfer", "skip"], "default": "transfer" },
+          { "id": "auto_retry_rounds", "title": "批末可恢复故障自动重试轮数", "type": "integer", "default": 1, "minimum": 0, "maximum": 3 },
           { "id": "stop_when_done", "title": "跑完自动停机", "type": "boolean", "default": true },
           { "id": "reset_browser", "title": "注册前清理浏览器", "type": "boolean", "default": true },
           { "id": "test_after", "title": "完成后检测状态", "type": "boolean", "default": true },
           { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
           { "id": "ai_provider", "title": "AI 服务标识", "type": "string" },
+          { "id": "instance_group", "title": "限定实例分组（可选）", "type": "string" },
+          { "id": "instance_country", "title": "限定出口国家（可选）", "type": "string" },
+          { "id": "instance_tag", "title": "限定实例标签（可选）", "type": "string" },
           { "id": "instances", "title": "指定实例", "type": "instances" }
         ]
       },
@@ -79,11 +86,20 @@
           { "id": "unverified_policy", "title": "未创建账号处理方式", "type": "choice", "choices": ["mark_invalid", "reregister", "ask_user"], "default": "mark_invalid" },
           { "id": "instance_mode", "title": "实例调度方式", "type": "choice", "choices": ["auto_rolling", "running_only", "selected"], "default": "auto_rolling" },
           { "id": "concurrency", "title": "并发实例数", "type": "integer", "default": 2, "minimum": 1, "maximum": 3 },
+          { "id": "max_accounts_per_instance", "title": "每实例最多账号数", "type": "integer", "default": 1, "minimum": 1, "maximum": 5 },
+          { "id": "ip_quota_window_hours", "title": "IP 统计时间窗口（小时）", "type": "integer", "default": 24, "minimum": 1, "maximum": 168 },
+          { "id": "ip_quota_max_count", "title": "窗口内单 IP 最多完成数", "type": "integer", "default": 3, "minimum": 0, "maximum": 20 },
+          { "id": "bad_ip_policy", "title": "网络/IP异常策略", "type": "choice", "choices": ["transfer", "skip"], "default": "transfer" },
+          { "id": "auto_switch_bad_ip", "title": "网络异常自动换 IP 重试", "type": "boolean", "default": true },
+          { "id": "auto_retry_rounds", "title": "批末可恢复故障自动重试轮数", "type": "integer", "default": 1, "minimum": 0, "maximum": 3 },
           { "id": "stop_when_done", "title": "跑完自动停机", "type": "boolean", "default": true },
           { "id": "test_after", "title": "完成后检测状态", "type": "boolean", "default": true },
           { "id": "include_marked_invalid", "title": "包含已标记未创建的账号", "type": "boolean", "default": false },
           { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
           { "id": "ai_provider", "title": "AI 服务标识", "type": "string" },
+          { "id": "instance_group", "title": "限定实例分组（可选）", "type": "string" },
+          { "id": "instance_country", "title": "限定出口国家（可选）", "type": "string" },
+          { "id": "instance_tag", "title": "限定实例标签（可选）", "type": "string" },
           { "id": "instances", "title": "指定实例", "type": "instances" }
         ]
       },
@@ -94,10 +110,12 @@
         "script": "src/import-account.ts",
         "timeout_seconds": 3600,
         "inputs": [
-          { "id": "email", "title": "邮箱", "type": "string", "required": true },
+          { "id": "email", "title": "邮箱", "type": "string", "required": false },
           { "id": "password", "title": "Proton 密码", "type": "string", "secret": true, "description": "没有 Session Key 时需要" },
           { "id": "ip", "title": "IP（可选）", "type": "string", "description": "用这个出口 IP 的代理所绑定的实例登录；留空或找不到时让你选实例" },
+          { "id": "instance_id", "title": "指定实例 ID（可选）", "type": "string" },
           { "id": "session_key", "title": "Claude Session Key（可选）", "type": "string", "secret": true },
+          { "id": "batch_text", "title": "批量文本（可选）", "type": "string" },
           { "id": "stop_when_done", "title": "导入后停止本次启动的实例", "type": "boolean", "default": false },
           { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
           { "id": "ai_provider", "title": "AI 服务标识", "type": "string" }
@@ -108,7 +126,11 @@
         "title": "检测账号状态",
         "description": "调用检测服务批量查询已保存账号的注册时间、账号年龄、封禁状态、KYC 要求和当前套餐，写回账号管理。",
         "script": "src/check-keys.ts",
-        "timeout_seconds": 600
+        "timeout_seconds": 600,
+        "inputs": [
+          { "id": "only_unchecked", "title": "仅检测未检测或失败账号", "type": "boolean", "default": false },
+          { "id": "usernames", "title": "指定账号用户名", "type": "instances" }
+        ]
       }
     ],
     "menus": [
@@ -164,8 +186,9 @@
             { "key": "registered_at", "title": "注册时间", "kind": "datetime", "group": "Claude 状态", "readonly": true },
             { "key": "account_age_days", "title": "账号年龄（天）", "group": "Claude 状态", "readonly": true },
             { "key": "banned", "title": "已被禁用", "kind": "bool", "group": "Claude 状态", "tone": "danger", "filterable": true, "readonly": true },
-            { "key": "kyc_status", "title": "KYC 状态", "group": "Claude 状态", "tone": "danger", "filterable": true, "filter_options": ["无", "订阅 KYC", "门户 KYC"], "readonly": true },
+            { "key": "kyc_status", "title": "KYC 状态", "group": "Claude 状态", "tone": "danger", "filterable": true, "filter_options": ["无", "订阅 KYC", "门户 KYC", "订阅 KYC / 门户 KYC"], "readonly": true },
             { "key": "plan_tier", "title": "Claude 套餐", "group": "Claude 状态", "filterable": true, "readonly": true },
+            { "key": "proton_status", "title": "Proton 状态", "group": "账号与凭据", "filterable": true, "readonly": true },
             { "key": "password", "title": "Proton 密码", "secret": true, "hidden": true, "editable": true, "group": "账号与凭据" },
             { "key": "exit_location", "title": "出口位置", "hidden": true, "readonly": true, "group": "网络出口" },
             { "key": "instance", "title": "实例", "hidden": true, "readonly": true, "group": "网络出口" },

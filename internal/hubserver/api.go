@@ -204,7 +204,22 @@ func (s *Server) instanceList(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	views = filterInstanceViews(views, instances.FilterFromQuery(r.URL.Query()))
 	jsonReply(w, map[string]any{"instances": views})
+}
+
+func filterInstanceViews(views []instanceView, f instances.Filter) []instanceView {
+	if f.Empty() {
+		return views
+	}
+	out := make([]instanceView, 0, len(views))
+	for _, view := range views {
+		busy := view.Operation != nil && view.Operation.Running
+		if f.Matches(view.Info, busy) {
+			out = append(out, view)
+		}
+	}
+	return out
 }
 
 // instanceViews is the inventory both the Hub page and the versioned API
@@ -221,9 +236,39 @@ func (s *Server) collectInstanceViews(ctx context.Context) ([]instanceView, erro
 	if err != nil {
 		return nil, err
 	}
+	var exitsByKey map[string]*proxyhub.Verification
+	if s.Proxies != nil {
+		if exits, exErr := s.Proxies.Exits(ctx); exErr == nil && len(exits) > 0 {
+			exitsByKey = make(map[string]*proxyhub.Verification, len(exits)*2)
+			for _, ex := range exits {
+				if ex.Verification == nil {
+					continue
+				}
+				if id := strings.TrimSpace(ex.ID); id != "" {
+					exitsByKey[id] = ex.Verification
+				}
+				if name := strings.TrimSpace(ex.Name); name != "" {
+					if _, exists := exitsByKey[name]; !exists {
+						exitsByKey[name] = ex.Verification
+					}
+				}
+			}
+		}
+	}
 	ops := s.operations().latestByInstance(time.Now())
 	views := make([]instanceView, len(list))
 	for i, info := range list {
+		if exitsByKey != nil {
+			v := exitsByKey[strings.TrimSpace(info.Proxy)]
+			if v == nil {
+				v = exitsByKey[strings.TrimSpace(info.ProxyName)]
+			}
+			if v != nil {
+				info.ExitIP = strings.TrimSpace(v.IP)
+				info.ExitCountry = strings.ToUpper(strings.TrimSpace(v.CountryCode))
+				info.ExitCountryName = strings.TrimSpace(v.Country)
+			}
+		}
 		views[i] = instanceView{Info: info}
 		views[i].instanceUsage = s.usageFor(info)
 		if op, ok := ops[info.ID]; ok {
@@ -286,6 +331,16 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			requestError(w, err)
 			return
+		}
+		if strings.TrimSpace(in.Group) != "" {
+			if updated, gErr := m.SetGroup(inst.ID, in.Group); gErr == nil {
+				inst = updated
+			}
+		}
+		if len(in.Tags) > 0 {
+			if updated, tErr := m.SetTags(inst.ID, in.Tags); tErr == nil {
+				inst = updated
+			}
 		}
 		jsonReply(w, inst)
 		return

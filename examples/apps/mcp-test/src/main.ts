@@ -1,7 +1,23 @@
 import { app } from "cage:app";
 import { AiAssistConfig, aiRecoverStep } from "./ai-assist.ts";
-import { cleanInstanceEnvironment, createSerialLock, ensureInstanceInternetOpen, limitTabs } from "./browser-env.ts";
-import { createStoreQueue, normalizeBatchConfig, planCandidates, runRollingBatch } from "./batch.ts";
+import {
+  cleanInstanceEnvironment,
+  createProtonEmailVerifier,
+  createSerialLock,
+  ensureInstanceInternetOpen,
+  findProtonRecoveryVerifyLink,
+  limitTabs,
+  resolveRecoveryConfig,
+  waitForBrowserHumanVerification,
+} from "./browser-env.ts";
+import {
+  buildInstanceListFilterArgs,
+  createStoreQueue,
+  normalizeBatchConfig,
+  planCandidates,
+  runRollingBatch,
+} from "./batch.ts";
+import { pruneIPUsageHistory, summarizeIPUsage, type IPUsageRecord } from "./scheduler.ts";
 import { derive, testKeys } from "./tester.ts";
 
 // MCP 功能测试 drives Cage only through its MCP server (cage.mcp), the way an
@@ -96,7 +112,6 @@ const WELCOME_NEXT = /^\s*(立即开始|下一步|继续|开始使用|开始|完
 // Step 13: the recovery email added under 设置 → 所有设置 → 恢复 → 邮箱验证,
 // and verified with the link Proton mails to it (read through Cage's Gmail
 // connection, the mail_* MCP tools).
-const DEFAULT_RECOVERY_EMAIL = "tja414312570@gmail.com";
 const MAIL_INBOX_URL = "https://mail.proton.me/u/1/inbox";
 const LOGGED_IN = /^https:\/\/(mail|account)\.proton\.me\/u\/\d+(\/|$)/;
 const VERIFY_MAIL_WAIT_MS = 5 * 60 * 1000;
@@ -142,27 +157,37 @@ const windowSummary = (w: any) =>
 const sharedHumanLock = createSerialLock();
 const sharedMailVerifyLock = createSerialLock();
 
-const awaitVerification = async (cage: any, log: any, inst: any, tab: string,
-  site = "Proton", shown = (p: any) => VERIFICATION.test(p.text || "")) =>
+const awaitVerification = async (
+  cage: any,
+  log: any,
+  inst: any,
+  tab: string,
+  site = "Proton",
+  shown = (p: any) => VERIFICATION.test(p.text || ""),
+  assist?: (p: any) => Promise<boolean>,
+  assistEmail?: string,
+) =>
   sharedHumanLock(async () => {
   const W = { instance: inst.id };
   const result: any = { steps: [] };
   if (cage?.app?.host_mode === "browser") {
-    cage.status(`检测到 ${site} 人机验证，请在新标签页打开“${inst.name}”实例工作台`);
-    await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true }).catch(() => null);
-    const ans = await cage.ask({
-      title: "需要人工操作",
-      message: `${inst.name} 需要完成 ${site} 人机验证。当前在浏览器环境运行，请在新标签页打开实例工作台完成操作。`,
-      action: {
-        kind: "open_instance_workbench",
-        instance_id: inst.id,
-        browser_view: true,
-        open_label: "在新标签页打开",
-        cancel_label: "取消",
-      },
+    const started = Date.now();
+    await waitForBrowserHumanVerification({
+      cage,
+      log,
+      inst,
+      tab,
+      site,
+      message: `${inst.name} 需要完成 ${site} 人机验证。当前在浏览器环境运行，请在新标签页打开实例工作台完成操作。${assist && assistEmail ? `（若显示邮箱验证表单，程序会自动填写 ${assistEmail} 并从邮箱读取验证码完成验证）` : ""}`,
+      shown,
+      humanWaitMs: VERIFICATION_WAIT_MS,
+      assist,
     });
-    if (ans === "canceled") throw new Error("用户取消了人工操作");
-    result.steps.push("已在浏览器请求打开工作台新标签页");
+    const after = await call(cage, "browser_snapshot", { instance: inst.id, tab }).catch(() => null);
+    result.steps.push("已在浏览器完成人机验证");
+    result.done = { after_seconds: Math.round((Date.now() - started) / 1000), url: after?.url || "", title: after?.title || "" };
+    log.info(`${inst.name}：人机认证已完成，用时 ${result.done.after_seconds} 秒；当前页面：${after?.title || ""}（${after?.url || ""}）`);
+    return result;
   } else {
     cage.status("检测到人机验证，正在把实例窗口置顶居中…");
     let w = await call(cage, "instance_window_state", W);
@@ -211,6 +236,9 @@ const awaitVerification = async (cage: any, log: any, inst: any, tab: string,
       cage.status("");
       log.info(`${inst.name}：人机认证已完成，用时 ${result.done.after_seconds} 秒；当前页面：${p.title}（${p.url}）`);
       return result;
+    }
+    if (p && assist) {
+      await assist(p).catch((e: any) => log.warn(`${inst.name}：邮箱验证辅助出错：${e?.message || e}`));
     }
     if (Date.now() - started > VERIFICATION_WAIT_MS) {
       cage.status("");
@@ -279,8 +307,9 @@ const act = async (cage: any, log: any, tool: string, args: any) => {
 
 export default app(async ({ inputs, cage, log }: any) => {
   const cfg = normalizeBatchConfig(inputs || {});
-  const settingRecovery = String((await cage.settings.get("recovery_email").catch(() => "")) || "").trim();
-  const RECOVERY_EMAIL = String(inputs?.recovery_email || settingRecovery || DEFAULT_RECOVERY_EMAIL).trim();
+  const recoveryCfg = cfg.flowMode === "claude_only"
+    ? null
+    : await resolveRecoveryConfig(cage, log, inputs?.recovery_email);
   const showWindowSetting = String((await cage.settings.get("show_instance_window").catch(() => "")) || "").trim().toLowerCase();
   const alwaysShowWindow = ["on", "1", "true", "yes", "开"].includes(showWindowSetting);
   const aiCfg: AiAssistConfig = {
@@ -290,18 +319,47 @@ export default app(async ({ inputs, cage, log }: any) => {
   };
 
   const withStoreLock = createStoreQueue();
-  const all = await call(cage, "instance_list", {});
+  const usedArtifactNames = new Map<string, number>();
+  const saveArtifact = async (name: string, data: any) => {
+    const count = (usedArtifactNames.get(name) || 0) + 1;
+    usedArtifactNames.set(name, count);
+    const dot = name.lastIndexOf(".");
+    const uniqueName = count === 1
+      ? name
+      : (dot > 0 ? `${name.slice(0, dot)}-${count}${name.slice(dot)}` : `${name}-${count}`);
+    await cage.artifact(uniqueName, data).catch((err: any) => {
+      log.warn(`保存产物 ${uniqueName} 失败（忽略继续）：${err?.message || err}`);
+    });
+  };
+  const listArgs = buildInstanceListFilterArgs({
+    group: cfg.instanceGroup,
+    country: cfg.instanceCountry,
+    tag: cfg.instanceTag,
+  });
+  const all = await call(cage, "instance_list", listArgs);
   const initialAccounts: any[] = (await cage.store.get("accounts")) || [];
-  const candidates = planCandidates(all || [], initialAccounts, cfg);
+  const rawExits: any[] = (await call(cage, "proxy_exits", {}).catch(() => [])) || [];
+  const exitIPByProxy = new Map<string, string>();
+  for (const ex of rawExits) {
+    if (ex?.id && ex?.verification?.ip) exitIPByProxy.set(ex.id, ex.verification.ip);
+  }
+  const rawIPHistory: any[] = (await cage.store.get("ip_usage_history")) || [];
+  const ipUsage = summarizeIPUsage(rawIPHistory, cfg.ipQuotaWindowHours, Date.now(), initialAccounts);
+  const candidates = planCandidates(all || [], initialAccounts, cfg, { exitIPByProxy, ipUsage });
   if (candidates.length === 0) {
     cage.abort(
       cfg.instanceMode === "running_only"
         ? "没有符合条件的运行中实例（或已达到每实例账号上限）"
-        : "没有符合条件的实例（请检查实例筛选、代理绑定或每实例账号上限）",
+        : "没有符合条件的实例（请检查实例筛选、分组/国家/标签限制、代理绑定或每实例账号上限）",
     );
   }
+  const poolFilterNote = [
+    cfg.instanceGroup ? `分组=${cfg.instanceGroup === "__ungrouped__" ? "未分组" : cfg.instanceGroup}` : "",
+    cfg.instanceCountry ? `国家=${cfg.instanceCountry}` : "",
+    cfg.instanceTag ? `标签=${cfg.instanceTag}` : "",
+  ].filter(Boolean).join("，");
   log.info(
-    `批量任务开始：方式=${cfg.flowMode}，调度=${cfg.instanceMode}，目标=${cfg.targetCount}，并发=${cfg.concurrency}，每实例上限=${cfg.maxPerInstance}，候选实例=${candidates.length}，密保邮箱=${RECOVERY_EMAIL}`,
+    `批量任务开始：方式=${cfg.flowMode}，调度=${cfg.instanceMode}，目标=${cfg.targetCount}，并发=${cfg.concurrency}，每实例上限=${cfg.maxPerInstance}，IP限额=${cfg.ipQuotaMaxCount ? `${cfg.ipQuotaMaxCount}次/${cfg.ipQuotaWindowHours}h` : "不限"}，坏IP策略=${cfg.badIPPolicy}，自动重试=${cfg.autoRetryRounds}轮${poolFilterNote ? `，实例过滤=${poolFilterNote}` : ""}，候选实例=${candidates.length}，密保邮箱=${recoveryCfg ? `${recoveryCfg.template}（收件=${recoveryCfg.mailAccount}）` : "跳过"}`,
   );
 
   // Instances on one proxy share its exit; ask each proxy once.
@@ -314,6 +372,18 @@ export default app(async ({ inputs, cage, log }: any) => {
   const summary = await runRollingBatch({
     candidates,
     cfg,
+    exitIPByProxy,
+    ipUsage,
+    sleep: (ms: number) => cage.sleep(ms),
+    onRecordIPUsage: async (rec: IPUsageRecord) => {
+      // Successful usage with full username is recorded inside runSlot; persist failures here for cooling/audit.
+      if (rec.ok) return;
+      await withStoreLock(async () => {
+        const hist: any[] = (await cage.store.get("ip_usage_history")) || [];
+        hist.push(rec);
+        await cage.store.set("ip_usage_history", pruneIPUsageHistory(hist, 7));
+      });
+    },
     log,
     onProgress: msg => cage.status(msg),
     startInstance: async inst => {
@@ -524,6 +594,10 @@ export default app(async ({ inputs, cage, log }: any) => {
       }
       if (!s || !SIGNUP_HOST.test(hostOf(s.url))) throw new Error(`当前页面不是注册页：${s?.url}`);
       if (!submit) throw new Error("注册页上找不到“立即创建免费账户”按钮");
+      // Wait briefly for Proton's embedded username iframe to mount and finish layout.
+      await cage.sleep(1500);
+      s = (await call(cage, "browser_snapshot", T).catch(() => s)) || s;
+      submit = s?.elements?.find((e: any) => SUBMIT_LABEL.test(e.label || "")) || submit;
       const box = { x: submit.x, y: submit.y - USERNAME_ABOVE_SUBMIT };
       await act(cage, log, "browser_click", { ...T, x: box.x, y: box.y });
       await cage.sleep(300);
@@ -531,7 +605,7 @@ export default app(async ({ inputs, cage, log }: any) => {
       await act(cage, log, "browser_type", { ...T, text: username });
       await cage.sleep(500);
       const shot = await cage.mcp.call("browser_screenshot", T);
-      if (shot.images?.[0]) await cage.artifact(`signup-${inst.name}.jpg`, shot.images[0]);
+      if (shot.images?.[0]) await saveArtifact(`signup-${inst.name}.jpg`, shot.images[0]);
       log.info(`${inst.name}：已在用户名输入框填入 ${username}（点击位置 ${box.x}, ${box.y}，截图已保存）`);
 
       // Saved once the username is in the box, so failed attempts leave no record.
@@ -542,31 +616,56 @@ export default app(async ({ inputs, cage, log }: any) => {
         await cage.store.set("accounts", saved);
         return saved.length;
       });
-      await cage.artifact(`account-${inst.name}.json`, record);
+      await saveArtifact(`account-${inst.name}.json`, record);
       log.info(`${inst.name}：已保存到本地（第 ${totalSaved} 条）：用户名 ${username}，字符串2 ${mask(password)}，出口 IP ${record.exit_ip}`);
     });
 
     // 6. Press "立即创建免费账户" and see where the sign-up goes next.
     if (!resume) await cage.step(`${inst.name}：点击立即创建免费账户`, async () => {
       const T = { instance: inst.id, tab: row.signup?.tab || tab };
-      const before = await call(cage, "browser_snapshot", T);
-      const submit = before.elements.find((e: any) => SUBMIT_LABEL.test(e.label || ""));
+      let before = await call(cage, "browser_snapshot", T);
+      let submit = before.elements.find((e: any) => SUBMIT_LABEL.test(e.label || ""));
       if (!submit) throw new Error("注册页上找不到“立即创建免费账户”按钮");
-      log.info(`${inst.name}：点击“${submit.label}”（${submit.x}, ${submit.y}）`);
-      await act(cage, log, "browser_click", { ...T, x: submit.x, y: submit.y });
-      // Wait for the page to move on: a new address, title or set of controls.
       const shape = (s: any) => `${s.url}|${s.title}|${s.elements.map((e: any) => e.label).join(",")}`;
+      const movedNext = (s: any) =>
+        Boolean(s) && (passwordFields(s).length >= 2 || VERIFICATION.test(s.text || "") || !(s.elements || []).some((e: any) => SUBMIT_LABEL.test(e.label || "")));
+
       let after: any = before;
-      for (let i = 0; i < 25; i++) {
-        await cage.sleep(600);
-        const s = await call(cage, "browser_snapshot", T).catch(() => null);
-        if (s && shape(s) !== shape(before)) { after = s; await cage.sleep(1500); after = await call(cage, "browser_snapshot", T).catch(() => s); break; }
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        if (attempt > 1) {
+          log.warn(`${inst.name}：点击后仍停留在用户名页（可能输入框 iframe 未聚焦），重试填入用户名并提交（第 ${attempt}/3 次）`);
+          await cage.sleep(1500);
+          before = (await call(cage, "browser_snapshot", T).catch(() => after)) || after;
+          submit = (before.elements || []).find((e: any) => SUBMIT_LABEL.test(e.label || "")) || submit;
+          const retryBox = { x: submit.x, y: submit.y - USERNAME_ABOVE_SUBMIT };
+          await act(cage, log, "browser_click", { ...T, x: retryBox.x, y: retryBox.y });
+          await cage.sleep(300);
+          await act(cage, log, "browser_key", { ...T, key: "a", modifiers: ["ctrl"] });
+          await act(cage, log, "browser_type", { ...T, text: generated!.username });
+          await cage.sleep(500);
+        }
+        log.info(`${inst.name}：点击“${submit.label}”（${submit.x}, ${submit.y}）`);
+        await act(cage, log, "browser_click", { ...T, x: submit.x, y: submit.y });
+        after = before;
+        for (let i = 0; i < 20; i++) {
+          await cage.sleep(600);
+          const s = await call(cage, "browser_snapshot", T).catch(() => null);
+          if (s && (movedNext(s) || shape(s) !== shape(before))) {
+            after = s;
+            if (movedNext(s)) {
+              await cage.sleep(1200);
+              after = await call(cage, "browser_snapshot", T).catch(() => s);
+              break;
+            }
+          }
+        }
+        if (movedNext(after)) break;
       }
       const shot = await cage.mcp.call("browser_screenshot", T);
-      if (shot.images?.[0]) await cage.artifact(`after-submit-${inst.name}.jpg`, shot.images[0]);
+      if (shot.images?.[0]) await saveArtifact(`after-submit-${inst.name}.jpg`, shot.images[0]);
       const headline = (after.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean).slice(0, 6).join(" / ");
       row.afterSubmit = describe(after, generated?.password || "", "");
-      if (after === before) log.warn(`${inst.name}：点击后 15 秒内页面没有变化`);
+      if (!movedNext(after)) log.warn(`${inst.name}：点击后页面仍未离开用户名页`);
       else log.info(`${inst.name}：点击后页面：${after.title}（${after.url}）：${headline}`);
     });
 
@@ -591,10 +690,23 @@ export default app(async ({ inputs, cage, log }: any) => {
         if (i) await cage.sleep(600);
         s = await call(cage, "browser_snapshot", T).catch(() => null);
       }
+      const protonAssistEmail = recoveryCfg && generated?.username ? recoveryCfg.forUsername(generated.username) : "";
+      const protonAssist = recoveryCfg && generated?.username
+        ? createProtonEmailVerifier({
+            cage,
+            log,
+            inst,
+            tab: T.tab,
+            label: `${inst.name}：`,
+            username: generated.username,
+            email: protonAssistEmail,
+            mailAccount: recoveryCfg.mailAccount,
+          })
+        : undefined;
       if (s && VERIFICATION.test(s.text || "")) {
         row.afterRegister = describe(s, password, "verification");
         log.info(`${inst.name}：已在 Proton 的人机验证这一步，不再填写或点击`);
-        row.verification = await awaitVerification(cage, log, inst, T.tab);
+        row.verification = await awaitVerification(cage, log, inst, T.tab, "Proton", undefined, protonAssist, protonAssistEmail);
         return;
       }
       const fields = passwordFields(s);
@@ -627,11 +739,11 @@ export default app(async ({ inputs, cage, log }: any) => {
         else if (p.url !== s.url) outcome = "moved";
       }
       const shot = await cage.mcp.call("browser_screenshot", T);
-      if (shot.images?.[0]) await cage.artifact(`after-register-${inst.name}.jpg`, shot.images[0]);
+      if (shot.images?.[0]) await saveArtifact(`after-register-${inst.name}.jpg`, shot.images[0]);
       row.afterRegister = describe(after, password, outcome);
       if (outcome === "verification") {
         log.info(`${inst.name}：Proton 要求人机验证（CAPTCHA 或邮箱验证）`);
-        row.verification = await awaitVerification(cage, log, inst, T.tab);
+        row.verification = await awaitVerification(cage, log, inst, T.tab, "Proton", undefined, protonAssist, protonAssistEmail);
       } else if (outcome === "moved") {
         log.info(`${inst.name}：点击注册后页面：${after.title}（${after.url}）`);
       } else {
@@ -675,7 +787,7 @@ export default app(async ({ inputs, cage, log }: any) => {
         if (p && (!RECOVERY.test(p.text || "") || p.url !== s.url)) { after = p; await cage.sleep(1500); after = await call(cage, "browser_snapshot", T).catch(() => p); break; }
       }
       const shot = await cage.mcp.call("browser_screenshot", T);
-      if (shot.images?.[0]) await cage.artifact(`after-continue-${inst.name}.jpg`, shot.images[0]);
+      if (shot.images?.[0]) await saveArtifact(`after-continue-${inst.name}.jpg`, shot.images[0]);
       row.afterContinue = describe(after, generated?.password || "", "");
       if (after === s) throw new Error("点击“继续”后 20 秒内页面没有变化");
       const headline = (after.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean).slice(0, 6).join(" / ");
@@ -726,7 +838,7 @@ export default app(async ({ inputs, cage, log }: any) => {
         if (p && (!NICKNAME.test(p.text || "") || p.url !== s.url)) { after = p; await cage.sleep(1500); after = await call(cage, "browser_snapshot", T).catch(() => p); break; }
       }
       const shot = await cage.mcp.call("browser_screenshot", T);
-      if (shot.images?.[0]) await cage.artifact(`after-nickname-${inst.name}.jpg`, shot.images[0]);
+      if (shot.images?.[0]) await saveArtifact(`after-nickname-${inst.name}.jpg`, shot.images[0]);
       row.afterNickname = describe(after, generated?.password || "", "");
       if (after === s) throw new Error("点击“继续”后 20 秒内页面没有变化");
       const headline = (after.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean).slice(0, 6).join(" / ");
@@ -767,7 +879,7 @@ export default app(async ({ inputs, cage, log }: any) => {
       await cage.sleep(1500);
       p = await call(cage, "browser_snapshot", M).catch(() => p);
       const shot = await cage.mcp.call("browser_screenshot", M);
-      if (shot.images?.[0]) await cage.artifact(`mail-${inst.name}.jpg`, shot.images[0]);
+      if (shot.images?.[0]) await saveArtifact(`mail-${inst.name}.jpg`, shot.images[0]);
       row.mail = { tab: hit.id, newTab: hit.id !== T.tab, ...describe(p || hit, generated?.password || "", "") };
       const headline = ((p?.text) || "").split("\n").map((l: string) => l.trim()).filter(Boolean).slice(0, 6).join(" / ");
       log.info(`${inst.name}：已打开 Proton Mail${hit.id !== T.tab ? "（新标签页）" : ""}：${p?.title || hit.title}（${p?.url || hit.url}）：${headline}`);
@@ -835,7 +947,7 @@ export default app(async ({ inputs, cage, log }: any) => {
         }
       }
       const shot = await cage.mcp.call("browser_screenshot", M);
-      if (shot.images?.[0]) await cage.artifact(`mail-after-welcome-${inst.name}.jpg`, shot.images[0]);
+      if (shot.images?.[0]) await saveArtifact(`mail-after-welcome-${inst.name}.jpg`, shot.images[0]);
       if (dotsOf(s).length) throw new Error("弹窗仍然显示");
       row.welcome = { shown: true, clicked };
       log.info(`${inst.name}：“欢迎使用”弹窗已关闭，共点击 ${clicked.length} 次：${clicked.join(" → ")}；当前页面：${s.title}`);
@@ -901,6 +1013,8 @@ export default app(async ({ inputs, cage, log }: any) => {
       await click("邮箱验证", ev.hit);
       const box = await waitFor("密保邮箱输入框", (p) => /\/recovery\/email/.test(p.url || "") && el(p, (e) => e.tag === "input" && e.type === "email"), 30);
 
+      const accountRecoveryEmail = recoveryCfg!.forUsername(activeUsername);
+      const recoveryMailAccount = recoveryCfg!.mailAccount;
       // Proton saves the address, asks for the account password (string 2),
       // then asks "验证密保邮箱？" before it mails the link. Each round reads the
       // page and does the one thing it asks for, so a run can pick up anywhere.
@@ -915,7 +1029,8 @@ export default app(async ({ inputs, cage, log }: any) => {
         const confirm = btn(p, /^\s*(邮箱验证|Verify email)\s*$/);
         const add = btn(p, /^\s*(添加并验证|Add and verify)\s*$/);
         const verify = btn(p, /^\s*(验证|Verify)\s*$/);
-        const set = !!btn(p, /^\s*(更改|Change|Edit)\s*$/);
+        const changeBtn = btn(p, /^\s*(更改|Change|Edit)\s*$/);
+        const set = !!changeBtn;
         if (pw) {
           await act(cage, log, "browser_click", { ...M, x: pw.x, y: pw.y });
           await cage.sleep(200);
@@ -932,20 +1047,21 @@ export default app(async ({ inputs, cage, log }: any) => {
           await click(confirm.label.trim(), confirm);
           done.push("邮箱验证");
           started = Date.now();
-        } else if (set && email?.value && email.value !== RECOVERY_EMAIL) {
-          throw new Error(`这个账户已经设了另一个密保邮箱：${email.value}`);
+        } else if (set && email?.value && email.value !== accountRecoveryEmail) {
+          await click(changeBtn!.label.trim(), changeBtn);
+          done.push("更改");
         } else if (set && /已验证|Verified/.test(p.text || "") && !/未验证|Not verified|Unverified/.test(p.text || "")) {
-          log.info(`${inst.name}：密保邮箱 ${RECOVERY_EMAIL} 已经验证过`);
+          log.info(`${inst.name}：密保邮箱 ${accountRecoveryEmail} 已经验证过`);
           started = -1;
         } else if (set && verify) {
           await click("验证", verify);
           done.push("验证");
-        } else if (!set && email && email.value !== RECOVERY_EMAIL) {
+        } else if (!set && email && email.value !== accountRecoveryEmail) {
           await act(cage, log, "browser_click", { ...M, x: email.x, y: email.y });
           await cage.sleep(200);
           await act(cage, log, "browser_key", { ...M, key: "a", modifiers: ["ctrl"] });
-          await act(cage, log, "browser_type", { ...M, text: RECOVERY_EMAIL });
-          log.info(`${inst.name}：已填写密保邮箱 ${RECOVERY_EMAIL}`);
+          await act(cage, log, "browser_type", { ...M, text: accountRecoveryEmail });
+          log.info(`${inst.name}：已填写密保邮箱 ${accountRecoveryEmail}`);
           done.push("填写邮箱");
         } else if (!set && add) {
           await click(add.label.trim(), add);
@@ -955,11 +1071,11 @@ export default app(async ({ inputs, cage, log }: any) => {
       }
       if (started < 0) {
         await mutateAccount(activeUsername, acc => {
-          acc.recovery_email = RECOVERY_EMAIL;
+          acc.recovery_email = accountRecoveryEmail;
           acc.recovery_email_verified = true;
           acc.recovery_email_checked_at = new Date().toISOString();
         });
-        row.recoveryEmail = { email: RECOVERY_EMAIL, verified: true, already: true };
+        row.recoveryEmail = { email: accountRecoveryEmail, verified: true, already: true };
         return;
       }
       await cage.sleep(1500);
@@ -967,31 +1083,24 @@ export default app(async ({ inputs, cage, log }: any) => {
       const pageNote = emailSection(s, 6);
       log.info(`${inst.name}：已发起邮箱验证（${done.join(" → ")}）；页面：${pageNote}`);
       const shotSent = await cage.mcp.call("browser_screenshot", M);
-      if (shotSent.images?.[0]) await cage.artifact(`recovery-email-sent-${inst.name}.jpg`, shotSent.images[0]);
+      if (shotSent.images?.[0]) await saveArtifact(`recovery-email-sent-${inst.name}.jpg`, shotSent.images[0]);
 
       // Read Proton's verification mail from Cage's Gmail connection.
-      cage.status(`正在 ${RECOVERY_EMAIL} 里等待 Proton 的验证邮件…`);
-      log.info(`${inst.name}：在 Gmail（${RECOVERY_EMAIL}）里等待 Proton 的验证邮件…`);
+      cage.status(`正在 ${recoveryMailAccount} 里等待 ${accountRecoveryEmail} 的转发验证邮件…`);
+      log.info(`${inst.name}：在 Gmail（${recoveryMailAccount}）里等待 ${accountRecoveryEmail} 的 Proton 验证邮件…`);
       let link = "", mail: any = null;
-      const linkOf = (body: string) => {
-        const links = (body.match(/https:\/\/[^\s"'<>\)\]]+/g) || []).map((u) => u.replace(/[.,;]+$/, ""));
-        return links.find((u) => /proton\.me|protonmail\.com/.test(hostOf(u)) && /verif|token|confirm/i.test(u)) || "";
-      };
       while (!link) {
         if (Date.now() - started > VERIFY_MAIL_WAIT_MS) { cage.status(""); throw new Error(`${VERIFY_MAIL_WAIT_MS / 60000} 分钟内没有收到 Proton 的验证邮件`); }
         await cage.sleep(5000);
-        const found = await call(cage, "mail_search", {
-          account: RECOVERY_EMAIL,
-          query: `to:${RECOVERY_EMAIL} from:(proton.me OR protonmail.com) newer_than:1h`, limit: 10,
-        }).catch((e: any) => { log.warn(`mail_search：${e.message || e}`); return null; });
-        for (const m of found?.messages || []) {
-          if (Date.parse(m.date) < started - 60_000 || /new message\(s\)/i.test(m.subject || "")) continue;
-          const detail = await call(cage, "mail_read", { account: RECOVERY_EMAIL, id: m.id }).catch(() => null);
-          const body = `${detail?.body || ""}\n${m.snippet || ""}`;
-          if (!body.includes(activeUsername) && !/verif|验证/i.test(`${m.subject} ${body}`)) continue;
-          link = linkOf(body);
-          if (link) { mail = m; break; }
-        }
+        const hit = await findProtonRecoveryVerifyLink(
+          cage,
+          recoveryMailAccount,
+          accountRecoveryEmail,
+          activeUsername,
+          started,
+          msg => log.warn(msg),
+        );
+        if (hit) { link = hit.link; mail = hit.mail; }
       }
       cage.status("");
       const shown = hideToken(link);
@@ -1010,7 +1119,7 @@ export default app(async ({ inputs, cage, log }: any) => {
       await cage.sleep(1500);
       v = await call(cage, "browser_snapshot", V).catch(() => v);
       const shot = await cage.mcp.call("browser_screenshot", V);
-      if (shot.images?.[0]) await cage.artifact(`recovery-email-verified-${inst.name}.jpg`, shot.images[0]);
+      if (shot.images?.[0]) await saveArtifact(`recovery-email-verified-${inst.name}.jpg`, shot.images[0]);
       const headline = (v?.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean).slice(0, 6).join(" / ");
       log.info(`${inst.name}：已在实例浏览器打开验证链接：${v?.title}（${hideToken(v?.url || "")}）：${headline}`);
 
@@ -1023,17 +1132,17 @@ export default app(async ({ inputs, cage, log }: any) => {
       const status = emailSection(final, 4);
       const verified = /已验证|Verified/i.test(status) && !/未验证|Not verified|Unverified/i.test(status);
       const shotDone = await cage.mcp.call("browser_screenshot", M);
-      if (shotDone.images?.[0]) await cage.artifact(`recovery-email-status-${inst.name}.jpg`, shotDone.images[0]);
+      if (shotDone.images?.[0]) await saveArtifact(`recovery-email-status-${inst.name}.jpg`, shotDone.images[0]);
       log.info(`${inst.name}：邮箱验证页现在显示：${status}`);
 
       await mutateAccount(activeUsername, acc => {
-        acc.recovery_email = RECOVERY_EMAIL;
+        acc.recovery_email = accountRecoveryEmail;
         acc.recovery_email_verified = verified;
         acc.recovery_email_checked_at = new Date().toISOString();
       });
-      row.recoveryEmail = { email: RECOVERY_EMAIL, verified, status, mail: { subject: mail.subject, date: mail.date }, page: v ? { url: (v.url || "").split("?")[0], title: v.title, text: headline } : null };
+      row.recoveryEmail = { email: accountRecoveryEmail, verified, status, mail: { subject: mail.subject, date: mail.date }, page: v ? { url: (v.url || "").split("?")[0], title: v.title, text: headline } : null };
       if (!verified) log.warn(`${inst.name}：邮箱验证页没有显示“已验证”，请查看截图`);
-      else log.info(`${inst.name}：密保邮箱 ${RECOVERY_EMAIL} 已验证`);
+      else log.info(`${inst.name}：密保邮箱 ${accountRecoveryEmail} 已验证`);
     }));
 
     const targetUsername = generated?.username || known?.username;
@@ -1064,7 +1173,7 @@ export default app(async ({ inputs, cage, log }: any) => {
       const P = { instance: inst.id, tab: mailTab };
       const saved = await loadAccounts();
       const account = (targetUsername ? pickAccountLocked(saved, targetUsername) : null)
-        || saved.filter((r: any) => r.instance_id === inst.id && r.recovery_email === RECOVERY_EMAIL).pop();
+        || saved.filter((r: any) => r.instance_id === inst.id && r.recovery_email === recoveryCfg!.forUsername(r.username || "")).pop();
       if (!account) throw new Error("本地记录里没有这个账户");
       const address = `${account.username}@proton.me`;
 
@@ -1091,7 +1200,7 @@ export default app(async ({ inputs, cage, log }: any) => {
       const csnap = () => call(cage, "browser_snapshot", C).catch(() => null);
       const shotC = async (name: string) => {
         const shot = await cage.mcp.call("browser_screenshot", C);
-        if (shot.images?.[0]) await cage.artifact(`${name}-${inst.name}.jpg`, shot.images[0]);
+        if (shot.images?.[0]) await saveArtifact(`${name}-${inst.name}.jpg`, shot.images[0]);
       };
       // settle waits for a loaded page; a human check found on the way is
       // handed to the person and waited for, then the page is read again.
@@ -1195,6 +1304,9 @@ export default app(async ({ inputs, cage, log }: any) => {
           checkedRecoveryRetry = true;
           log.warn(`${inst.name}：等待 Claude 登录邮件超时，先检查 Proton 恢复邮箱状态…`);
           await sharedMailVerifyLock(async () => {
+            const retryRecoveryEmail = recoveryCfg ? recoveryCfg.forUsername(account.username) : (account.recovery_email || "");
+            const retryMailAccount = recoveryCfg ? recoveryCfg.mailAccount : "";
+            if (!retryRecoveryEmail || !retryMailAccount) return;
             await call(cage, "browser_navigate", { ...P, url: "https://account.proton.me/u/1/mail/recovery/email" }).catch(() => null);
             await cage.sleep(2500);
             const rp = await call(cage, "browser_snapshot", P).catch(() => null);
@@ -1202,10 +1314,10 @@ export default app(async ({ inputs, cage, log }: any) => {
             log.info(`${inst.name}：恢复邮箱页面状态=${recOk ? "已验证" : "未验证或未绑定"}`);
             if (!recOk) {
               const inp = (rp?.elements || []).find((e: any) => e.tag === "input" && e.type === "email");
-              if (inp && inp.value !== RECOVERY_EMAIL) {
+              if (inp && inp.value !== retryRecoveryEmail) {
                 await act(cage, log, "browser_click", { ...P, x: inp.x, y: inp.y });
                 await act(cage, log, "browser_key", { ...P, key: "a", modifiers: ["ctrl"] });
-                await act(cage, log, "browser_type", { ...P, text: RECOVERY_EMAIL });
+                await act(cage, log, "browser_type", { ...P, text: retryRecoveryEmail });
                 await cage.sleep(600);
               }
               const pwInp = (rp?.elements || []).find((e: any) => e.tag === "input" && e.secret);
@@ -1221,20 +1333,8 @@ export default app(async ({ inputs, cage, log }: any) => {
                 await act(cage, log, "browser_click", { ...P, x: vBtn.x, y: vBtn.y });
                 for (let waitV = 0; waitV < 20; waitV++) {
                   await cage.sleep(4500);
-                  const found = await call(cage, "mail_search", {
-                    account: RECOVERY_EMAIL,
-                    query: `to:${RECOVERY_EMAIL} from:(proton.me OR protonmail.com) newer_than:1h`,
-                    limit: 10,
-                  }).catch(() => null);
-                  let vLink = "";
-                  for (const m of found?.messages || []) {
-                    if (Date.parse(m.date) < vStarted - 60_000) continue;
-                    const detail = await call(cage, "mail_read", { account: RECOVERY_EMAIL, id: m.id }).catch(() => null);
-                    const body = `${detail?.body || ""}\n${m.snippet || ""}`;
-                    const links = (body.match(/https:\/\/[^\s"'<>\)\]]+/g) || []).map((u: string) => u.replace(/[.,;]+$/, ""));
-                    vLink = links.find((u: string) => /proton\.me|protonmail\.com/.test(hostOf(u)) && /verif|token|confirm/i.test(u)) || "";
-                    if (vLink) break;
-                  }
+                  const hit = await findProtonRecoveryVerifyLink(cage, retryMailAccount, retryRecoveryEmail, account.username, vStarted);
+                  const vLink = hit?.link || "";
                   if (vLink) {
                     const vtab = await call(cage, "browser_open", { instance: inst.id, url: vLink }).catch(() => null);
                     await cage.sleep(3000);
@@ -1335,7 +1435,7 @@ export default app(async ({ inputs, cage, log }: any) => {
       const headOf = (p: any) => (p?.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean).slice(0, 6).join(" / ");
       const shotC = async (name: string) => {
         const shot = await cage.mcp.call("browser_screenshot", C);
-        if (shot.images?.[0]) await cage.artifact(`${name}-${inst.name}.jpg`, shot.images[0]);
+        if (shot.images?.[0]) await saveArtifact(`${name}-${inst.name}.jpg`, shot.images[0]);
       };
       await act(cage, log, "browser_activate", C);
       let p: any = await csnap();
@@ -1499,12 +1599,35 @@ export default app(async ({ inputs, cage, log }: any) => {
 
       // Keep it with the Proton sign-up record.
       const matchedUser = row.claude.address.split("@")[0];
-      const { acc: account, total } = await mutateAccount(matchedUser, acc => {
+      const { acc: account, total } = await mutateAccount(matchedUser, (acc, saved) => {
         acc.claude_email = row.claude.address;
         acc.claude_session_key = value;
         acc.claude_session_key_expires = keyInfo.expires ? new Date(keyInfo.expires * 1000).toISOString() : null;
         acc.claude_session_key_saved_at = new Date().toISOString();
+        const usedIP = String(acc.exit_ip || (inst.proxy && exitIPByProxy.get(inst.proxy)) || "").trim();
+        if (usedIP) {
+          acc.exit_ip = usedIP;
+          acc.claude_exit_ip = usedIP;
+        }
+        acc.last_ip_used_at = new Date().toISOString();
+        void saved;
       });
+      if (account && (account.claude_exit_ip || account.exit_ip)) {
+        await withStoreLock(async () => {
+          const hist: any[] = (await cage.store.get("ip_usage_history")) || [];
+          hist.push({
+            ip: account.claude_exit_ip || account.exit_ip,
+            instance_id: inst.id,
+            instance: inst.name,
+            proxy_id: inst.proxy || "",
+            username: account.username,
+            action: "test",
+            ok: true,
+            at: new Date().toISOString(),
+          });
+          await cage.store.set("ip_usage_history", pruneIPUsageHistory(hist, 7));
+        });
+      }
       if (!account) throw new Error("本地记录里没有这个 Proton 账户");
       if (cfg.testAfter) {
         try {
@@ -1518,7 +1641,7 @@ export default app(async ({ inputs, cage, log }: any) => {
           log.warn(`${inst.name}：自动检测 Session Key 失败（账号已保存）：${err?.message || err}`);
         }
       }
-      await cage.artifact(`account-${inst.name}.json`, account);
+      await saveArtifact(`account-${inst.name}.json`, account);
       const back = (await loadAccounts()).filter((r: any) => r.run === account.run && r.username === account.username).pop();
       if (back?.claude_session_key !== value) throw new Error("读回的 Session Key 与取得的不一致");
       log.info(`${inst.name}：Session Key 已和 Proton 注册数据保存在一起（本地第 ${total} 条）；读回一致`);
@@ -1549,8 +1672,13 @@ export default app(async ({ inputs, cage, log }: any) => {
   });
 
   cage.status("");
+  const extraNotes = [
+    summary.retried_rounds > 0 ? `批末重试 ${summary.retried_rounds} 轮` : "",
+    summary.bad_ips.length > 0 ? `坏IP冷却 ${summary.bad_ips.length} 个` : "",
+    summary.skipped_slots > 0 ? `跳过坏IP配额 ${summary.skipped_slots} 个` : "",
+  ].filter(Boolean);
   log.info(
-    `批量完成：成功 ${summary.succeeded}/${summary.target}，失败 ${summary.failed}，自动启动 ${summary.started_instances} 台，自动停止 ${summary.stopped_instances} 台`,
+    `批量完成：成功 ${summary.succeeded}/${summary.target}，失败 ${summary.failed}，自动启动 ${summary.started_instances} 台，自动停止 ${summary.stopped_instances} 台${extraNotes.length ? `（${extraNotes.join("，")}）` : ""}`,
   );
   return { target: TARGET_URL, ...summary };
 });

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/operations"
 	"github.com/Lee-xeo/Claude-Cage/internal/state"
 	"github.com/Lee-xeo/Claude-Cage/internal/version"
@@ -53,6 +54,7 @@ func (s *Server) apiV1Instances(w http.ResponseWriter, r *http.Request) {
 		requestError(w, err)
 		return
 	}
+	views = filterInstanceViews(views, instances.FilterFromQuery(r.URL.Query()))
 	jsonReply(w, map[string]any{"instances": views})
 }
 

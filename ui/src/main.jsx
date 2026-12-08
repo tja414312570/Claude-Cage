@@ -1414,18 +1414,19 @@ function App() {
       });
       setTabs((previous) => mergeBrowserTabs(previous, b.tabs));
       const focusLogin = b.focus && b.tabs.some(tab => tab.id === b.active && tab.login);
-      if (focusLogin) {
-        if (accountLogin.current) tabsBeforeLogin.current = b.active;
+      if (focusLogin || (b.focus && b.active)) {
+        if (focusLogin && accountLogin.current) tabsBeforeLogin.current = b.active;
         browserDismissed.current = false;
-        setManagementPage("");
+        if (focusLogin) setManagementPage("");
       }
-      if (!browserDismissed.current && b.active && b.focus) {
+      const newActiveTab = Boolean(b.active && !browserIds.current.has(b.active));
+      if (!browserDismissed.current && b.active && (b.focus || newActiveTab || !activeRef.current)) {
         setDesktopOpen(false);
         setHome(false);
       }
       if (
         b.active &&
-        ((!browserDismissed.current && b.focus) ||
+        ((!browserDismissed.current && (b.focus || newActiveTab)) ||
           !activeRef.current ||
           (!layoutRef.current.other && !activeRef.current.startsWith("terminal:")))
       )

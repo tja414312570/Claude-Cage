@@ -107,6 +107,7 @@
   // answer. It resolves with the chosen option's value, or the text they
   // typed; it rejects when the run ends or nobody answers in time.
   const ask = opts => call("ask", opts || {});
+  const dismissAsk = () => call("ask.dismiss", {});
   // random draws from the operating system's secure generator.
   //   bytes(n)        n random bytes as an array of 0-255
   //   int(n)          a uniform integer in [0, n)
@@ -230,7 +231,7 @@
     return results;
   };
 
-  const cage = Object.freeze({ instances, browser, http, ai, mcp, random, status: text => native.status(String(text ?? "")), settings, ask, store, artifact, step, retry, parallel, sleep, abort, log, app: appInfo });
+  const cage = Object.freeze({ instances, browser, http, ai, mcp, random, status: text => native.status(String(text ?? "")), settings, ask, dismissAsk, store, artifact, step, retry, parallel, sleep, abort, log, app: appInfo });
   const app = fn => fn;
   return { module: Object.freeze({ app, cage }), context: Object.freeze({ inputs, cage, log, app: appInfo }) };
 })

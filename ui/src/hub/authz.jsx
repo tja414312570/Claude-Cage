@@ -1,8 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, Clock, History, RefreshCw, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { ChevronDown, ChevronRight, Clock, History, Minimize2, RefreshCw, Shield, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { activeInterfaceLanguage, useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
+import {
+  isModalMinimized,
+  minimizeModal,
+  pendingTrayEventName,
+  restoreModal,
+  syncMinimizedKeys,
+} from "./pending-tray.mjs";
 import "./authz.css";
 
 let cachedCatalog = null;
@@ -258,6 +265,14 @@ export function ApprovalModal({ active = true, onResolved }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
+  const [, setTrayTick] = useState(0);
+
+  useEffect(() => {
+    const onTray = () => setTrayTick(n => n + 1);
+    const ev = pendingTrayEventName();
+    window.addEventListener(ev, onTray);
+    return () => window.removeEventListener(ev, onTray);
+  }, []);
 
   const pull = useCallback(async () => {
     try {
@@ -281,7 +296,11 @@ export function ApprovalModal({ active = true, onResolved }) {
     };
   }, [active, pull]);
 
-  const current = pending[0];
+  useEffect(() => {
+    syncMinimizedKeys("authz", pending.map(item => item.id));
+  }, [pending]);
+
+  const current = pending.find(item => !isModalMinimized("authz", item.id));
   if (!current) return null;
 
   const remainingSec = current.expires_at
@@ -294,6 +313,7 @@ export function ApprovalModal({ active = true, onResolved }) {
     try {
       await hubApi("/authz/decide", { id: current.id, action });
       setPending(list => list.filter(item => item.id !== current.id));
+      restoreModal("authz", current.id);
       onResolved?.(current, action);
       void pull();
     } catch (e) {
@@ -315,6 +335,15 @@ export function ApprovalModal({ active = true, onResolved }) {
           <div className="authz-approval-meta">
             <Clock size={13} aria-hidden="true" />
             <span>{remainingSec}s</span>
+            <button
+              type="button"
+              className="quiet-button"
+              disabled={busy}
+              title={tr("最小化到状态栏")}
+              onClick={() => minimizeModal("authz", current.id, tr("权限审批请求"), `${current.principal_name} · ${tr(current.perm_title || current.permission)}`)}
+            >
+              <Minimize2 size={14} aria-hidden="true" /> {tr("最小化")}
+            </button>
           </div>
         </header>
         <div className="authz-approval-body">

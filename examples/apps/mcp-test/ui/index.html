@@ -16,6 +16,8 @@
       <div class="topbar-meta">
         <span id="instances-pill" class="pill">实例读取中…</span>
         <span id="accounts-pill" class="pill">账号读取中…</span>
+        <button id="open-accounts-btn" type="button" class="btn ghost">账号管理</button>
+        <button id="toggle-settings-btn" type="button" class="btn ghost">快捷设置</button>
         <button id="refresh-btn" type="button" class="btn ghost">刷新</button>
       </div>
     </header>
@@ -33,6 +35,31 @@
           <span id="ai-provider-hint" class="muted" hidden></span>
         </div>
       </section>
+
+      <section id="preflight-bar" class="preflight-bar">
+        <span class="muted">配置自检读取中…</span>
+      </section>
+
+      <form id="quick-settings-form" class="card sub-form" hidden>
+        <div class="field-grid">
+          <label class="field">
+            <span>检测服务口令（留空则保持不变）</span>
+            <input id="set-tester-password" type="password" placeholder="已设置口令则无需重复填写" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>辅助邮箱（密保邮箱，留空自动选用已接入邮箱）</span>
+            <input id="set-recovery-email" type="email" placeholder="example@gmail.com" autocomplete="off" />
+          </label>
+        </div>
+        <label class="check-item">
+          <input id="set-show-window" type="checkbox" />
+          <span>桌面端运行时始终置顶显示实例窗口（show_instance_window=on）</span>
+        </label>
+        <div class="form-actions">
+          <button id="cancel-settings-btn" type="button" class="btn ghost">收起</button>
+          <button id="save-settings-btn" type="submit" class="btn primary">保存设置</button>
+        </div>
+      </form>
 
       <section class="cards" aria-label="可选功能">
         <article class="card">
@@ -77,6 +104,43 @@
               <label class="field">
                 <span>每实例最多账号数</span>
                 <input id="cfg-max-per-inst" type="number" min="1" max="10" value="1" />
+              </label>
+              <label class="field">
+                <span>单 IP 冷却窗口（小时）</span>
+                <input id="cfg-ip-window" type="number" min="1" max="168" value="24" />
+              </label>
+              <label class="field">
+                <span>窗口内单 IP 上限（0=不限）</span>
+                <input id="cfg-ip-max" type="number" min="0" max="20" value="3" />
+              </label>
+              <label class="field">
+                <span>网络/IP 异常策略</span>
+                <select id="cfg-bad-ip-policy">
+                  <option value="transfer">转移到健康 IP 补足目标（不超单 IP 上限）</option>
+                  <option value="skip">跳过坏 IP 配额，不向其他机器加量</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>批末可恢复故障重试轮数</span>
+                <input id="cfg-auto-retry" type="number" min="0" max="3" value="1" />
+              </label>
+              <label class="field">
+                <span>限定实例分组（可选）</span>
+                <select id="cfg-instance-group">
+                  <option value="">不限（全部实例）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>限定出口国家（可选）</span>
+                <select id="cfg-instance-country">
+                  <option value="">不限</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>限定实例标签（可选）</span>
+                <select id="cfg-instance-tag">
+                  <option value="">不限</option>
+                </select>
               </label>
             </div>
 
@@ -169,11 +233,52 @@
                 </select>
               </label>
               <label class="field">
+                <span>每实例最多账号数</span>
+                <input id="res-max-per-inst" type="number" min="1" max="5" value="1" />
+              </label>
+              <label class="field">
                 <span>实例调度方式</span>
                 <select id="res-instance-mode">
-                  <option value="auto_rolling">自动启停轮换（优先匹配原出口 IP / 实例）</option>
+                  <option value="auto_rolling">自动启停轮换（均衡分配，优先原实例/未使用机器）</option>
                   <option value="running_only">仅使用当前运行中的实例</option>
-                  <option value="selected">使用上方「手动指定实例」列表</option>
+                  <option value="selected">手动指定参与实例</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>单 IP 冷却窗口（小时）</span>
+                <input id="res-ip-window" type="number" min="1" max="168" value="24" />
+              </label>
+              <label class="field">
+                <span>窗口内单 IP 上限（0=不限）</span>
+                <input id="res-ip-max" type="number" min="0" max="20" value="3" />
+              </label>
+              <label class="field">
+                <span>网络/IP 异常策略</span>
+                <select id="res-bad-ip-policy">
+                  <option value="transfer">冷却坏 IP 并转移健康 IP 重试</option>
+                  <option value="skip">冷却坏 IP 并跳过，不向其他实例转移</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>批末自动重试轮数</span>
+                <input id="res-auto-retry" type="number" min="0" max="3" value="1" />
+              </label>
+              <label class="field">
+                <span>限定实例分组（可选）</span>
+                <select id="res-instance-group">
+                  <option value="">不限（全部实例）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>限定出口国家（可选）</span>
+                <select id="res-instance-country">
+                  <option value="">不限</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>限定实例标签（可选）</span>
+                <select id="res-instance-tag">
+                  <option value="">不限</option>
                 </select>
               </label>
             </div>
@@ -183,6 +288,17 @@
                 <input id="res-stop-done" type="checkbox" checked />
                 <span>单台完成并清理环境后自动停机（仅自动开机的实例，遇 AI 故障仅暂停该实例任务）</span>
               </label>
+            </div>
+
+            <div id="res-instance-picker-box" class="instance-picker" hidden>
+              <div class="picker-head">
+                <strong>选择参与续跑的实例</strong>
+                <div class="picker-tools">
+                  <button id="res-inst-pick-all-btn" type="button" class="btn mini ghost">全选</button>
+                  <button id="res-inst-pick-clear-btn" type="button" class="btn mini ghost">清空</button>
+                </div>
+              </div>
+              <div id="res-instance-checklist" class="instance-checklist"></div>
             </div>
 
             <div class="instance-picker">
@@ -210,7 +326,11 @@
             <button id="toggle-import-btn" type="button" class="btn secondary">填写导入信息</button>
           </div>
           <form id="import-form" class="sub-form" hidden>
-            <div class="field-grid">
+            <label class="check-item">
+              <input id="imp-batch-mode" type="checkbox" />
+              <span>批量粘贴导入（支持多行 email----password----ip----key）</span>
+            </label>
+            <div id="imp-single-grid" class="field-grid">
               <label class="field">
                 <span>邮箱 *</span>
                 <input id="imp-email" name="email" type="email" required placeholder="user@proton.me" autocomplete="off" />
@@ -224,9 +344,19 @@
                 <input id="imp-ip" name="ip" type="text" placeholder="按出口 IP 匹配代理绑定实例" autocomplete="off" />
               </label>
               <label class="field">
+                <span>直接指定实例（可选）</span>
+                <select id="imp-instance">
+                  <option value="">自动匹配 IP 或运行时选择</option>
+                </select>
+              </label>
+              <label class="field">
                 <span>Claude Session Key（可选）</span>
                 <input id="imp-key" name="session_key" type="password" placeholder="sk-ant-sid01-..." autocomplete="off" />
               </label>
+            </div>
+            <div id="imp-batch-box" class="field" hidden>
+              <span>批量账号列表（每行一条：邮箱----密码----出口IP----SessionKey，后两项可选）</span>
+              <textarea id="imp-batch-text" rows="5" placeholder="user1@proton.me----pass1----35.78.115.69&#10;user2@proton.me----pass2"></textarea>
             </div>
             <label class="check-item">
               <input id="imp-stop-done" type="checkbox" />
@@ -245,7 +375,10 @@
               <h2>检测账号状态</h2>
               <p>批量调用检测服务刷新已保存账号的注册时间、账号年龄、封禁/KYC 状态及当前套餐。</p>
             </div>
-            <button id="start-check-btn" type="button" class="btn secondary">开始检测</button>
+            <div class="card-actions">
+              <button id="start-check-unchecked-btn" type="button" class="btn secondary">仅检测未测/失败</button>
+              <button id="start-check-btn" type="button" class="btn primary">全量检测</button>
+            </div>
           </div>
         </article>
       </section>
@@ -279,10 +412,26 @@
 
       <ol id="steps-list" class="steps-list" hidden></ol>
 
+      <section id="artifacts-box" class="artifacts-box" hidden></section>
+
       <section class="log-panel">
         <div class="log-head">
-          <span>运行日志</span>
-          <span id="log-count" class="muted">0 条</span>
+          <div class="log-title">
+            <span>运行日志</span>
+            <span id="log-count" class="muted">0 条</span>
+          </div>
+          <div class="log-tools">
+            <input id="log-filter-input" type="search" placeholder="筛选实例 / 邮箱 / 关键词…" aria-label="筛选日志" />
+            <select id="log-level-select" aria-label="日志级别">
+              <option value="all">全部级别</option>
+              <option value="warn">仅警告 / 错误</option>
+            </select>
+            <label class="check-item">
+              <input id="log-autoscroll" type="checkbox" checked />
+              <span>自动滚动</span>
+            </label>
+            <button id="log-copy-btn" type="button" class="btn mini ghost">复制日志</button>
+          </div>
         </div>
         <pre id="logs-pre" class="logs-pre">等待日志输出…</pre>
       </section>

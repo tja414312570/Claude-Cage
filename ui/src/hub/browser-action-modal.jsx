@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Minimize2 } from "lucide-react";
 import { useTranslation } from "../interface-language.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
 import { answerAppRun } from "./apps-api.mjs";
 import { postInstances } from "./instances-api.mjs";
 import { isDesktopHost } from "./runtime-env.mjs";
+import {
+  isModalMinimized,
+  minimizeModal,
+  pendingTrayEventName,
+  restoreModal,
+  syncMinimizedKeys,
+} from "./pending-tray.mjs";
 import { openAsyncUrlInNewTab } from "./window-open.mjs";
 import "./authz.css";
 
@@ -58,6 +65,14 @@ export function BrowserActionModal({ active = true, onAnswered }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [blockedTarget, setBlockedTarget] = useState(null);
+  const [, setTrayTick] = useState(0);
+
+  useEffect(() => {
+    const onTray = () => setTrayTick(n => n + 1);
+    const ev = pendingTrayEventName();
+    window.addEventListener(ev, onTray);
+    return () => window.removeEventListener(ev, onTray);
+  }, []);
 
   const pull = useCallback(async () => {
     try {
@@ -87,9 +102,10 @@ export function BrowserActionModal({ active = true, onAnswered }) {
   useEffect(() => {
     setError("");
     setBlockedTarget(prev => (prev && prev.key === questionKey ? prev : null));
+    syncMinimizedKeys("browser_action", questionKey ? [questionKey] : []);
   }, [questionKey]);
 
-  if (!active || desktopHost || !currentRun || !question || !action) {
+  if (!active || desktopHost || !currentRun || !question || !action || isModalMinimized("browser_action", questionKey)) {
     return null;
   }
 
@@ -101,8 +117,25 @@ export function BrowserActionModal({ active = true, onAnswered }) {
     await answerAppRun(currentRun.id, value);
     setRuns(list => list.map(r => (r.id === currentRun.id ? { ...r, question: null } : r)));
     setBlockedTarget(null);
+    restoreModal("browser_action", questionKey);
     onAnswered?.(currentRun, value);
     void pull();
+  };
+
+  const extraOptions = Array.isArray(question.options)
+    ? question.options.filter(o => o && o.value !== "opened" && o.value !== "canceled" && o.value !== "cancel")
+    : [];
+
+  const handleAnswerOption = async value => {
+    setBusy(true);
+    setError("");
+    try {
+      await submitAnswer(value);
+    } catch (e) {
+      setError(localizeBackendMessage(e.message, tr));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleOpen = async () => {
@@ -159,7 +192,18 @@ export function BrowserActionModal({ active = true, onAnswered }) {
             <ExternalLink size={18} aria-hidden="true" />
             <h2>{tr(question.title)}</h2>
           </div>
-          {currentRun.app_title && <span className="hub-badge">{currentRun.app_title}</span>}
+          <div className="authz-approval-meta">
+            {currentRun.app_title && <span className="hub-badge">{currentRun.app_title}</span>}
+            <button
+              type="button"
+              className="quiet-button"
+              disabled={busy}
+              title={tr("最小化到状态栏")}
+              onClick={() => minimizeModal("browser_action", questionKey, tr(question.title), currentRun.app_title ? `${currentRun.app_title} · ${tr(question.title)}` : tr(question.title))}
+            >
+              <Minimize2 size={14} aria-hidden="true" /> {tr("最小化")}
+            </button>
+          </div>
         </header>
         <div className="authz-approval-body">
           {question.message && (
@@ -172,6 +216,11 @@ export function BrowserActionModal({ active = true, onAnswered }) {
             <button type="button" className="quiet-button" disabled={busy} onClick={handleCancel}>
               {cancelLabel}
             </button>
+            {extraOptions.map(opt => (
+              <button key={opt.value} type="button" className="quiet-button" disabled={busy} onClick={() => handleAnswerOption(opt.value)}>
+                {tr(opt.label)}
+              </button>
+            ))}
             {blockedUrl ? (
               <a
                 className="primary button-link"

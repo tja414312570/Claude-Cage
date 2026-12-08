@@ -100,9 +100,12 @@ type Info struct {
 	// StateError is why State could not be read; State is then unreliable.
 	StateError string `json:"state_error,omitempty"`
 	// The bound proxy as the instance sees it.
-	ProxyName    string `json:"proxy_name,omitempty"`
-	ProxyPort    int    `json:"proxy_port,omitempty"`
-	ProxyProblem string `json:"proxy_problem,omitempty"`
+	ProxyName       string `json:"proxy_name,omitempty"`
+	ProxyPort       int    `json:"proxy_port,omitempty"`
+	ProxyProblem    string `json:"proxy_problem,omitempty"`
+	ExitIP          string `json:"exit_ip,omitempty"`
+	ExitCountry     string `json:"exit_country,omitempty"`
+	ExitCountryName string `json:"exit_country_name,omitempty"`
 }
 
 // Proxies is the proxy management an instance is bound through.

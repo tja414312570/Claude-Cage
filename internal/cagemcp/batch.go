@@ -24,6 +24,8 @@ type instanceBatchCreateInput struct {
 	Count     int      `json:"count,omitempty" jsonschema:"instances per proxy, 1-20, default 1; at most 200 in total"`
 	Prefix    string   `json:"prefix,omitempty" jsonschema:"name prefix, default cage; names continue from prefix-01 and never collide"`
 	Base      string   `json:"base,omitempty" jsonschema:"base template revision; omit to use the current default"`
+	Group     string   `json:"group,omitempty" jsonschema:"optional group name assigned to all created instances"`
+	Tags      []string `json:"tags,omitempty" jsonschema:"optional tags assigned to all created instances"`
 	RequestID string   `json:"request_id,omitempty" jsonschema:"stable idempotency key to recover the same result on a retry"`
 }
 
@@ -112,7 +114,7 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 		var failed []hubserver.BatchInstanceFailure
 		var err error
 		if s.UseHubCommands {
-			created, failed, err = hubserver.CreatePlatformBatch(ctx, s.Root, in.Proxies, in.Count, in.Prefix, in.Base, in.RequestID, in.SettingsSpec)
+			created, failed, err = hubserver.CreatePlatformBatchWithLabels(ctx, s.Root, in.Proxies, in.Count, in.Prefix, in.Base, in.RequestID, in.SettingsSpec, in.Group, in.Tags)
 		} else if in.Base != "" {
 			return nil, nil, errors.New("selecting a template revision requires a Hub")
 		} else if in.Features != nil || in.Resources != nil {
@@ -122,6 +124,21 @@ func (s *Server) registerInstanceBatchTools(server *mcp.Server) {
 		}
 		if err != nil {
 			return nil, nil, err
+		}
+		if !s.UseHubCommands {
+			group := strings.TrimSpace(in.Group)
+			for i := range created {
+				if group != "" {
+					if updated, setErr := s.Instances.SetGroup(created[i].ID, group); setErr == nil {
+						created[i] = updated
+					}
+				}
+				if len(in.Tags) > 0 {
+					if updated, setErr := s.Instances.SetTags(created[i].ID, in.Tags); setErr == nil {
+						created[i] = updated
+					}
+				}
+			}
 		}
 		return jsonResult(map[string]any{"created": created, "failed": failed})
 	})
