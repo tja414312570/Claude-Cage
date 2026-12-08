@@ -163,6 +163,10 @@ export async function cleanInstanceEnvironment(cage: any, log: any, inst: any): 
  * Throws explicitly if the native window fails to materialize instead of failing silently.
  */
 export async function presentInstanceWindow(cage: any, log: any, inst: any, waitSeconds = 30) {
+  if (cage?.app?.host_mode === "browser") {
+    log.info(`${inst.name}：当前为浏览器托管模式，跳过本机实例窗口置顶`);
+    return null;
+  }
   const W = { instance: inst.id };
   let w = await callMcp(cage, "instance_window_state", W).catch(() => null);
   if (!w?.open || !w?.bounds) {
@@ -241,4 +245,54 @@ export async function dismissProtonWelcome(cage: any, log: any, inst: any, tabTa
     log?.info?.(`${inst.name}：已关闭 Proton 欢迎弹窗（${clicked.join(" → ")}）`);
   }
   return clicked.length > 0;
+}
+
+const NETWORK_ERROR_PAGE_TEXT = /DNS_PROBE_|ERR_INTERNET_DISCONNECTED|ERR_NAME_NOT_RESOLVED|ERR_PROXY_CONNECTION_FAILED|ERR_CONNECTION_TIMED_OUT|ERR_CONNECTION_REFUSED|ERR_TUNNEL_CONNECTION_FAILED|ERR_EMPTY_RESPONSE/i;
+
+export function isNetworkErrorPage(page: any): boolean {
+  const url = String(page?.url || "");
+  if (url.startsWith("chrome-error://")) return true;
+  return NETWORK_ERROR_PAGE_TEXT.test(String(page?.text || ""));
+}
+
+/**
+ * Verifies an instance reports `network_open === true` ("外网已放行") before
+ * running web automation; if closed, runs `network.check` and waits until open.
+ */
+export async function ensureInstanceInternetOpen(cage: any, log: any, inst: any, reason = "") {
+  const readStatus = () => callMcp(cage, "cage_call", { instance: inst.id, operation: "status" }, 30);
+  let status = await readStatus();
+  if (status?.network_open === true) {
+    return { open: true, checked: false, status };
+  }
+  const reasonPrefix = reason ? `${reason}：` : "";
+  const extra = [
+    status?.network_paused ? "已暂停" : "",
+    status?.network_error || "",
+  ].filter(Boolean).join("，");
+  log?.warn?.(`${inst.name}：${reasonPrefix}当前外网未放行（network_open=false${extra ? `，${extra}` : ""}），正在执行联网检查以放行外网…`);
+  await callMcp(cage, "cage_call", { instance: inst.id, operation: "network.check" }, 60);
+  const deadline = Date.now() + 60_000;
+  let seenRunning = false;
+  let idleNotOpen = 0;
+  while (Date.now() < deadline) {
+    await cage.sleep(2000);
+    status = await readStatus().catch(() => null);
+    if (status?.network_open === true) {
+      log?.info?.(`${inst.name}：外网已放行`);
+      return { open: true, checked: true, status };
+    }
+    const jobRunning = Boolean(status?.job?.running);
+    if (jobRunning) {
+      seenRunning = true;
+      idleNotOpen = 0;
+    } else if (status) {
+      idleNotOpen++;
+      if (seenRunning || idleNotOpen >= 3) {
+        break;
+      }
+    }
+  }
+  const errDetail = status?.network_error || status?.safety?.error || "联网检查未通过";
+  throw new Error(`${inst.name}：外网未放行（${errDetail}），无法继续访问网页`);
 }

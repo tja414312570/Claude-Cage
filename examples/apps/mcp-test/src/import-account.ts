@@ -1,6 +1,6 @@
 import { app } from "cage:app";
 import { AiAssistConfig, aiRecoverStep } from "./ai-assist.ts";
-import { cleanInstanceEnvironment } from "./browser-env.ts";
+import { cleanInstanceEnvironment, ensureInstanceInternetOpen } from "./browser-env.ts";
 import { derive, testKeys } from "./tester.ts";
 
 // 导入账号 adds an account that already exists: a Proton mailbox, and either
@@ -70,7 +70,8 @@ const call = async (cage: any, tool: string, args: any, timeoutSeconds = 90) => 
 };
 
 // act runs a browser input (click, key, type). The browser sometimes refuses
-// the first input after other requests with HTTP 400; it works on retry.
+// or times out on input when the tab is throttled or switching; reactivating
+// the tab before retrying wakes the compositor cleanly.
 const act = async (cage: any, log: any, tool: string, args: any) => {
   for (let attempt = 1; ; attempt++) {
     try {
@@ -78,23 +79,46 @@ const act = async (cage: any, log: any, tool: string, args: any) => {
     } catch (e: any) {
       if (attempt >= 4) throw e;
       log.warn(`${tool} 第 ${attempt} 次没有成功，重试`);
+      if (args?.instance && args?.tab && tool !== "browser_activate") {
+        await call(cage, "browser_activate", { instance: args.instance, tab: args.tab, show: true }).catch(() => null);
+      }
       await cage.sleep(700 * attempt);
     }
   }
 };
+
+const isBrowserHost = (cage: any) => cage?.app?.host_mode === "browser";
 
 // awaitHuman hands a human check to the person: the instance window is
 // opened, put on top in the middle of the screen and shown on the tab that
 // holds the check, and the script waits until the check is gone. It never
 // touches the check itself.
 const awaitHuman = async (cage: any, log: any, inst: any, tab: string, site: string, shown: (p: any) => boolean) => {
-  cage.status(`等待人机验证：请在已置顶居中的“${inst.name}”窗口里完成 ${site} 的人机验证`);
-  const W = { instance: inst.id };
-  const state = await call(cage, "instance_window_state", W).catch(() => null);
-  if (!state?.open) await call(cage, "instance_open", W).catch(() => null);
-  await cage.sleep(3000);
-  await call(cage, "instance_arrange", { ...W, center: true, topmost: true }).catch(() => null);
-  await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true });
+  if (isBrowserHost(cage)) {
+    cage.status(`检测到 ${site} 人机验证，请在新标签页打开“${inst.name}”实例工作台`);
+    await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true });
+    const ans = await cage.ask({
+      title: "需要人工操作",
+      message: `${inst.name} 需要完成 ${site} 的人机验证。当前在浏览器环境运行，请在新标签页打开实例工作台完成操作。`,
+      action: {
+        kind: "open_instance_workbench",
+        instance_id: inst.id,
+        browser_view: true,
+        open_label: "在新标签页打开",
+        cancel_label: "取消",
+      },
+    });
+    if (ans === "canceled") throw new Error("用户取消了人工操作");
+    cage.status(`等待人机验证：请在新标签页打开的“${inst.name}”实例中完成 ${site} 的人机验证`);
+  } else {
+    cage.status(`等待人机验证：请在已置顶居中的“${inst.name}”窗口里完成 ${site} 的人机验证`);
+    const W = { instance: inst.id };
+    const state = await call(cage, "instance_window_state", W).catch(() => null);
+    if (!state?.open) await call(cage, "instance_open", W).catch(() => null);
+    await cage.sleep(3000);
+    await call(cage, "instance_arrange", { ...W, center: true, topmost: true }).catch(() => null);
+    await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true });
+  }
   const deadline = Date.now() + HUMAN_WAIT_MS;
   for (;;) {
     await cage.sleep(4000);
@@ -366,6 +390,15 @@ export default app(async ({ inputs, cage, log }: any) => {
     provider: String(inputs?.ai_provider || "").trim() || undefined,
     maxSteps: 5,
   };
+  if (activeAiCfg.enabled) {
+    const providers: any[] = await cage.ai.providers().catch(() => []);
+    const ready = providers.find((p: any) => p?.has_key && (!activeAiCfg.provider || p.id === activeAiCfg.provider));
+    if (ready) {
+      log.info(`AI 协助已就绪（${ready.name || ready.id}${ready.model ? ` · ${ready.model}` : ""}）`);
+    } else {
+      log.warn("AI 协助已开启，但当前未配置可用的 AI 服务（异常时无法自动诊断恢复）");
+    }
+  }
   const email = String(inputs.email || "").trim().toLowerCase();
   const password = String(inputs.password || "");
   const wantedIP = String(inputs.ip || "").trim();
@@ -426,20 +459,21 @@ export default app(async ({ inputs, cage, log }: any) => {
   // The person can watch: the setting asks for the instance window to stay
   // open, on top and in the middle, for the whole run.
   const show = String((await cage.settings.get("show_instance_window").catch(() => "")) || "").trim().toLowerCase();
-  if (["on", "1", "true", "yes", "开"].includes(show)) {
+  if (!isBrowserHost(cage) && ["on", "1", "true", "yes", "开"].includes(show)) {
     await call(cage, "instance_open", { instance: inst.id }).catch(() => null);
     await cage.sleep(2000);
     await call(cage, "instance_arrange", { instance: inst.id, center: true, topmost: true }).catch(() => null);
     log.info("已打开并置顶实例窗口");
   }
 
+  await ensureInstanceInternetOpen(cage, log, inst, "使用实例前检查外网状态");
+
   // The browser keeps at most four tabs: an old tab is reused, and what the
   // browser remembers is cleared first, so every run starts from the same
   // clean state and leaves nothing behind for the next one.
+  await resetBrowser(cage, log, inst, "");
   await limitTabs(cage, log, inst);
   const ptab = await takeTab(cage, log, inst, PROTON_LOGIN_URL, /(^|\.)proton\.me$/);
-  await resetBrowser(cage, log, inst, ptab);
-  await call(cage, "browser_navigate", { instance: inst.id, tab: ptab, url: PROTON_LOGIN_URL });
   const ctab = await takeTab(cage, log, inst, CLAUDE_URL, CLAUDE_HOST, [ptab]);
   const P = { instance: inst.id, tab: ptab };
   const C = { instance: inst.id, tab: ctab };
@@ -456,10 +490,14 @@ export default app(async ({ inputs, cage, log }: any) => {
     await act(cage, log, "browser_type", { ...T, text });
     await cage.sleep(400);
   };
-  const buttonBelow = (p: any, box: any, avoid = /Google|Apple|SSO|SAML|Microsoft/i) =>
-    (p.elements || [])
-      .filter((e: any) => (e.tag === "button" || e.type === "submit") && e.y > box.y && e.label && !avoid.test(e.label))
-      .sort((a: any, b: any) => a.y - b.y)[0];
+  const buttonBelow = (p: any, box: any, avoid = /Google|Apple|SSO|SAML|Microsoft|動画|Pause|Play|一時停止|再生|Mute|ミュート/i) => {
+    const cands = (p.elements || [])
+      .filter((e: any) => (e.tag === "button" || e.type === "submit") && e.y > box.y && e.label && !avoid.test(e.label));
+    const aligned = cands.filter((e: any) => Math.abs((e.x || 0) - (box.x || 0)) < 260);
+    const pool = aligned.length ? aligned : cands;
+    return pool.find((e: any) => e.type === "submit" || /Continue|続行|继续|メールで続行|下一步/i.test(e.label || ""))
+      || pool.sort((a: any, b: any) => a.y - b.y)[0];
+  };
   // Proton's form has a Back button above the submit one, so the button that
   // moves on is the submit itself, never the first button under the box.
   const submitBelow = (p: any, box: any) => {
@@ -506,34 +544,60 @@ export default app(async ({ inputs, cage, log }: any) => {
       }
       p = await settle(cage, log, inst, P, "Proton 登录页", onLogin, 60, protonCheck, "Proton");
     }
-    log.info(`${email}：Proton 登录页：${describePage(p)}`);
-    const box = userBox(p);
-    log.info(`${email}：邮箱框 ${box.tag}[${box.type || ""}]@${Math.round(box.x)},${Math.round(box.y)} ${box.label || "（无标签）"}`);
-    await clickAndType(P, box, email);
-    p = (await psnap()) || p;
-    const go = submitBelow(p, box);
-    if (!go) throw new Error("邮箱输入框下面找不到继续按钮");
-    log.info(`${email}：点击“${go.label.trim()}”`);
-    await act(cage, log, "browser_click", { ...P, x: go.x, y: go.y });
-
     const passBox = (q: any) => (q.elements || []).find((e: any) => e.tag === "input" && e.secret);
-    p = await settle(cage, log, inst, P, "Proton 密码框", (q) => protonLoaded(q) && (!!passBox(q) || LOGGED_IN.test(q.url || "")), 40, protonCheck, "Proton");
-    const pw = passBox(p);
-    if (!pw) {
-      log.info(`${email}：Proton 没有要求密码（${p.url}）`);
-      return;
-    }
-    await clickAndType(P, pw, password);
-    p = (await psnap()) || p;
-    if (VERIFICATION.test(p.text || "")) {
-      log.info(`${email}：Proton 要求人机验证`);
-      await awaitHuman(cage, log, inst, P.tab, "Proton", (q: any) => VERIFICATION.test(q.text || ""));
-    }
-    const submit = submitBelow(p, pw);
-    if (!submit) throw new Error("密码框下面找不到登录按钮");
-    log.info(`${email}：点击“${submit.label.trim()}”`);
-    await act(cage, log, "browser_click", { ...P, x: submit.x, y: submit.y });
+    const isProtonSignedIn = (q: any) =>
+      LOGGED_IN.test(q.url || "") ||
+      (/(^|\.)proton\.me$/.test(hostOf(q.url || "")) && !/\/login|\/switch/.test(q.url || "") && !passBox(q));
+    try {
+      log.info(`${email}：Proton 登录页：${describePage(p)}`);
+      const box = userBox(p);
+      log.info(`${email}：邮箱框 ${box.tag}[${box.type || ""}]@${Math.round(box.x)},${Math.round(box.y)} ${box.label || "（无标签）"}`);
+      await clickAndType(P, box, email);
+      p = (await psnap()) || p;
+      const go = submitBelow(p, box);
+      if (!go) throw new Error("邮箱输入框下面找不到继续按钮");
+      log.info(`${email}：点击“${go.label.trim()}”`);
+      await act(cage, log, "browser_click", { ...P, x: go.x, y: go.y });
 
+      p = await settle(cage, log, inst, P, "Proton 密码框", (q) => protonLoaded(q) && (!!passBox(q) || LOGGED_IN.test(q.url || "")), 40, protonCheck, "Proton");
+      const pw = passBox(p);
+      if (!pw) {
+        log.info(`${email}：Proton 没有要求密码（${p.url}）`);
+        return;
+      }
+      await clickAndType(P, pw, password);
+      p = (await psnap()) || p;
+      if (VERIFICATION.test(p.text || "")) {
+        log.info(`${email}：Proton 要求人机验证`);
+        await awaitHuman(cage, log, inst, P.tab, "Proton", (q: any) => VERIFICATION.test(q.text || ""));
+      }
+      const submit = submitBelow(p, pw);
+      if (!submit) throw new Error("密码框下面找不到登录按钮");
+      log.info(`${email}：点击“${submit.label.trim()}”`);
+      await act(cage, log, "browser_click", { ...P, x: submit.x, y: submit.y });
+    } catch (loginErr: any) {
+      if (!activeAiCfg.enabled) throw loginErr;
+      log.warn(`${email}：Proton 登录交互异常（${loginErr?.message || loginErr}），交由 AI 协助恢复…`);
+      const rec = await aiRecoverStep({
+        cage,
+        log,
+        inst,
+        tab: P.tab,
+        goal: `在 Proton 页面输入邮箱 ${email} 与密码并提交登录（切勿代填密码外的新凭据或绕过验证码）`,
+        expected: "离开 Proton 登录页并进入已登录页面，或进入人机验证阶段",
+        errorText: String(loginErr?.message || loginErr),
+        checkReady: isProtonSignedIn,
+        cfg: activeAiCfg,
+      });
+      if (rec.outcome === "need_human") {
+        await awaitHuman(cage, log, inst, P.tab, "Proton", (s: any) => !isProtonSignedIn(s));
+      }
+      if (rec.outcome === "recovered" && isProtonSignedIn(rec.snapshot)) {
+        log.info(`${email}：Proton 已登录（AI 协助恢复）`);
+        await shot("proton-signed-in", P);
+        return;
+      }
+    }
     let last: any = null;
     for (let i = 0; i < 60; i++) {
       await cage.sleep(1500);
@@ -547,9 +611,7 @@ export default app(async ({ inputs, cage, log }: any) => {
       }
       // Signed in: the mailbox, or the page Proton lands on after signing
       // in, which lists its apps and shows the account.
-      const signedIn = LOGGED_IN.test(q.url || "") ||
-        (/(^|\.)proton\.me$/.test(hostOf(q.url || "")) && !/\/login|\/switch/.test(q.url || "") && !passBox(q));
-      if (signedIn) {
+      if (isProtonSignedIn(q)) {
         log.info(`${email}：Proton 已登录（${q.url}）`);
         await shot("proton-signed-in", P);
         return;
@@ -557,6 +619,25 @@ export default app(async ({ inputs, cage, log }: any) => {
       // A wrong address or password is answered on the page; waiting for the
       // mailbox would only waste the time.
       if (/正しくありません|incorrect|invalid|間違|不正确|无效/i.test(q.text || "")) break;
+    }
+    if (activeAiCfg.enabled) {
+      const rec = await aiRecoverStep({
+        cage,
+        log,
+        inst,
+        tab: P.tab,
+        goal: "完成 Proton 邮箱登录并进入已登录主页或收件箱",
+        expected: "离开 Proton 登录/切换账号页面并进入已登录状态",
+        errorText: `提交密码后没有进入 Proton；当前页面：${describePage(last)}`,
+        checkReady: isProtonSignedIn,
+        cfg: activeAiCfg,
+      });
+      if (rec.outcome === "need_human") {
+        await awaitHuman(cage, log, inst, P.tab, "Proton", (s: any) => !isProtonSignedIn(s));
+      }
+      log.info(`${email}：Proton 已登录（AI 协助恢复）`);
+      await shot("proton-signed-in", P);
+      return;
     }
     throw new Error(`提交密码后没有进入 Proton；当前页面：${describePage(last)}`);
   });
@@ -589,7 +670,15 @@ export default app(async ({ inputs, cage, log }: any) => {
     if (cutoff) log.info(`${email}：实例时间基准 ${cutoff}，只读这之后发送的 Claude 邮件`);
     const sentAt = Date.now();
     await act(cage, log, "browser_click", { ...C, x: go.x, y: go.y });
-    p = await settle(cage, log, inst, C, "发送登录邮件后的页面", (q) => !emailBox(q) || q.url !== p.url || /check|確認|查收|检查/i.test(q.text || ""), 30);
+    p = await settle(
+      cage,
+      log,
+      inst,
+      C,
+      "发送登录邮件后的页面",
+      (q) => !emailBox(q) || q.url !== p.url || /check your inbox|check your email|we sent a|メールを確認|查收邮件|6-digit|認証コード|验证码/i.test(q.text || ""),
+      30,
+    );
     if (signedIn(p)) return;
 
     // The sign-in mail is read in Proton, as HTML source so the link shows.
@@ -598,72 +687,115 @@ export default app(async ({ inputs, cage, log }: any) => {
     // newest first, and the first result row is the one just sent.
     cage.status(`正在 ${email} 的 Proton 收件箱里等待 Claude 的登录邮件…`);
     let link = "", code = "";
+    let aiMailChecked = false;
+    let aiBoxRecoverCount = 0;
     for (let tries = 0; !link && !code; tries++) {
       if (Date.now() - sentAt > CLAUDE_MAIL_WAIT_MS) {
+        if (!aiMailChecked && activeAiCfg.enabled) {
+          aiMailChecked = true;
+          await actTab(cage, log, inst, C, CLAUDE_HOST, CLAUDE_URL, "browser_activate", { show: true });
+          const rec = await aiRecoverStep({
+            cage,
+            log,
+            inst,
+            tab: C.tab,
+            goal: "确认 claude.ai 已发送登录验证邮件（如有错误、未提交或弹窗则恢复提交）",
+            expected: "claude.ai 已进入等待邮件验证码/魔法链接页面或直接登录成功",
+            errorText: `${CLAUDE_MAIL_WAIT_MS / 60000} 分钟内 Proton 收件箱没有收到 Claude 的登录邮件`,
+            checkReady: signedIn,
+            cfg: activeAiCfg,
+          }).catch(() => null);
+          if (rec?.outcome === "need_human") {
+            await awaitHuman(cage, log, inst, C.tab, "claude.ai", (q: any) => !signedIn(q));
+          }
+          if (rec?.snapshot && signedIn(rec.snapshot)) {
+            cage.status("");
+            return;
+          }
+          if (rec?.outcome === "recovered") {
+            continue;
+          }
+        }
         cage.status("");
         throw new Error(`${CLAUDE_MAIL_WAIT_MS / 60000} 分钟内 Proton 收件箱没有收到 Claude 的登录邮件`);
       }
-      // Input only reaches the tab the browser is showing.
-      await actTab(cage, log, inst, P, /(^|\.)proton\.me$/, MAIL_INBOX_URL, "browser_activate", { show: true });
-      // A slow proxy can make the navigate call time out while the page still
-      // loads; that is not a reason to abandon the mail wait.
-      await call(cage, "browser_navigate", { ...P, url: MAIL_INBOX_URL })
-        .catch(() => log.warn(`${email}：打开收件箱没有及时响应，继续等页面加载`));
-      // The inbox may pass through Proton's authorize page first; give it
-      // time to land instead of spinning on a half-loaded page.
-      let inbox: any = null, search: any = null;
-      for (let w = 0; w < 16 && !search; w++) {
-        await cage.sleep(w ? 1500 : 3000);
+      try {
+        // Input only reaches the tab the browser is showing.
+        await actTab(cage, log, inst, P, /(^|\.)proton\.me$/, MAIL_INBOX_URL, "browser_activate", { show: true });
+        // A slow proxy can make the navigate call time out while the page still
+        // loads; that is not a reason to abandon the mail wait.
+        await call(cage, "browser_navigate", { ...P, url: MAIL_INBOX_URL })
+          .catch(() => log.warn(`${email}：打开收件箱没有及时响应，继续等页面加载`));
+        // The inbox may pass through Proton's authorize page first; give it
+        // time to land instead of spinning on a half-loaded page.
+        let inbox: any = null, search: any = null;
+        for (let w = 0; w < 16 && !search; w++) {
+          await cage.sleep(w ? 1500 : 3000);
+          inbox = await psnap();
+          search = (inbox?.elements || []).find((e: any) => e.tag === "input" && /検索|search|搜索/i.test(e.label || ""));
+        }
+        if (!search) {
+          if (tries % 4 === 0) log.warn(`${email}：收件箱还没就绪（${inbox?.url || "没有地址"}）`);
+          continue;
+        }
+        await clickAndType(P, search, "Anthropic");
+        await act(cage, log, "browser_key", { ...P, key: "Enter" });
+        await cage.sleep(3000);
         inbox = await psnap();
-        search = (inbox?.elements || []).find((e: any) => e.tag === "input" && /検索|search|搜索/i.test(e.label || ""));
+        if (!inbox || !/keyword=/.test(inbox.url || "")) continue;
+        // Only a mail newer than the box's newest at send time is this run's;
+        // older rows are earlier runs' expired links. Refresh every few seconds.
+        const top = mailStamp(inbox.text || "");
+        if (top && cutoff && top < cutoff) {
+          await cage.sleep(5000);
+          continue;
+        }
+        // Every result row carries a selection checkbox; the select-all box
+        // sits above the list, so the rows are the boxes below it.
+        const boxes = (inbox.elements || [])
+          .filter((e: any) => e.tag === "input" && e.type === "checkbox" && e.y > 150)
+          .sort((a: any, b: any) => a.y - b.y);
+        if (!boxes.length) continue;
+        log.info(`${email}：收到 Claude 的邮件（搜索结果第 1 行）`);
+        await act(cage, log, "browser_click", { ...P, x: boxes[0].x + 250, y: boxes[0].y });
+        // The reading pane renders after the click; a single early snapshot
+        // misses its toolbar, so poll for the options button like the menu.
+        let more: any = null;
+        for (let w = 0; w < 8 && !more; w++) {
+          await cage.sleep(w ? 1000 : 3000);
+          more = ((await psnap())?.elements || []).find((e: any) => e.tag === "button" && /詳細設定を表示|More options|更多选项/i.test(e.label || ""));
+        }
+        if (!more) throw new Error("打开邮件后找不到“更多选项”");
+        await act(cage, log, "browser_click", { ...P, x: more.x, y: more.y });
+        // The options menu animates in; a single early snapshot can miss it.
+        let html: any = null;
+        for (let w = 0; w < 6 && !html; w++) {
+          await cage.sleep(w ? 800 : 1000);
+          html = ((await psnap())?.elements || []).find((e: any) => e.tag === "button" && /HTML/i.test(e.label || ""));
+        }
+        if (!html) throw new Error("“更多选项”里找不到“查看 HTML”");
+        await act(cage, log, "browser_click", { ...P, x: html.x, y: html.y });
+        await cage.sleep(2000);
+        const source = (await psnap())?.text || "";
+        const links = (source.match(/https:\/\/[^\s"'<>]+/g) || []).map((u: string) => u.replace(/&amp;/g, "&").replace(/[.,;)]+$/, ""));
+        link = links.find((u: string) => CLAUDE_HOST.test(hostOf(u)) && /magic|verify|login|auth|token/i.test(u)) || "";
+        if (!link) code = (/(?:code|コード|验证码|驗證碼)[^0-9]{0,40}(\d{6})/i.exec(source) || [])[1] || "";
+        if (!link && !code) throw new Error("Claude 的邮件里找不到登录链接或验证码");
+      } catch (mailErr: any) {
+        if (!activeAiCfg.enabled || aiBoxRecoverCount >= 2) throw mailErr;
+        aiBoxRecoverCount++;
+        log.warn(`${email}：Proton 收信操作异常（${mailErr?.message || mailErr}），交由 AI 协助恢复…`);
+        await aiRecoverStep({
+          cage,
+          log,
+          inst,
+          tab: P.tab,
+          goal: "关闭 Proton 收件箱遮挡弹窗或重新打开最新的 Anthropic 登录邮件查看 HTML 原文",
+          expected: "收件箱恢复正常可操作或已展开 Anthropic 登录邮件详情",
+          errorText: String(mailErr?.message || mailErr),
+          cfg: activeAiCfg,
+        });
       }
-      if (!search) {
-        if (tries % 4 === 0) log.warn(`${email}：收件箱还没就绪（${inbox?.url || "没有地址"}）`);
-        continue;
-      }
-      await clickAndType(P, search, "Anthropic");
-      await act(cage, log, "browser_key", { ...P, key: "Enter" });
-      await cage.sleep(3000);
-      inbox = await psnap();
-      if (!inbox || !/keyword=/.test(inbox.url || "")) continue;
-      // Only a mail newer than the box's newest at send time is this run's;
-      // older rows are earlier runs' expired links. Refresh every few seconds.
-      const top = mailStamp(inbox.text || "");
-      if (top && cutoff && top < cutoff) {
-        await cage.sleep(5000);
-        continue;
-      }
-      // Every result row carries a selection checkbox; the select-all box
-      // sits above the list, so the rows are the boxes below it.
-      const boxes = (inbox.elements || [])
-        .filter((e: any) => e.tag === "input" && e.type === "checkbox" && e.y > 150)
-        .sort((a: any, b: any) => a.y - b.y);
-      if (!boxes.length) continue;
-      log.info(`${email}：收到 Claude 的邮件（搜索结果第 1 行）`);
-      await act(cage, log, "browser_click", { ...P, x: boxes[0].x + 250, y: boxes[0].y });
-      // The reading pane renders after the click; a single early snapshot
-      // misses its toolbar, so poll for the options button like the menu.
-      let more: any = null;
-      for (let w = 0; w < 8 && !more; w++) {
-        await cage.sleep(w ? 1000 : 3000);
-        more = ((await psnap())?.elements || []).find((e: any) => e.tag === "button" && /詳細設定を表示|More options|更多选项/i.test(e.label || ""));
-      }
-      if (!more) throw new Error("打开邮件后找不到“更多选项”");
-      await act(cage, log, "browser_click", { ...P, x: more.x, y: more.y });
-      // The options menu animates in; a single early snapshot can miss it.
-      let html: any = null;
-      for (let w = 0; w < 6 && !html; w++) {
-        await cage.sleep(w ? 800 : 1000);
-        html = ((await psnap())?.elements || []).find((e: any) => e.tag === "button" && /HTML/i.test(e.label || ""));
-      }
-      if (!html) throw new Error("“更多选项”里找不到“查看 HTML”");
-      await act(cage, log, "browser_click", { ...P, x: html.x, y: html.y });
-      await cage.sleep(2000);
-      const source = (await psnap())?.text || "";
-      const links = (source.match(/https:\/\/[^\s"'<>]+/g) || []).map((u: string) => u.replace(/&amp;/g, "&").replace(/[.,;)]+$/, ""));
-      link = links.find((u: string) => CLAUDE_HOST.test(hostOf(u)) && /magic|verify|login|auth|token/i.test(u)) || "";
-      if (!link) code = (/(?:code|コード|验证码|驗證碼)[^0-9]{0,40}(\d{6})/i.exec(source) || [])[1] || "";
-      if (!link && !code) throw new Error("Claude 的邮件里找不到登录链接或验证码");
     }
     cage.status("");
     await actTab(cage, log, inst, C, CLAUDE_HOST, CLAUDE_URL, "browser_activate", { show: true });

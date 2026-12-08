@@ -125,7 +125,10 @@ func callFinePermission(method, legacyPerm string) string {
 	return legacyPerm
 }
 
-func (rc *runCtx) authorizeFine(ctx context.Context, finePerm, legacyPerm, toolName, host string) error {
+func (rc *runCtx) authorizeFine(ctx context.Context, finePerm, legacyPerm, toolName, host, resource string) error {
+	if resource == "" {
+		resource = host
+	}
 	def := authz.Lookup(finePerm)
 	audit := func(decision string) {
 		_ = authz.AppendAudit(rc.e.Root, authz.AuditEntry{
@@ -136,7 +139,7 @@ func (rc *runCtx) authorizeFine(ctx context.Context, finePerm, legacyPerm, toolN
 			PermTitle:     def.Title,
 			Tier:          def.Tier,
 			Tool:          toolName,
-			Resource:      host,
+			Resource:      resource,
 			Decision:      decision,
 		})
 	}
@@ -223,6 +226,8 @@ func (rc *runCtx) authorizeFine(ctx context.Context, finePerm, legacyPerm, toolN
 		summary := fmt.Sprintf("应用“%s”正在请求 %s（%s · %s）", rc.m.Title(), toolName, def.Title, def.Tier)
 		if host != "" {
 			summary = fmt.Sprintf("应用“%s”正在请求访问网站 %s（%s · %s）", rc.m.Title(), host, def.Title, def.Tier)
+		} else if resource != "" {
+			summary = fmt.Sprintf("应用“%s”正在请求 %s（%s · %s · %s）", rc.m.Title(), toolName, def.Title, def.Tier, resource)
 		}
 		dec, err := authz.NewBroker(rc.e.Root).RequestApproval(ctx, authz.PendingRequest{
 			PrincipalType: "app",
@@ -233,7 +238,7 @@ func (rc *runCtx) authorizeFine(ctx context.Context, finePerm, legacyPerm, toolN
 			Group:         def.Group,
 			Tier:          def.Tier,
 			Tool:          toolName,
-			Resource:      host,
+			Resource:      resource,
 			Summary:       summary,
 		}, authz.DefaultApprovalTimeout)
 		if err != nil {
@@ -350,14 +355,14 @@ func (rc *runCtx) needMethod(ctx context.Context, method, legacyPerm string) err
 		return fmt.Errorf("应用没有声明权限 %s", legacyPerm)
 	}
 	finePerm := callFinePermission(method, legacyPerm)
-	return rc.authorizeFine(ctx, finePerm, legacyPerm, method, "")
+	return rc.authorizeFine(ctx, finePerm, legacyPerm, method, "", "")
 }
 
 func (rc *runCtx) ensureHost(ctx context.Context, host string) error {
 	if !hostAllowed(rc.m.Network, host) {
 		return fmt.Errorf("应用没有在 network 里声明主机 %s", host)
 	}
-	return rc.authorizeFine(ctx, "network.fetch", PermNetwork, "http.fetch", host)
+	return rc.authorizeFine(ctx, "network.fetch", PermNetwork, "http.fetch", host, host)
 }
 
 // methodPermission is the permission each call needs; "" needs none.
@@ -438,9 +443,49 @@ type askInput struct {
 	Title   string           `json:"title"`
 	Message string           `json:"message,omitempty"`
 	Options []QuestionOption `json:"options,omitempty"`
+	Action  *QuestionAction  `json:"action,omitempty"`
 	// Text allows an answer that is not one of the options.
 	Text           bool `json:"text,omitempty"`
 	TimeoutSeconds int  `json:"timeout_seconds,omitempty"`
+}
+
+func sanitizeQuestionAction(in *QuestionAction) (*QuestionAction, error) {
+	if in == nil {
+		return nil, nil
+	}
+	clean := &QuestionAction{
+		Kind:        strings.TrimSpace(in.Kind),
+		InstanceID:  strings.TrimSpace(in.InstanceID),
+		BrowserView: in.BrowserView,
+		Path:        strings.TrimSpace(in.Path),
+		OpenLabel:   strings.TrimSpace(in.OpenLabel),
+		CancelLabel: strings.TrimSpace(in.CancelLabel),
+	}
+	if len([]rune(clean.OpenLabel)) > 40 || len([]rune(clean.CancelLabel)) > 40 {
+		return nil, errors.New("操作按钮文案最多 40 个字符")
+	}
+	switch clean.Kind {
+	case "open_instance_workbench":
+		if clean.InstanceID == "" || len(clean.InstanceID) > 120 {
+			return nil, errors.New("open_instance_workbench 需要有效的 instance_id")
+		}
+		clean.Path = ""
+	case "open_hub_route":
+		p := clean.Path
+		validPrefix := strings.HasPrefix(p, "/#") || strings.HasPrefix(p, "/api/apps/pages/")
+		if !validPrefix || len(p) > 512 || strings.HasPrefix(p, "//") || strings.Contains(p, "..") || strings.ContainsRune(p, '\\') {
+			return nil, errors.New("open_hub_route 只允许同源路径")
+		}
+		for _, ch := range p {
+			if ch < 0x20 || ch == 0x7f {
+				return nil, errors.New("open_hub_route 路径包含非法控制字符")
+			}
+		}
+		clean.InstanceID = ""
+	default:
+		return nil, errors.New("不支持的提问跳转动作类型")
+	}
+	return clean, nil
 }
 
 // ask puts a question to the person who started the run and waits for the
@@ -455,6 +500,24 @@ func (rc *runCtx) ask(params json.RawMessage) (any, error) {
 	}
 	if len([]rune(in.Message)) > 500 {
 		return nil, errors.New("问题的 message 最多 500 个字符")
+	}
+	action, err := sanitizeQuestionAction(in.Action)
+	if err != nil {
+		return nil, err
+	}
+	if action != nil && len(in.Options) == 0 {
+		openLabel := action.OpenLabel
+		if openLabel == "" {
+			openLabel = "在新标签页打开"
+		}
+		cancelLabel := action.CancelLabel
+		if cancelLabel == "" {
+			cancelLabel = "取消"
+		}
+		in.Options = []QuestionOption{
+			{Value: "opened", Label: openLabel},
+			{Value: "canceled", Label: cancelLabel},
+		}
 	}
 	if len(in.Options) > 200 {
 		return nil, errors.New("问题最多 200 个选项")
@@ -481,7 +544,7 @@ func (rc *runCtx) ask(params json.RawMessage) (any, error) {
 		timeout = min(time.Duration(in.TimeoutSeconds)*time.Second, askMaxTimeout)
 	}
 	answer, err := rc.e.ask(rc.run, Question{
-		ID: newID(), Title: in.Title, Message: in.Message, Options: in.Options, Text: in.Text, AskedAt: time.Now().UTC(),
+		ID: newID(), Title: in.Title, Message: in.Message, Options: in.Options, Action: action, Text: in.Text, AskedAt: time.Now().UTC(),
 	}, timeout)
 	if err != nil {
 		return nil, err

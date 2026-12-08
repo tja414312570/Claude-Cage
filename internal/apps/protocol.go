@@ -38,11 +38,13 @@ type message struct {
 }
 
 type runApp struct {
-	Name    string `json:"name"`
-	Title   string `json:"title"`
-	Version string `json:"version"`
-	Action  string `json:"action"`
-	RunID   string `json:"run_id"`
+	Name       string `json:"name"`
+	Title      string `json:"title"`
+	Version    string `json:"version"`
+	Action     string `json:"action"`
+	RunID      string `json:"run_id"`
+	ClientMode string `json:"client_mode,omitempty"`
+	HostMode   string `json:"host_mode,omitempty"`
 }
 
 // maxLine bounds one protocol line: a screenshot in base64 plus overhead.

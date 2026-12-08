@@ -43,20 +43,29 @@ export const TESTED = [
   "tester_org_uuid", "tester_latency_ms",
 ];
 
+const SUB_CLEAR = ["not_required", "none", "clear", "not_flagged", "passed", "verified"];
+const SUB_INDETERMINATE = ["unknown", "skipped", "unavailable", "error", "timeout", "failed"];
+const PORTAL_CLEAR = ["clear", "none", "not_required", "not_flagged", "unflagged", "ok", "passed", "verified"];
+const PORTAL_INDETERMINATE = ["unknown", "skipped", "unavailable", "error", "timeout", "failed"];
+
 // formatKycStatus normalizes subscription KYC and portal KYC responses into
 // "无", "订阅 KYC", "门户 KYC", or "订阅 KYC / 门户 KYC".
 export function formatKycStatus(data: any): string | null {
   const subStatus = String(data?.kyc?.status ?? "").trim().toLowerCase();
   const portal = data?.portalKyc ?? data?.portal_kyc ?? data?.portal;
   const portalState = String(portal?.state ?? "").trim().toLowerCase();
-  const subRequired = Boolean(subStatus) && !["not_required", "none", "passed", "verified"].includes(subStatus);
-  const portalRequired = Boolean(portal?.verificationUrl) || (
-    Boolean(portalState) && !["unknown", "none", "clear", "not_required", "ok", "passed", "verified"].includes(portalState)
-  );
+  const subRequired =
+    data?.kyc?.required === true ||
+    (Boolean(subStatus) && !SUB_CLEAR.includes(subStatus) && !SUB_INDETERMINATE.includes(subStatus));
+  const portalRequired =
+    Boolean(portal?.verificationUrl) ||
+    portal?.required === true ||
+    portal?.flagged === true ||
+    (Boolean(portalState) && !PORTAL_CLEAR.includes(portalState) && !PORTAL_INDETERMINATE.includes(portalState));
   if (subRequired && portalRequired) return "订阅 KYC / 门户 KYC";
   if (subRequired) return "订阅 KYC";
   if (portalRequired) return "门户 KYC";
-  if (subStatus === "not_required" || portalState === "clear" || portalState === "none" || portalState === "not_required") {
+  if (SUB_CLEAR.includes(subStatus) || PORTAL_CLEAR.includes(portalState)) {
     return "无";
   }
   return null;
@@ -139,7 +148,10 @@ function applyResult(record: any, data: any, now: string): boolean {
   record.sub_kyc_status = rawSub ? (rawSub === "not_required" ? "无需 KYC" : rawSub) : null;
   const portal = data.portalKyc ?? data.portal_kyc ?? data.portal;
   const rawPortal = String(portal?.state ?? "").trim();
-  record.portal_kyc_state = rawPortal ? (rawPortal === "unknown" ? "未知" : (rawPortal === "clear" || rawPortal === "none" ? "未见限制" : rawPortal)) : null;
+  const portalKey = rawPortal.toLowerCase();
+  record.portal_kyc_state = rawPortal
+    ? (portalKey === "unknown" ? "未知" : (PORTAL_CLEAR.includes(portalKey) ? "未见限制" : rawPortal))
+    : null;
   record.portal_kyc_reason = portal?.reason ?? null;
   record.portal_kyc_url = portal?.verificationUrl ?? null;
   if (status === "alive") {

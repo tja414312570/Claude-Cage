@@ -1,6 +1,10 @@
 import { activeInterfaceLanguage } from "../interface-language.mjs";
 import { translate } from "../message-catalog.mjs";
 import { hubApi, hubUpload } from "./api.mjs";
+import { hostClientMode, nativeBridge } from "./runtime-env.mjs";
+import { openAsyncUrlInNewTab, openLinkInNewTab } from "./window-open.mjs";
+
+export { nativeBridge };
 
 export const TABS = [
   ["installed", "已安装"],
@@ -66,10 +70,6 @@ export const STATE_TEXT = {
   canceled: "已取消",
   interrupted: "已中断",
 };
-
-export function nativeBridge() {
-  return window.cageNativeBridge || window.webkit?.messageHandlers?.cage || null;
-}
 
 export function formatDateTime(iso) {
   if (!iso) return "";
@@ -141,10 +141,7 @@ export async function openAppWindow(app, action, runId = "") {
     const iconData = await loadWindowIconData(app.window_icon_url || app.icon_url);
     return bridge.postMessage({ action: "openAppWindow", path, key, title: app.title, width, height, canPin, iconData });
   }
-  const popup = window.open(path, `cage-app-${app.name}`, `popup,width=${width},height=${height}`);
-  if (!popup) throw new Error(translate("浏览器阻止了弹出窗口，请允许本页打开弹出窗口后重试。"));
-  popup.focus();
-  return { opened: true };
+  return openLinkInNewTab(path);
 }
 
 export async function openAppPage(app, spec) {
@@ -160,10 +157,7 @@ export async function openAppPage(app, spec) {
     const iconData = await loadWindowIconData(app.window_icon_url || app.icon_url);
     return bridge.postMessage({ action: "openAppWindow", path, key, title, width, height, canPin, iconData });
   }
-  const popup = window.open(path, `cage-app-${app.name}`, `popup,width=${width},height=${height}`);
-  if (!popup) throw new Error(translate("浏览器阻止了弹出窗口，请允许本页打开弹出窗口后重试。"));
-  popup.focus();
-  return { opened: true };
+  return openLinkInNewTab(path);
 }
 
 export function uploadZip(file) {
@@ -179,7 +173,7 @@ export function postAppAction(body) {
 }
 
 export function startAppRun(name, action, inputs) {
-  return hubApi("/apps/run", { name, action, inputs });
+  return hubApi("/apps/run", { name, action, inputs, client_mode: hostClientMode() });
 }
 
 export function fetchInstancesList() {
@@ -207,6 +201,14 @@ export function cancelAppRun(id) {
   return hubApi(`/apps/runs/${id}/cancel`, {});
 }
 
+export function pauseAppRun(id) {
+  return hubApi(`/apps/runs/${id}/pause`, {});
+}
+
+export function resumeAppRun(id) {
+  return hubApi(`/apps/runs/${id}/resume`, {});
+}
+
 export function deleteAppRun(id) {
   return hubApi(`/apps/runs/${id}`, undefined, "DELETE");
 }
@@ -227,8 +229,19 @@ export function fetchExtensions() {
   return hubApi("/extensions");
 }
 
-export function openInstanceSettingsFromApps(instance) {
-  return hubApi(`/instances/${instance}/settings/window`, {});
+export async function openInstanceSettingsFromApps(instance) {
+  const clientMode = hostClientMode();
+  if (clientMode === "desktop") {
+    return hubApi(`/instances/${instance}/settings/window`, { client_mode: clientMode });
+  }
+  const res = await openAsyncUrlInNewTab(async () => {
+    const reply = await hubApi(`/instances/${instance}/settings/window`, { client_mode: clientMode });
+    return reply?.url || "";
+  });
+  if (res.blocked) {
+    throw new Error(translate("浏览器阻止了自动打开新标签页，请允许本页打开新标签页后重试。"));
+  }
+  return res;
 }
 
 export function fetchProviders() {

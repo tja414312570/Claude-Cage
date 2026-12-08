@@ -178,6 +178,10 @@ func (c *browserClient) request(ctx context.Context, token, method, path string,
 			diagnostics.Log("warn", "browser", fmt.Sprintf("operation=%s http=%d reason=%s", path, response.StatusCode, result.Error))
 			return nil, errors.New(browserOperation(path) + "失败：" + reason)
 		}
+		if strings.HasPrefix(result.Error, "Browser command timed out:") {
+			diagnostics.Log("warn", "browser", fmt.Sprintf("operation=%s http=%d reason=cdp_timeout", path, response.StatusCode))
+			return nil, errors.New(browserOperation(path) + "失败：浏览器命令响应超时（标签页可能未激活或正在繁忙渲染），请重试。")
+		}
 		diagnostics.Log("warn", "browser", fmt.Sprintf("operation=%s http=%d", path, response.StatusCode))
 		return nil, serviceHTTPFailure(browserOperation(path), response.StatusCode)
 	}

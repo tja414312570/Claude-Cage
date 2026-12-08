@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -248,9 +249,26 @@ func (s *Server) settingsWindowOpen(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	var in struct {
+		ClientMode string `json:"client_mode,omitempty"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if !readJSON(w, r, &in, 4<<10) {
+			return
+		}
+	}
+	_, desktopShellAvailable := DesktopShellPath()
+	if strings.EqualFold(strings.TrimSpace(in.ClientMode), "browser") || !desktopShellAvailable {
+		jsonReply(w, map[string]any{
+			"ok":      true,
+			"desktop": false,
+			"url":     "/#instance-settings/" + url.PathEscape(inst.ID),
+		})
+		return
+	}
 	if err = LaunchSettingsShell(s.Root, inst.ID, inst.Name); err != nil {
 		requestError(w, err)
 		return
 	}
-	jsonReply(w, map[string]any{"ok": true})
+	jsonReply(w, map[string]any{"ok": true, "desktop": true})
 }

@@ -82,6 +82,8 @@ type Engine struct {
 	// UseHubApproval routes runtime permission prompts through Hub's file-backed
 	// authz.Broker instead of the per-run Question box.
 	UseHubApproval bool
+	// HasDesktopShell reports whether the host Hub has a native desktop window binary.
+	HasDesktopShell func() bool
 
 	mu    sync.Mutex
 	runs  map[string]*Run
@@ -226,11 +228,18 @@ type Run struct {
 	// Trigger names the automation that started this run; a run the person
 	// started has none.
 	Trigger *TriggerRef `json:"trigger,omitempty"`
+	// ClientMode and HostMode record whether the run was initiated from the
+	// native desktop shell ("desktop") or a browser ("browser").
+	ClientMode string `json:"client_mode,omitempty"`
+	HostMode   string `json:"host_mode,omitempty"`
 	// Question is what the run is asking the person right now, if it is
 	// waiting for an answer.
 	Question *Question `json:"question,omitempty"`
+	// Paused is true while a running run has been temporarily paused by the user.
+	Paused bool `json:"paused,omitempty"`
 
 	cancel   context.CancelFunc
+	pauseCh  chan struct{}
 	logs     []LogEntry
 	secrets  []string
 	logFile  *os.File
@@ -252,9 +261,23 @@ type Question struct {
 	Title   string           `json:"title"`
 	Message string           `json:"message,omitempty"`
 	Options []QuestionOption `json:"options,omitempty"`
+	// Action optionally attaches a safe, allowlisted client UI navigation action
+	// (e.g. opening an instance workbench in a new browser tab for human checks).
+	Action *QuestionAction `json:"action,omitempty"`
 	// Text allows an answer that is not one of the options.
 	Text    bool      `json:"text,omitempty"`
 	AskedAt time.Time `json:"asked_at"`
+}
+
+// QuestionAction describes an allowlisted Hub UI action triggered when the
+// user clicks the confirmation button on a run question modal.
+type QuestionAction struct {
+	Kind        string `json:"kind"`
+	InstanceID  string `json:"instance_id,omitempty"`
+	BrowserView bool   `json:"browser_view,omitempty"`
+	Path        string `json:"path,omitempty"`
+	OpenLabel   string `json:"open_label,omitempty"`
+	CancelLabel string `json:"cancel_label,omitempty"`
 }
 
 // QuestionOption is one answer a question offers.
@@ -504,8 +527,83 @@ func (e *Engine) Cancel(id string) error {
 	if r.State != StateRunning || r.cancel == nil {
 		return errors.New("运行已经结束")
 	}
+	if r.pauseCh != nil {
+		close(r.pauseCh)
+		r.pauseCh = nil
+	}
+	r.Paused = false
 	r.cancel()
 	return nil
+}
+
+// Pause suspends further app calls on a running run until Resume or Cancel is called.
+func (e *Engine) Pause(id string) error {
+	e.mu.Lock()
+	e.load()
+	r, ok := e.runs[id]
+	if !ok {
+		e.mu.Unlock()
+		return errors.New("没有这个运行记录")
+	}
+	if r.State != StateRunning {
+		e.mu.Unlock()
+		return errors.New("运行已经结束")
+	}
+	if r.Paused {
+		e.mu.Unlock()
+		return nil
+	}
+	r.Paused = true
+	r.pauseCh = make(chan struct{})
+	_ = writeJSONFile(e.dir("runs", r.ID, "run.json"), r)
+	e.mu.Unlock()
+	e.log(r, "info", "运行已暂停")
+	return nil
+}
+
+// Resume continues a paused run.
+func (e *Engine) Resume(id string) error {
+	e.mu.Lock()
+	e.load()
+	r, ok := e.runs[id]
+	if !ok {
+		e.mu.Unlock()
+		return errors.New("没有这个运行记录")
+	}
+	if r.State != StateRunning {
+		e.mu.Unlock()
+		return errors.New("运行已经结束")
+	}
+	if !r.Paused {
+		e.mu.Unlock()
+		return nil
+	}
+	r.Paused = false
+	if r.pauseCh != nil {
+		close(r.pauseCh)
+		r.pauseCh = nil
+	}
+	_ = writeJSONFile(e.dir("runs", r.ID, "run.json"), r)
+	e.mu.Unlock()
+	e.log(r, "info", "运行已继续")
+	return nil
+}
+
+func (e *Engine) waitIfPaused(ctx context.Context, r *Run) error {
+	for {
+		e.mu.Lock()
+		ch := r.pauseCh
+		paused := r.Paused && r.State == StateRunning && ch != nil
+		e.mu.Unlock()
+		if !paused {
+			return ctx.Err()
+		}
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // DeleteRun removes a finished run record and its logs/artifacts from disk.
@@ -617,18 +715,46 @@ func (e *Engine) appBusyLocked(name string) bool {
 	return false
 }
 
+func normalizeClientModes(given string, hasDesktop func() bool) (clientMode, hostMode string) {
+	m := strings.ToLower(strings.TrimSpace(given))
+	if m != "desktop" && m != "browser" {
+		m = ""
+	}
+	desktopAvail := hasDesktop != nil && hasDesktop()
+	if m == "" {
+		if desktopAvail {
+			clientMode = "desktop"
+		} else {
+			clientMode = "browser"
+		}
+	} else {
+		clientMode = m
+	}
+	if clientMode == "desktop" && desktopAvail {
+		hostMode = "desktop"
+	} else {
+		hostMode = "browser"
+	}
+	return clientMode, hostMode
+}
+
 // StartRun starts an installed, enabled and granted app's action.
 func (e *Engine) StartRun(name, actionID string, inputs map[string]any) (Run, error) {
-	return e.startRun(name, actionID, inputs, nil)
+	return e.startRun(name, actionID, inputs, nil, "")
+}
+
+// StartRunWithMode starts an action with the caller's client mode ("desktop" or "browser").
+func (e *Engine) StartRunWithMode(name, actionID string, inputs map[string]any, clientMode string) (Run, error) {
+	return e.startRun(name, actionID, inputs, nil, clientMode)
 }
 
 // StartTriggeredRun starts an action on behalf of an automation trigger, so
 // the run records what started it.
 func (e *Engine) StartTriggeredRun(name, actionID string, inputs map[string]any, trigger TriggerRef) (Run, error) {
-	return e.startRun(name, actionID, inputs, &trigger)
+	return e.startRun(name, actionID, inputs, &trigger, "")
 }
 
-func (e *Engine) startRun(name, actionID string, inputs map[string]any, trigger *TriggerRef) (Run, error) {
+func (e *Engine) startRun(name, actionID string, inputs map[string]any, trigger *TriggerRef, clientMode string) (Run, error) {
 	if err := e.reserveStart(name); err != nil {
 		return Run{}, err
 	}
@@ -661,7 +787,7 @@ func (e *Engine) startRun(name, actionID string, inputs map[string]any, trigger 
 			}
 		}
 	}
-	return e.start(m, dir, actionID, inputs, trigger, view.GrantedPermissions, view.GrantedNetwork)
+	return e.start(m, dir, actionID, inputs, trigger, clientMode, view.GrantedPermissions, view.GrantedNetwork)
 }
 
 // RunFolder runs an action straight from a folder, for `cage app run`
@@ -675,10 +801,10 @@ func (e *Engine) RunFolder(dir, actionID string, inputs map[string]any) (Run, er
 		return Run{}, err
 	}
 	defer e.releaseStart(m.Name)
-	return e.start(m, dir, actionID, inputs, nil, m.Permissions, m.Network)
+	return e.start(m, dir, actionID, inputs, nil, "", m.Permissions, m.Network)
 }
 
-func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, trigger *TriggerRef, grantedPerms, grantedNet []string) (Run, error) {
+func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, trigger *TriggerRef, rawClientMode string, grantedPerms, grantedNet []string) (Run, error) {
 	action, err := m.Action(actionID)
 	if err != nil {
 		return Run{}, err
@@ -724,10 +850,12 @@ func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, t
 		base = context.Background()
 	}
 	ctx, cancel := context.WithTimeout(base, time.Duration(action.Timeout())*time.Second)
+	clientMode, hostMode := normalizeClientModes(rawClientMode, e.HasDesktopShell)
 	r := &Run{
 		ID: newID(), App: m.Name, AppTitle: m.Title(), Version: m.Version, Action: action.ID, ActionTitle: action.Title,
 		Inputs: recorded, State: StateRunning, Started: time.Now().UTC(), Steps: []Step{}, Artifacts: []Artifact{},
 		Instances: []string{}, cancel: cancel, logs: []LogEntry{}, Trigger: trigger,
+		ClientMode: clientMode, HostMode: hostMode,
 	}
 	for _, in := range action.Inputs {
 		if v, ok := inputs[in.ID].(string); ok && in.Secret {
@@ -786,7 +914,10 @@ func (e *Engine) start(m Manifest, dir, actionID string, given map[string]any, t
 	}
 	go e.drive(ctx, cancel, rc, proc, message{
 		T: "start", Code: code, Filename: action.Script, Inputs: inputs,
-		App: &runApp{Name: m.Name, Title: m.Title(), Version: m.Version, Action: action.ID, RunID: r.ID},
+		App: &runApp{
+			Name: m.Name, Title: m.Title(), Version: m.Version, Action: action.ID, RunID: r.ID,
+			ClientMode: clientMode, HostMode: hostMode,
+		},
 	})
 	return snapshot, nil
 }
@@ -827,8 +958,14 @@ func (e *Engine) drive(ctx context.Context, cancel context.CancelFunc, rc *runCt
 				go func(m message) {
 					defer calls.Done()
 					defer func() { <-rc.sem }()
+					if err := e.waitIfPaused(callCtx, rc.run); err != nil {
+						return
+					}
 					result, err := rc.dispatch(callCtx, m.Method, m.Params)
 					if err != nil && callCtx.Err() != nil {
+						return
+					}
+					if err := e.waitIfPaused(callCtx, rc.run); err != nil {
 						return
 					}
 					reply := message{T: "reply", ID: m.ID}
@@ -1037,6 +1174,11 @@ func (e *Engine) finish(r *Run, result json.RawMessage, errText, stack, state st
 		r.logs = nil
 		r.secrets = nil
 		r.cancel = nil
+		if r.pauseCh != nil {
+			close(r.pauseCh)
+			r.pauseCh = nil
+		}
+		r.Paused = false
 		e.prune()
 	}
 	done := e.done[r.ID]

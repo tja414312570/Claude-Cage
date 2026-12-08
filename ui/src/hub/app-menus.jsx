@@ -39,6 +39,7 @@ import { copyToClipboard } from "./clipboard.mjs";
 import { InputField, openAppWindow } from "./apps";
 import { addBackgroundRun } from "./app-background.mjs";
 import { usePageShown } from "./page-cache.mjs";
+import { hostClientMode } from "./runtime-env.mjs";
 import "./app-menus.css";
 
 // Menus an app adds to the Hub (contributes.menus in app.json). The Hub polls
@@ -759,7 +760,7 @@ function MenuActionDialog({ app, action, initialValues = null, fileImport = null
     setRun(null);
     setRunId("");
     try {
-      const id = (await hubApi("/apps/run", { name: app, action: action.action, inputs: values })).id;
+      const id = (await hubApi("/apps/run", { name: app, action: action.action, inputs: values, client_mode: hostClientMode() })).id;
       setRunId(id);
       await openWindow(id);
     } catch (e) {

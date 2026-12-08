@@ -14,6 +14,8 @@ import { OperationsPage } from "./operations";
 import { AppsPage, AppWindowPage } from "./apps";
 import { AppMenuPage, menuIcon, useAppMenus } from "./app-menus";
 import { ApprovalModal } from "./authz.jsx";
+import { BrowserActionModal } from "./browser-action-modal.jsx";
+import { nativeBridge } from "./runtime-env.mjs";
 import { HubStatusBar } from "./status-bar";
 import { baseSetupVisible } from "./setup-state";
 import logo from "../logo.png";
@@ -131,7 +133,7 @@ function Hub() {
     await applyLanguage(info).catch(() => {});
     setHub(info);
     setState({ ready: true, error: "" });
-    const native = window.cageNativeBridge || window.webkit?.messageHandlers?.cage;
+    const native = nativeBridge();
     void native?.postMessage({ action: "workbenchReady" })?.catch(() => {});
   };
   const reconnect = async () => {
@@ -195,15 +197,15 @@ function Hub() {
       </main>
     );
   }
-  if (settingsInstance) return <>{connectionNotice}<InstanceSettingsPage id={settingsInstance} /></>;
-  if (appWindow) return <>{connectionNotice}<AppWindowPage name={appWindow.name} actionId={appWindow.action} runId={appWindow.run} /></>;
+  if (settingsInstance) return <>{connectionNotice}<InstanceSettingsPage id={settingsInstance} /><ApprovalModal active={state.ready} /><BrowserActionModal active={state.ready} /></>;
+  if (appWindow) return <>{connectionNotice}<AppWindowPage name={appWindow.name} actionId={appWindow.action} runId={appWindow.run} /><ApprovalModal active={state.ready} /><BrowserActionModal active={state.ready} /></>;
   // Then the base environment every instance is copied from.
   if (baseSetupVisible(hub, later, forceSetup)) {
     return <>{connectionNotice}<BaseSetup
       storageRoot={hub.root}
       onDone={async () => { setForceSetup(false); setHub(await hubApi("/hub")); }}
       onLater={() => { sessionStorage.setItem("cage-hub-setup-later", "1"); setLater(true); setForceSetup(false); }}
-    /></>;
+    /><ApprovalModal active={state.ready} /><BrowserActionModal active={state.ready} /></>;
   }
   // Every page that has been opened stays mounted; only the active one is
   // shown, and it is told when it becomes visible again so it can refresh.
@@ -266,6 +268,7 @@ function Hub() {
       </div>
       <HubStatusBar />
       <ApprovalModal active={state.ready} />
+      <BrowserActionModal active={state.ready} />
     </div>
   );
 }

@@ -114,6 +114,7 @@ export function AccountProvider({ children }) {
         window.dispatchEvent(new Event("cage-session-ready"));
         if (live) await poll();
       } catch (e) {
+        window.dispatchEvent(new CustomEvent("cage-session-error", { detail: e.message }));
         if (live) setError(e.message);
       }
     };

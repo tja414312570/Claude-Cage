@@ -134,3 +134,34 @@ func TestInstanceCreateDefaults(t *testing.T) {
 		t.Fatalf("default features = %+v", reply.Features)
 	}
 }
+
+func TestSettingsWindowOpenBrowserModeReturnsNewTabURL(t *testing.T) {
+	s, _ := testServer(t)
+	inst, err := s.Instances.Create("cage-browser-settings", "0000000a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Even when a desktop shell executable is configured, client_mode="browser"
+	// must return the browser tab route instead of launching a native window.
+	shell := t.TempDir() + `\Cage.exe`
+	if err := writeFile(shell, "stub"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(DesktopShellEnv, shell)
+
+	w := do(s, "POST", "/api/instances/"+inst.ID+"/settings/window", `{"client_mode":"browser"}`, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST settings/window = %d: %s", w.Code, w.Body.String())
+	}
+	var reply struct {
+		OK      bool   `json:"ok"`
+		Desktop bool   `json:"desktop"`
+		URL     string `json:"url"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	if !reply.OK || reply.Desktop || reply.URL != "/#instance-settings/"+inst.ID {
+		t.Fatalf("unexpected settings/window reply: %+v", reply)
+	}
+}

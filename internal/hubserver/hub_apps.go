@@ -30,6 +30,10 @@ func NewApps(ctx context.Context, root, exe string, m *instances.Manager) *apps.
 	}
 	e := apps.New(ctx, root, m, AgentCall, apps.ExecLauncher(exe))
 	e.UseHubApproval = true
+	e.HasDesktopShell = func() bool {
+		_, ok := DesktopShellPath()
+		return ok
+	}
 	e.MCP = apps.StdioMCP(exe, root)
 	e.InstanceLifecycle = func(ctx context.Context, action, instance string) error {
 		_, err := ExecuteCommand(ctx, root, exe, Command{Action: action, Instance: instance, Source: "app"})
@@ -159,6 +163,8 @@ func (s *Server) appRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/apps/runs/clear", s.appRunsClear)
 	mux.HandleFunc("GET /api/apps/runs/{id}", s.appRunDetail)
 	mux.HandleFunc("DELETE /api/apps/runs/{id}", s.appRunDelete)
+	mux.HandleFunc("POST /api/apps/runs/{id}/pause", s.appRunPause)
+	mux.HandleFunc("POST /api/apps/runs/{id}/resume", s.appRunResume)
 	mux.HandleFunc("POST /api/apps/runs/{id}/cancel", s.appRunCancel)
 	mux.HandleFunc("POST /api/apps/runs/{id}/answer", s.appRunAnswer)
 	mux.HandleFunc("GET /api/apps/runs/{id}/artifacts/{name}", s.appArtifact)
@@ -317,14 +323,15 @@ func (s *Server) appRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name   string         `json:"name"`
-		Action string         `json:"action"`
-		Inputs map[string]any `json:"inputs"`
+		Name       string         `json:"name"`
+		Action     string         `json:"action"`
+		Inputs     map[string]any `json:"inputs"`
+		ClientMode string         `json:"client_mode,omitempty"`
 	}
 	if !readJSON(w, r, &in, 256<<10) {
 		return
 	}
-	run, err := e.StartRun(in.Name, in.Action, in.Inputs)
+	run, err := e.StartRunWithMode(in.Name, in.Action, in.Inputs, in.ClientMode)
 	if err != nil {
 		requestError(w, err)
 		return
@@ -367,6 +374,30 @@ func (s *Server) appRunDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonReply(w, d)
+}
+
+func (s *Server) appRunPause(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	if err := e.Pause(r.PathValue("id")); err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]any{"ok": true, "paused": true})
+}
+
+func (s *Server) appRunResume(w http.ResponseWriter, r *http.Request) {
+	e := s.apps(w)
+	if e == nil {
+		return
+	}
+	if err := e.Resume(r.PathValue("id")); err != nil {
+		requestError(w, err)
+		return
+	}
+	jsonReply(w, map[string]any{"ok": true, "paused": false})
 }
 
 func (s *Server) appRunCancel(w http.ResponseWriter, r *http.Request) {

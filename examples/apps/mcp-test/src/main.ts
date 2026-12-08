@@ -1,6 +1,6 @@
 import { app } from "cage:app";
 import { AiAssistConfig, aiRecoverStep } from "./ai-assist.ts";
-import { cleanInstanceEnvironment, createSerialLock, limitTabs } from "./browser-env.ts";
+import { cleanInstanceEnvironment, createSerialLock, ensureInstanceInternetOpen, limitTabs } from "./browser-env.ts";
 import { createStoreQueue, normalizeBatchConfig, planCandidates, runRollingBatch } from "./batch.ts";
 import { derive, testKeys } from "./tester.ts";
 
@@ -147,39 +147,59 @@ const awaitVerification = async (cage: any, log: any, inst: any, tab: string,
   sharedHumanLock(async () => {
   const W = { instance: inst.id };
   const result: any = { steps: [] };
-  cage.status("检测到人机验证，正在把实例窗口置顶居中…");
-  let w = await call(cage, "instance_window_state", W);
-  result.before = w;
-  log.info(`${inst.name}：实例窗口：${windowSummary(w)}`);
-  if (!w.open || !w.bounds) {
-    log.info(`${inst.name}：实例窗口没有打开，正在打开`);
-    await call(cage, "instance_open", W);
-    for (let i = 0; i < 90 && !(w.open && w.bounds); i++) {
-      await cage.sleep(1000);
-      w = await call(cage, "instance_window_state", W);
+  if (cage?.app?.host_mode === "browser") {
+    cage.status(`检测到 ${site} 人机验证，请在新标签页打开“${inst.name}”实例工作台`);
+    await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true }).catch(() => null);
+    const ans = await cage.ask({
+      title: "需要人工操作",
+      message: `${inst.name} 需要完成 ${site} 人机验证。当前在浏览器环境运行，请在新标签页打开实例工作台完成操作。`,
+      action: {
+        kind: "open_instance_workbench",
+        instance_id: inst.id,
+        browser_view: true,
+        open_label: "在新标签页打开",
+        cancel_label: "取消",
+      },
+    });
+    if (ans === "canceled") throw new Error("用户取消了人工操作");
+    result.steps.push("已在浏览器请求打开工作台新标签页");
+  } else {
+    cage.status("检测到人机验证，正在把实例窗口置顶居中…");
+    let w = await call(cage, "instance_window_state", W);
+    result.before = w;
+    log.info(`${inst.name}：实例窗口：${windowSummary(w)}`);
+    if (!w.open || !w.bounds) {
+      log.info(`${inst.name}：实例窗口没有打开，正在打开`);
+      await call(cage, "instance_open", W);
+      for (let i = 0; i < 90 && !(w.open && w.bounds); i++) {
+        await cage.sleep(1000);
+        w = await call(cage, "instance_window_state", W);
+      }
+      if (!w.open || !w.bounds) throw new Error("实例窗口没有打开");
+      result.steps.push("打开了实例窗口");
+      // Give the window's page a moment to connect before asking it to show a tab.
+      await cage.sleep(4000);
     }
-    if (!w.open || !w.bounds) throw new Error("实例窗口没有打开");
-    result.steps.push("打开了实例窗口");
-    // Give the window's page a moment to connect before asking it to show a tab.
-    await cage.sleep(4000);
+    if (w.minimized || !w.visible || !w.topmost || !w.centered) {
+      w = await call(cage, "instance_arrange", { ...W, center: true, topmost: true });
+      result.steps.push("置顶并居中");
+    }
+    // Show the tab with the verification in the instance window.
+    await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true });
+    result.steps.push("切换到浏览器标签");
+    await cage.mcp.call("instance_focus", { ...W, wait_seconds: 10 }).catch(() => null);
+    await cage.sleep(1000);
+    w = await call(cage, "instance_window_state", W);
+    if (!w.topmost || !w.centered) w = await call(cage, "instance_arrange", { ...W, center: true, topmost: true });
+    result.after = w;
+    log.info(`${inst.name}：${result.steps.join("、") || "窗口已经置顶居中"}；实例窗口现在：${windowSummary(w)}`);
+    if (!w.topmost || !w.centered) throw new Error(`实例窗口没有置顶居中：${windowSummary(w)}`);
   }
-  if (w.minimized || !w.visible || !w.topmost || !w.centered) {
-    w = await call(cage, "instance_arrange", { ...W, center: true, topmost: true });
-    result.steps.push("置顶并居中");
-  }
-  // Show the tab with the verification in the instance window.
-  await act(cage, log, "browser_activate", { instance: inst.id, tab, show: true });
-  result.steps.push("切换到浏览器标签");
-  await cage.mcp.call("instance_focus", { ...W, wait_seconds: 10 }).catch(() => null);
-  await cage.sleep(1000);
-  w = await call(cage, "instance_window_state", W);
-  if (!w.topmost || !w.centered) w = await call(cage, "instance_arrange", { ...W, center: true, topmost: true });
-  result.after = w;
-  log.info(`${inst.name}：${result.steps.join("、") || "窗口已经置顶居中"}；实例窗口现在：${windowSummary(w)}`);
-  if (!w.topmost || !w.centered) throw new Error(`实例窗口没有置顶居中：${windowSummary(w)}`);
 
   // Wait for the person.
-  cage.status(`等待人机认证：请在已置顶居中的“${inst.name}”窗口里完成 ${site} 的人机验证`);
+  cage.status(cage?.app?.host_mode === "browser"
+    ? `等待人机认证：请在新标签页打开的“${inst.name}”实例中完成 ${site} 的人机验证`
+    : `等待人机认证：请在已置顶居中的“${inst.name}”窗口里完成 ${site} 的人机验证`);
   log.info(`${inst.name}：等待人机认证……（最多 ${VERIFICATION_WAIT_MS / 60000} 分钟）`);
   const started = Date.now();
   for (;;) {
@@ -306,7 +326,7 @@ export default app(async ({ inputs, cage, log }: any) => {
     runSlot: async (inst, ctx) => {
       try {
       const row: any = { slot: ctx.slotIndex, instance_slot: ctx.instanceSlot, instance: inst.name, id: inst.id, proxy: inst.proxy_name || inst.proxy };
-      if (alwaysShowWindow) {
+      if (alwaysShowWindow && cage?.app?.host_mode !== "browser") {
         await call(cage, "instance_open", { instance: inst.id }).catch(() => null);
         await cage.sleep(2000);
         await call(cage, "instance_arrange", { instance: inst.id, center: true, topmost: true }).catch(() => null);
@@ -337,6 +357,8 @@ export default app(async ({ inputs, cage, log }: any) => {
         known = saved.filter((r: any) => r.instance_id === inst.id && !r.claude_session_key && (r.recovery_email || r.password)).pop();
         if (!known) throw new Error(`实例“${inst.name}”没有可继续注册 Claude 的 Proton 账号`);
       }
+
+      await ensureInstanceInternetOpen(cage, log, inst, "使用实例前检查外网状态");
 
       // 1. Prepare first web tab (and reset browser for fresh signups when configured or running 2nd+ slot).
       const tab = await cage.step(`${inst.name} #${ctx.slotIndex}：准备浏览器`, async () => {

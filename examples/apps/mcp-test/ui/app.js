@@ -40,6 +40,7 @@
 
   let activeRunId = "";
   let activeRunState = "";
+  let activeRunPaused = false;
   let dismissedRunId = "";
   let latestRuns = [];
   let pollTimer = null;
@@ -551,10 +552,85 @@
     }
   }
 
+  function isDesktopHost() {
+    return Boolean(
+      window.cageNativeBridge
+      || window.webkit?.messageHandlers?.cage
+      || window.chrome?.webview?.postMessage
+    );
+  }
+
+  function hostClientMode() {
+    return isDesktopHost() ? "desktop" : "browser";
+  }
+
+  function isSafeHubRoute(path) {
+    return (
+      typeof path === "string"
+      && (path.startsWith("/#") || path.startsWith("/api/apps/pages/"))
+      && !path.startsWith("//")
+      && !path.includes("..")
+      && !path.includes("\\")
+    );
+  }
+
+  async function openQuestionActionInNewTab(action) {
+    if (!action || typeof action !== "object") {
+      throw new Error("无效的跳转动作");
+    }
+    const tab = window.open("", "_blank");
+    let url = "";
+    try {
+      if (action.kind === "open_instance_workbench") {
+        if (!action.instance_id) throw new Error("缺少目标实例 ID");
+        const reply = await api("/instances", {
+          action: "open",
+          instance: action.instance_id,
+          ...(action.browser_view && { browser_view: true }),
+          client_mode: "browser",
+        });
+        url = reply?.url || "";
+      } else if (action.kind === "open_hub_route") {
+        if (!isSafeHubRoute(action.path)) throw new Error("不允许打开非同源路径");
+        url = action.path;
+      } else {
+        throw new Error("不支持的跳转动作类型");
+      }
+      if (!url) throw new Error("未获取到目标页面地址");
+    } catch (err) {
+      if (tab && !tab.closed) {
+        try { tab.close(); } catch { /* ignore */ }
+      }
+      throw err;
+    }
+    if (tab && !tab.closed) {
+      try { tab.opener = null; } catch { /* ignore */ }
+      try {
+        tab.location.replace(url);
+      } catch {
+        tab.location.href = url;
+      }
+      tab.focus?.();
+      return { opened: true, blocked: false, url };
+    }
+    const direct = window.open(url, "_blank");
+    if (direct) {
+      try { direct.opener = null; } catch { /* ignore */ }
+      direct.focus?.();
+      return { opened: true, blocked: false, url };
+    }
+    return { opened: false, blocked: true, url };
+  }
+
   async function startAction(action, inputs = {}) {
     showAlert("");
     try {
-      const run = await api("/apps/run", { name: APP_NAME, action, inputs });
+      const run = await api("/apps/run", {
+        name: APP_NAME,
+        action,
+        inputs,
+        client_mode: hostClientMode(),
+      });
       openRun(run.id);
     } catch (err) {
       showAlert(err.message);
@@ -676,11 +752,34 @@
       for (const opt of q.options) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn secondary";
+        const isActionOpen = opt.value === "opened" && q.action && !isDesktopHost();
+        b.className = isActionOpen ? "btn primary" : "btn secondary";
         b.textContent = opt.description ? `${opt.label} — ${opt.description}` : opt.label;
         b.addEventListener("click", async () => {
           b.disabled = true;
           try {
+            if (isActionOpen) {
+              const res = await openQuestionActionInNewTab(q.action);
+              if (res.blocked && res.url) {
+                const link = document.createElement("a");
+                link.className = "btn primary";
+                link.href = res.url;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.textContent = opt.label || "在新标签页打开";
+                link.addEventListener("click", async () => {
+                  try {
+                    await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: "opened" });
+                    pollRun();
+                  } catch (err) {
+                    showAlert(err.message);
+                  }
+                });
+                b.replaceWith(link);
+                showAlert("浏览器阻止了自动打开新标签页，请点击按钮手动打开。");
+                return;
+              }
+            }
             await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: opt.value });
             pollRun();
           } catch (err) {
@@ -730,13 +829,23 @@
       const d = await api(`/apps/runs/${encodeURIComponent(targetId)}?after=${afterSeq}`);
       if (targetId !== activeRunId) return;
       activeRunState = d.state || "";
+      activeRunPaused = Boolean(d.paused);
 
       el("run-title").textContent = `${d.app_title || "一键自动化"} · ${d.action_title || d.action}`;
-      el("run-meta").textContent = `${STATE_LABEL[d.state] || d.state} · ${formatTime(d.started)}`;
+      const stateText = d.state === "running" && activeRunPaused ? "已暂停" : (STATE_LABEL[d.state] || d.state);
+      el("run-meta").textContent = `${stateText} · ${formatTime(d.started)}`;
+      const pauseBtn = el("pause-run-btn");
+      pauseBtn.hidden = d.state !== "running";
+      pauseBtn.disabled = false;
+      pauseBtn.textContent = activeRunPaused ? "继续运行" : "暂停运行";
+      pauseBtn.className = activeRunPaused ? "btn primary" : "btn secondary";
       el("cancel-run-btn").hidden = d.state !== "running";
 
       const statusBanner = el("status-banner");
-      if (d.state === "running" && d.status) {
+      if (d.state === "running" && activeRunPaused) {
+        statusBanner.textContent = d.status ? `已暂停（${d.status}）` : "运行已暂停，点击「继续运行」恢复执行";
+        statusBanner.hidden = false;
+      } else if (d.state === "running" && d.status) {
         statusBanner.textContent = d.status;
         statusBanner.hidden = false;
       } else {
@@ -975,6 +1084,19 @@
     if (el("imp-ip").value.trim()) inputs.ip = el("imp-ip").value.trim();
     if (el("imp-key").value.trim()) inputs.session_key = el("imp-key").value.trim();
     startAction("import-account", inputs);
+  });
+  el("pause-run-btn").addEventListener("click", async () => {
+    if (!activeRunId) return;
+    const btn = el("pause-run-btn");
+    btn.disabled = true;
+    try {
+      const endpoint = activeRunPaused ? "resume" : "pause";
+      await api(`/apps/runs/${encodeURIComponent(activeRunId)}/${endpoint}`, {});
+      await pollRun();
+    } catch (err) {
+      btn.disabled = false;
+      showAlert(err.message);
+    }
   });
   el("cancel-run-btn").addEventListener("click", async () => {
     if (!activeRunId) return;

@@ -64,3 +64,24 @@ func TestDesktopShellPathReportsConfiguredMiss(t *testing.T) {
 		t.Fatalf("DesktopShellPath()=%q, want %q", got, missing)
 	}
 }
+
+func TestInstanceOpenBrowserModeSkipsDesktopShell(t *testing.T) {
+	s, _ := testServer(t)
+	inst, err := s.Instances.Create("cage-open-browser", "0000000a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missingShell := filepath.Join(t.TempDir(), "missing", "Cage.exe")
+	t.Setenv(DesktopShellEnv, missingShell)
+	s.Exec.Exe = filepath.Join(t.TempDir(), "no-such-cage.exe")
+
+	wBrowser := do(s, "POST", "/api/instances", `{"action":"open","instance":"`+inst.ID+`","client_mode":"browser"}`, true)
+	if strings.Contains(wBrowser.Body.String(), "找不到 Cage 本机窗口") {
+		t.Fatalf("client_mode=browser should bypass DesktopShellPath(), got %d: %s", wBrowser.Code, wBrowser.Body.String())
+	}
+
+	wDesktop := do(s, "POST", "/api/instances", `{"action":"open","instance":"`+inst.ID+`","client_mode":"desktop"}`, true)
+	if wDesktop.Code != 400 || !strings.Contains(wDesktop.Body.String(), "找不到 Cage 本机窗口") {
+		t.Fatalf("client_mode=desktop should check DesktopShellPath(), got %d: %s", wDesktop.Code, wDesktop.Body.String())
+	}
+}

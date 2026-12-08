@@ -6,6 +6,7 @@ import { formatBytes } from "../instances-model.mjs";
 import { hubApi } from "./api.mjs";
 import { openAppPage, openAppWindow } from "./apps";
 import { backgroundRuns, removeBackgroundRun } from "./app-background.mjs";
+import { isDesktopHost } from "./runtime-env.mjs";
 
 export function HubStatusBar() {
   const tr = useTranslation();
@@ -55,7 +56,6 @@ export function HubStatusBar() {
   useEffect(() => {
     if (!visible) return undefined;
     let stopped = false, timer;
-    const hasNativeBridge = () => Boolean(typeof window !== "undefined" && window.chrome?.webview?.postMessage);
     const load = async () => {
       try {
         const d = await hubApi("/apps/runs");
@@ -67,7 +67,7 @@ export function HubStatusBar() {
           for (const entry of background) if (!map[entry.runId]) removeBackgroundRun(entry.runId);
         }
         // Auto-raise native AppWindow when an active run awaits user input/AI choices, without forcing TopMost.
-        if (hasNativeBridge()) {
+        if (isDesktopHost()) {
           for (const r of d.runs || []) {
             if (r.state !== "running" || !r.question) continue;
             const qKey = `${r.id}:${r.question.title || ""}:${r.question.message || ""}`;

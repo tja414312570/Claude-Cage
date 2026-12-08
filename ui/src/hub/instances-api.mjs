@@ -1,5 +1,6 @@
 import { hubApi, hubUpload } from "./api.mjs";
 import { waitOperation } from "../instances-model.mjs";
+import { hostClientMode } from "./runtime-env.mjs";
 
 export function storedViewMode() {
   try {
@@ -82,7 +83,7 @@ export function releaseInstanceSettingsLease(session) {
 }
 
 export function openInstanceSettingsWindow(instanceId) {
-  return hubApi(`/instances/${instanceId}/settings/window`, {});
+  return hubApi(`/instances/${instanceId}/settings/window`, { client_mode: hostClientMode() });
 }
 
 export function ensureProxyExitStatus(proxyId, force = false) {

@@ -5,6 +5,8 @@ import { useWindowVisibility } from "../window-visibility";
 import { canBatchSelect, canDeleteInstance, copyName, exitOf, filterBatchProxies, filterInstances, formatBytes, instanceLabels, instanceState, nextInstanceName, pollDelay, sortInstances, suggestedProxy } from "../instances-model.mjs";
 import { cloneInstanceConfig as clone } from "../instance-config.mjs";
 import { localizeBackendMessage } from "../backend-message.mjs";
+import { hostClientMode } from "./runtime-env.mjs";
+import { openAsyncUrlInNewTab, openUrlInNewTab } from "./window-open.mjs";
 import {
   ensureProxyExitStatus,
   fetchInstanceApps,
@@ -532,11 +534,22 @@ export function InstancesPage({ onProxies, active = true }) {
     if (openingId) return;
     setOpeningId(item.id);
     setOpenReady(null);
+    const clientMode = hostClientMode();
     try {
-      const reply = await postInstances({ action: "open", instance: item.id, ...(browserView && { browser_view: true }) });
-      if (reply?.url) {
-        const view = window.open(reply.url, "_blank");
-        if (!view) setOpenReady({ url: reply.url, name: item.name });
+      if (clientMode === "desktop") {
+        const reply = await postInstances({ action: "open", instance: item.id, ...(browserView && { browser_view: true }), client_mode: clientMode });
+        if (reply?.url) {
+          const tab = openUrlInNewTab(reply.url);
+          if (tab.blocked) setOpenReady({ url: reply.url, name: item.name, kind: "workbench" });
+        }
+        return;
+      }
+      const tab = await openAsyncUrlInNewTab(async () => {
+        const reply = await postInstances({ action: "open", instance: item.id, ...(browserView && { browser_view: true }), client_mode: clientMode });
+        return reply?.url || "";
+      });
+      if (tab.blocked && tab.url) {
+        setOpenReady({ url: tab.url, name: item.name, kind: "workbench" });
       }
     } catch (e) {
       if (mounted.current) setError(e.message);
@@ -546,6 +559,8 @@ export function InstancesPage({ onProxies, active = true }) {
   };
 
   const openSettings = async item => {
+    setOpenReady(null);
+    const clientMode = hostClientMode();
     try {
       const lease = await fetchInstanceSettingsLease();
       const holder = lease.holder;
@@ -556,7 +571,21 @@ export function InstancesPage({ onProxies, active = true }) {
       } else if (holder && holder.instance !== item.id) {
         await releaseInstanceSettingsLease(holder.session);
       }
-      await openInstanceSettingsWindow(item.id);
+      if (clientMode === "desktop") {
+        const reply = await openInstanceSettingsWindow(item.id);
+        if (reply?.url) {
+          const tab = openUrlInNewTab(reply.url);
+          if (tab.blocked) setOpenReady({ url: reply.url, name: item.name, kind: "settings" });
+        }
+        return;
+      }
+      const tab = await openAsyncUrlInNewTab(async () => {
+        const reply = await openInstanceSettingsWindow(item.id);
+        return reply?.url || "";
+      });
+      if (tab.blocked && tab.url) {
+        setOpenReady({ url: tab.url, name: item.name, kind: "settings" });
+      }
     } catch (e) {
       setError(e.message);
     }
@@ -616,8 +645,11 @@ export function InstancesPage({ onProxies, active = true }) {
         let opened = null;
         try {
           if (mounted.current) setOpeningId(item.id);
-          opened = await postInstances({ action: "open", instance: item.id, browser_view: true });
-          if (opened?.url) setOpenReady({ url: opened.url, name: item.name });
+          opened = await postInstances({ action: "open", instance: item.id, browser_view: true, client_mode: hostClientMode() });
+          if (opened?.url) {
+            const tab = openUrlInNewTab(opened.url);
+            if (tab.blocked) setOpenReady({ url: opened.url, name: item.name, kind: "workbench" });
+          }
         } catch (e) {
           if (mounted.current) setError(e.message);
         } finally {
@@ -633,8 +665,11 @@ export function InstancesPage({ onProxies, active = true }) {
         if (!opened) {
           try {
             if (mounted.current) setOpeningId(item.id);
-            opened = await postInstances({ action: "open", instance: item.id, browser_view: true });
-            if (opened?.url) setOpenReady({ url: opened.url, name: item.name });
+            opened = await postInstances({ action: "open", instance: item.id, browser_view: true, client_mode: hostClientMode() });
+            if (opened?.url) {
+              const tab = openUrlInNewTab(opened.url);
+              if (tab.blocked) setOpenReady({ url: opened.url, name: item.name, kind: "workbench" });
+            }
           } catch (e) {
             if (mounted.current) setError(e.message);
           } finally {
@@ -905,8 +940,14 @@ export function InstancesPage({ onProxies, active = true }) {
       {notice && <p className="hub-notice" role="status">{notice}</p>}
       {openReady && (
         <div className="hub-callout" role="status">
-          <span>{tr("“{0}”的工作台已就绪。浏览器阻止了自动打开，请手动继续。", openReady.name)}</span>
-          <a className="primary button-link" href={openReady.url} target="_blank" rel="noopener noreferrer" onClick={() => setOpenReady(null)}>{tr("打开工作台")}</a>
+          <span>
+            {openReady.kind === "settings"
+              ? tr("“{0}”的设置页已就绪。浏览器阻止了自动打开，请手动继续。", openReady.name)
+              : tr("“{0}”的工作台已就绪。浏览器阻止了自动打开，请手动继续。", openReady.name)}
+          </span>
+          <a className="primary button-link" href={openReady.url} target="_blank" rel="noopener noreferrer" onClick={() => setOpenReady(null)}>
+            {openReady.kind === "settings" ? tr("打开设置") : tr("打开工作台")}
+          </a>
         </div>
       )}
       {(error || listError) && <p className="hub-error" role="alert">{error || listError}</p>}

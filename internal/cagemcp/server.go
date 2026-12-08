@@ -447,7 +447,7 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 			if err := hubserver.LaunchDesktopShell(s.Root, filepath.Dir(s.Instances.ConfigPath(inst)), inst.Name); err != nil {
 				return nil, nil, err
 			}
-			return jsonResult(map[string]any{"opened": true, "desktop": true, "shell": shell, "instance": inst.ID})
+			return jsonResult(map[string]any{"opened": true, "desktop": true, "mode": "desktop", "shell": shell, "instance": inst.ID})
 		}
 		if configured := strings.TrimSpace(os.Getenv(hubserver.DesktopShellEnv)); configured != "" {
 			return nil, nil, fmt.Errorf("configured Cage window does not exist: %s", configured)
@@ -456,7 +456,7 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 		if err := s.Instances.Open(ctx, in.Instance, &out, &out); err != nil {
 			return nil, nil, fmt.Errorf("%w\n%s", err, tail(out.String(), 1500))
 		}
-		return jsonResult(map[string]any{"opened": true, "desktop": false, "instance": inst.ID})
+		return jsonResult(map[string]any{"opened": true, "desktop": false, "mode": "browser", "instance": inst.ID})
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "instance_clone",

@@ -8,6 +8,7 @@ import {
   Copy,
   FolderOpen,
   LoaderCircle,
+  Pause,
   Pencil,
   Play,
   Plus,
@@ -39,12 +40,16 @@ import {
   formatDateTime,
   formatTime,
   openInstanceSettingsFromApps,
+  pauseAppRun,
   postAutomation,
   postProviders,
+  resumeAppRun,
   scopeLabel,
   seconds,
 } from "./apps-api.mjs";
 import { AppModal, AutomationFormModal, ConfirmModal, PermissionSummary, Permissions } from "./apps-forms.jsx";
+import { openQuestionActionInNewTab } from "./browser-action-modal.jsx";
+import { isDesktopHost } from "./runtime-env.mjs";
 
 const runIcons = { running: LoaderCircle, succeeded: CheckCircle2, failed: XCircle, canceled: Ban, interrupted: CircleAlert };
 
@@ -57,6 +62,14 @@ function RunQuestion({ runId, question }) {
     setBusy(true);
     setError("");
     try {
+      if (value === "opened" && question.action && !isDesktopHost()) {
+        const res = await openQuestionActionInNewTab(question.action);
+        if (res.blocked) {
+          setError(tr("浏览器阻止了自动打开新标签页，请允许本页打开新标签页后重试。"));
+          setBusy(false);
+          return;
+        }
+      }
       await answerAppRun(runId, value);
     } catch (e) {
       setError(localizeBackendMessage(e.message, tr));
@@ -142,6 +155,16 @@ export function RunDetail({ id, onBack, backLabel, onFinished, onState }) {
   const cancel = async () => {
     try { await cancelAppRun(id); } catch (e) { setError(e.message); }
   };
+  const togglePause = async () => {
+    try {
+      if (run?.paused) await resumeAppRun(id);
+      else await pauseAppRun(id);
+      const latest = await fetchAppRunDetail(id, after.current);
+      setRun(latest);
+    } catch (e) {
+      setError(localizeBackendMessage(e.message, tr));
+    }
+  };
   const remove = async () => {
     try {
       await deleteAppRun(id);
@@ -172,13 +195,19 @@ export function RunDetail({ id, onBack, backLabel, onFinished, onState }) {
   return (
     <div className="app-run">
       <div className="hub-item-main">
-        <span className={`hub-op-icon ${run.state}`} aria-hidden="true"><Icon size={17} className={run.state === "running" ? "spin" : undefined} /></span>
+        <span className={`hub-op-icon ${run.state}`} aria-hidden="true"><Icon size={17} className={run.state === "running" && !run.paused ? "spin" : undefined} /></span>
         <div className="hub-item-info">
           <strong>{run.app_title} · {run.action_title}</strong>
-          <span className="hub-meta">{tr(STATE_TEXT[run.state] || run.state)} · {formatDateTime(run.started)} · {seconds(run)}s{run.instances?.length ? ` · ${run.instances.join("、")}` : ""}</span>
+          <span className="hub-meta">{tr(run.paused ? "已暂停" : STATE_TEXT[run.state] || run.state)} · {formatDateTime(run.started)} · {seconds(run)}s{run.instances?.length ? ` · ${run.instances.join("、")}` : ""}</span>
           <span className="hub-op-id">{run.id}</span>
         </div>
         <div className="hub-actions">
+          {run.state === "running" && (
+            <button className="quiet-button" onClick={togglePause}>
+              {run.paused ? <Play size={14} /> : <Pause size={14} />}
+              {tr(run.paused ? "继续运行" : "暂停运行")}
+            </button>
+          )}
           {run.state === "running" && <button className="quiet-button" onClick={cancel}><Ban size={14} />{tr("停止运行")}</button>}
           {run.state !== "running" && onBack && !backLabel && (
             <button className="icon-button hub-delete" aria-label={tr("删除记录")} title={tr("删除记录")} onClick={() => setConfirmDelete(true)}><Trash2 size={15} /></button>

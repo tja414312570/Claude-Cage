@@ -135,9 +135,11 @@ func (s *Server) hubStatus(w http.ResponseWriter, r *http.Request) {
 		"default_disk_gib":   defaultDisk,
 		"base_ready":         s.Instances.BaseReady(),
 	}
+	_, desktopShellAvailable := DesktopShellPath()
 	jsonReply(w, map[string]any{
 		"version": version.Version, "root": s.Root, "platform": runtime.GOOS,
-		"language": pref.Language, "active_language": pref.Active(system), "system_language": system,
+		"desktop_shell": desktopShellAvailable,
+		"language":      pref.Language, "active_language": pref.Active(system), "system_language": system,
 		"account":    map[string]any{"exists": false, "disabled": true, "required": false},
 		"base_ready": s.Instances.BaseReady(), "has_environment": hasEnvironment,
 		"instances_error":    instancesError,
@@ -248,6 +250,7 @@ type instanceRequest struct {
 	Prefix      string   `json:"prefix,omitempty"`
 	Base        string   `json:"base,omitempty"`
 	BrowserView bool     `json:"browser_view,omitempty"`
+	ClientMode  string   `json:"client_mode,omitempty"`
 	// Group and Tags label instances; an empty Group or Tags list clears them.
 	Group string   `json:"group,omitempty"`
 	Tags  []string `json:"tags,omitempty"`
@@ -365,16 +368,18 @@ func (s *Server) instanceAction(w http.ResponseWriter, r *http.Request) {
 			requestError(w, err)
 			return
 		}
-		if shell, ok := DesktopShellPath(); ok {
-			if err := launchDesktopShell(s.Root, m.Profile(inst), inst.Name, in.BrowserView); err != nil {
-				requestError(w, err)
+		if !strings.EqualFold(strings.TrimSpace(in.ClientMode), "browser") {
+			if shell, ok := DesktopShellPath(); ok {
+				if err := launchDesktopShell(s.Root, m.Profile(inst), inst.Name, in.BrowserView); err != nil {
+					requestError(w, err)
+					return
+				}
+				jsonReply(w, map[string]any{"desktop": true, "shell": shell})
+				return
+			} else if configured := strings.TrimSpace(os.Getenv(DesktopShellEnv)); configured != "" {
+				requestError(w, fmt.Errorf("找不到 Cage 本机窗口：%s", configured))
 				return
 			}
-			jsonReply(w, map[string]any{"desktop": true, "shell": shell})
-			return
-		} else if configured := strings.TrimSpace(os.Getenv(DesktopShellEnv)); configured != "" {
-			requestError(w, fmt.Errorf("找不到 Cage 本机窗口：%s", configured))
-			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 		defer cancel()

@@ -71,6 +71,7 @@ test("aiRecoverStep throws AiFatalError and saves artifact on unrecoverable faul
   const cage = {
     mcp: {
       call: async tool => {
+        if (tool === "cage_call") return { text: JSON.stringify({ network_open: true }) };
         if (tool === "browser_snapshot") return { text: JSON.stringify({ url: "chrome-error://chromewebdata/", title: "ERR_PROXY_CONNECTION_FAILED", text: "无法访问此网站", elements: [] }) };
         return { images: [] };
       },

@@ -172,7 +172,8 @@ internal sealed class AppWindow : Form
 
     // Follow shows a different page in the window already open for this key.
     // Runs of the same action differ only in the address fragment, which the
-    // page's router picks up without a reload.
+    // page's router picks up without a reload; switching to or from a standalone
+    // app page (e.g. /api/apps/pages/... vs /#app-window/...) must navigate.
     private void Follow(string path, int port)
     {
         var target = new Uri($"http://localhost:{port}{path}");
@@ -180,7 +181,15 @@ internal sealed class AppWindow : Form
         start = target;
         var core = web.CoreWebView2;
         if (core == null || core.Source == target.AbsoluteUri) return;
-        core.ExecuteScriptAsync($"location.hash = {JsonSerializer.Serialize(target.Fragment)};");
+        if (Uri.TryCreate(core.Source, UriKind.Absolute, out var current) &&
+            string.Equals(current.AbsolutePath, target.AbsolutePath, StringComparison.Ordinal) &&
+            string.Equals(current.Query, target.Query, StringComparison.Ordinal) &&
+            !string.IsNullOrEmpty(target.Fragment))
+        {
+            core.ExecuteScriptAsync($"location.hash = {JsonSerializer.Serialize(target.Fragment)};");
+            return;
+        }
+        core.Navigate(target.AbsoluteUri);
     }
 
     private const string AppBridgeScript = """

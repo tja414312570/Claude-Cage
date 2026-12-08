@@ -298,3 +298,58 @@ export default app(async ({ cage }) => {
 		t.Fatalf("expected trusted run to succeed, got %+v %v", doneTrust, err)
 	}
 }
+
+func TestAppMCPCallWithResourceArgsNotTreatedAsHost(t *testing.T) {
+	manifest := `{
+  "name": "mcpapp", "version": "1.0.0", "description": "mcp resource test",
+  "permissions": ["mcp"],
+  "contributes": {
+    "actions": [{ "id": "go", "title": "Go", "script": "src/main.ts", "timeout_seconds": 30 }]
+  }
+}`
+	script := `import { app } from "cage:app";
+export default app(async ({ cage }) => {
+  const res = await cage.mcp.call("instance_start", { instance: "ca9efe" });
+  return res.text;
+});`
+	e, _, _ := newTestEngine(t, appFiles(manifest, script))
+	e.UseHubApproval = true
+	e.MCP = func(ctx context.Context) (MCPClient, error) {
+		return fakeInstanceStartMCP{ctx: ctx}, nil
+	}
+	if _, err := e.InstallCatalog("mcpapp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.SetPermissions("mcpapp", []string{"mcp"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	run, err := e.StartRun("mcpapp", "go", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, err := e.Wait(ctx, run.ID, nil)
+	if err != nil || done.State != StateSucceeded {
+		t.Fatalf("expected MCP call with instance arg to succeed under policy allow without host check, got %+v %v", done, err)
+	}
+	entries, err := authz.QueryAudit(e.Root, authz.AuditFilter{PrincipalID: "mcpapp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Resource != "instance=ca9efe" || entries[0].Decision != "policy_allow" {
+		t.Fatalf("unexpected audit entry: %+v", entries)
+	}
+}
+
+type fakeInstanceStartMCP struct{ ctx context.Context }
+
+func (fakeInstanceStartMCP) Tools(context.Context) ([]MCPTool, error) {
+	return []MCPTool{{Name: "instance_start"}}, nil
+}
+
+func (fakeInstanceStartMCP) Call(_ context.Context, name string, args json.RawMessage) (MCPResult, error) {
+	return MCPResult{Text: name + ":" + string(args)}, nil
+}
+
+func (fakeInstanceStartMCP) Close() error { return nil }

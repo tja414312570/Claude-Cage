@@ -5,6 +5,7 @@ import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
 import { AuditLogModal, PermissionMatrixEditor, TrustBadge, isTrustActive, useAuthzCatalog } from "./authz.jsx";
 import { usePageShown } from "./page-cache.mjs";
+import { nativeBridge } from "./runtime-env.mjs";
 import { BaseProgress, useBase } from "./base-setup";
 
 const tabs = [
@@ -158,7 +159,7 @@ function GeneralTab({ hub, onLanguage, onHubChange }) {
   const openDir = async target => {
     setError("");
     try {
-      const native = window.cageNativeBridge || window.webkit?.messageHandlers?.cage;
+      const native = nativeBridge();
       if (native?.postMessage) {
         const reply = await hubApi("/hub/open-dir", { target, resolve_only: true });
         try {

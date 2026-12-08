@@ -234,7 +234,7 @@ func (rc *runCtx) callMCP(ctx context.Context, op string, params json.RawMessage
 			return nil, errors.New("需要工具名称")
 		}
 		finePerm := authz.ToolPermission(in.Name)
-		if err := rc.authorizeFine(ctx, finePerm, PermMCP, in.Name, summarizeAppMCPArgs(in.Arguments)); err != nil {
+		if err := rc.authorizeFine(ctx, finePerm, PermMCP, in.Name, "", summarizeAppMCPArgs(in.Arguments)); err != nil {
 			return nil, err
 		}
 		timeout := time.Duration(in.TimeoutSeconds) * time.Second

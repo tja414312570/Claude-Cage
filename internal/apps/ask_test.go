@@ -153,3 +153,223 @@ func TestManifestRefusesASecretInputThatIsNotText(t *testing.T) {
 		t.Fatal("a secret number input was accepted")
 	}
 }
+
+func TestAskQuestionActionDefaultsOptionsAndAcceptsValidKinds(t *testing.T) {
+	script := `
+import { app } from "cage:app";
+export default app(async ({ cage }) => {
+  const first = await cage.ask({
+    title: "需要人工操作",
+    message: "请在新标签页打开实例窗口完成人机验证。",
+    action: { kind: "open_instance_workbench", instance_id: "inst-123", browser_view: true }
+  });
+  const second = await cage.ask({
+    title: "继续确认",
+    action: { kind: "open_hub_route", path: "/#instance-settings/inst-123", open_label: "查看设置", cancel_label: "跳过" }
+  });
+  return { first, second };
+});`
+	e, _, _ := newTestEngine(t, appFiles(askManifest, script))
+	installAndGrant(t, e)
+	r, err := e.StartRun("demo", "go", map[string]any{"email": "a@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q1 := waitForQuestion(t, e, r.ID)
+	if q1.Action == nil || q1.Action.Kind != "open_instance_workbench" || q1.Action.InstanceID != "inst-123" || !q1.Action.BrowserView {
+		t.Fatalf("unexpected q1 action: %+v", q1.Action)
+	}
+	if len(q1.Options) != 2 || q1.Options[0].Value != "opened" || q1.Options[1].Value != "canceled" {
+		t.Fatalf("unexpected default action options: %+v", q1.Options)
+	}
+	if err := e.Answer(r.ID, "opened"); err != nil {
+		t.Fatal(err)
+	}
+	// Wait until the run asks the second question (or completes first one).
+	var q2 Question
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		d, err := e.Get(r.ID, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d.Question != nil && d.Question.Action != nil && d.Question.Action.Kind == "open_hub_route" {
+			q2 = *d.Question
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if q2.Action == nil || q2.Action.Path != "/#instance-settings/inst-123" || len(q2.Options) != 2 || q2.Options[0].Label != "查看设置" || q2.Options[1].Label != "跳过" {
+		t.Fatalf("unexpected q2: %+v", q2)
+	}
+	if err := e.Answer(r.ID, "canceled"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done, err := e.Wait(ctx, r.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.State != StateSucceeded {
+		t.Fatalf("run %s: %s\n%s", done.State, done.Error, done.Stack)
+	}
+	var res struct {
+		First  string `json:"first"`
+		Second string `json:"second"`
+	}
+	if err := json.Unmarshal(done.Result, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.First != "opened" || res.Second != "canceled" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+}
+
+func TestAskQuestionActionRejectsUnsafeTargets(t *testing.T) {
+	script := `
+import { app } from "cage:app";
+export default app(async ({ cage }) => {
+  const cases = [
+    { kind: "open_hub_route", path: "javascript:alert(1)" },
+    { kind: "open_hub_route", path: "https://evil.example.com/" },
+    { kind: "open_hub_route", path: "//evil.example.com/path" },
+    { kind: "open_hub_route", path: "/#../escape" },
+    { kind: "open_instance_workbench", instance_id: "" },
+    { kind: "unknown_kind" }
+  ];
+  const errs = [];
+  for (const action of cases) {
+    try {
+      await cage.ask({ title: "测试", action });
+      errs.push("unexpected-ok");
+    } catch (e) {
+      errs.push(String(e.message || e));
+    }
+  }
+  return errs;
+});`
+	e, _, _ := newTestEngine(t, appFiles(askManifest, script))
+	installAndGrant(t, e)
+	r := runToEnd(t, e, map[string]any{"email": "a@example.com"})
+	if r.State != StateSucceeded {
+		t.Fatalf("run %s: %s", r.State, r.Error)
+	}
+	var errs []string
+	if err := json.Unmarshal(r.Result, &errs); err != nil {
+		t.Fatal(err)
+	}
+	if len(errs) != 6 {
+		t.Fatalf("got %d errors: %+v", len(errs), errs)
+	}
+	for i, msg := range errs {
+		if msg == "unexpected-ok" || msg == "" {
+			t.Fatalf("case %d should have failed validation, got %q", i, msg)
+		}
+	}
+}
+
+func TestRunHostModePropagatesToAppInfo(t *testing.T) {
+	script := `
+import { app } from "cage:app";
+export default app(async ({ cage }) => ({
+  client_mode: cage.app.client_mode,
+  host_mode: cage.app.host_mode
+}));`
+	e, _, _ := newTestEngine(t, appFiles(askManifest, script))
+	e.HasDesktopShell = func() bool { return true }
+	installAndGrant(t, e)
+
+	rBrowser, err := e.StartRunWithMode("demo", "go", map[string]any{"email": "a@example.com"}, "browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rBrowser.ClientMode != "browser" || rBrowser.HostMode != "browser" {
+		t.Fatalf("browser run modes = (%q, %q)", rBrowser.ClientMode, rBrowser.HostMode)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	doneBrowser, err := e.Wait(ctx, rBrowser.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(doneBrowser.Result), `"host_mode":"browser"`) {
+		t.Fatalf("browser script appInfo = %s", doneBrowser.Result)
+	}
+
+	e.HasDesktopShell = func() bool { return false }
+	rFallback, err := e.StartRunWithMode("demo", "go", map[string]any{"email": "a@example.com"}, "desktop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rFallback.ClientMode != "desktop" || rFallback.HostMode != "browser" {
+		t.Fatalf("desktop fallback run modes = (%q, %q)", rFallback.ClientMode, rFallback.HostMode)
+	}
+}
+
+func TestRunPauseAndResumeAndCancelWhilePaused(t *testing.T) {
+	script := `
+import { app } from "cage:app";
+export default app(async ({ cage, log }) => {
+  log.info("before-pause");
+  await cage.sleep(80);
+  await cage.store.set("resumed", true);
+  log.info("after-pause");
+  return "done";
+});`
+	e, _, _ := newTestEngine(t, appFiles(askManifest, script))
+	installAndGrant(t, e)
+
+	r, err := e.StartRun("demo", "go", map[string]any{"email": "a@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Pause(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.Get(r.ID, 0)
+	if err != nil || !d.Paused {
+		t.Fatalf("expected paused run, got err=%v paused=%v", err, d.Paused)
+	}
+	time.Sleep(220 * time.Millisecond)
+	d, err = e.Get(r.ID, 0)
+	if err != nil || d.State != StateRunning || !d.Paused {
+		t.Fatalf("run should stay paused while suspended: err=%v state=%s paused=%v", err, d.State, d.Paused)
+	}
+	for _, entry := range d.LogLines {
+		if entry.Text == "after-pause" {
+			t.Fatalf("run progressed past sleep while paused: %+v", d.LogLines)
+		}
+	}
+	if err := e.Resume(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done, err := e.Wait(ctx, r.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.State != StateSucceeded || done.Paused {
+		t.Fatalf("expected succeeded and unpaused, got state=%s paused=%v err=%s", done.State, done.Paused, done.Error)
+	}
+
+	// Cancel while paused must exit cleanly without hanging.
+	r2, err := e.StartRun("demo", "go", map[string]any{"email": "a@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Pause(r2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Cancel(r2.ID); err != nil {
+		t.Fatal(err)
+	}
+	done2, err := e.Wait(ctx, r2.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done2.State != StateCanceled || done2.Paused {
+		t.Fatalf("expected canceled while paused, got state=%s paused=%v", done2.State, done2.Paused)
+	}
+}

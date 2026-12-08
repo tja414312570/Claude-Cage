@@ -1,5 +1,6 @@
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { translate } from "../message-catalog.mjs";
+import { nativeBridge } from "./runtime-env.mjs";
 
 const hubIDHeader = "X-Cage-Hub-ID";
 const sessionExpired = response =>
@@ -76,7 +77,7 @@ export const subscribeHubConnection = transport.subscribe;
 export async function reconnectHub() {
   // The native host can find its own Hub even if it is stopped or moved to
   // another port. Leave recovery at the current origin to normal browser tabs.
-  const bridge = window.cageNativeBridge || window.webkit?.messageHandlers?.cage;
+  const bridge = nativeBridge();
   try {
     return await hubApi("/hub");
   } catch (error) {

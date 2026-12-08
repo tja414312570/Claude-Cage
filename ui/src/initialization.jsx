@@ -49,16 +49,31 @@ export function InitializationGate({ children }) {
     if (remote) return;
     let live = true;
     setError("");
-    (async () => {
-      let next = await setupApi("/environment/initialization");
-      if (next.required && !next.managed && !next.tracked && !next.started) {
-        await setupApi("/environment/initialization", { action: "begin" });
-        // An Agent may have started while begin was in flight.
-        next = await setupApi("/environment/initialization");
-      }
-      if (live) setState(next);
-    })().catch(error => { if (live) setError(error.message); });
-    return () => { live = false; };
+    const load = () => {
+      (async () => {
+        let next = await setupApi("/environment/initialization");
+        if (next.required && !next.managed && !next.tracked && !next.started) {
+          await setupApi("/environment/initialization", { action: "begin" });
+          // An Agent may have started while begin was in flight.
+          next = await setupApi("/environment/initialization");
+        }
+        if (live) setState(next);
+      })().catch(err => { if (live) setError(err.message); });
+    };
+    const onSessionError = event => {
+      if (live) setError(event?.detail || "");
+    };
+    if (location.hash) {
+      window.addEventListener("cage-session-ready", load, { once: true });
+      window.addEventListener("cage-session-error", onSessionError, { once: true });
+    } else {
+      load();
+    }
+    return () => {
+      live = false;
+      window.removeEventListener("cage-session-ready", load);
+      window.removeEventListener("cage-session-error", onSessionError);
+    };
   }, [remote, attempt]);
   if (remote) return children;
   if (state?.managed && state.required) {

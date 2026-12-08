@@ -1,4 +1,4 @@
-import { actMcp, callMcp } from "./browser-env.ts";
+import { actMcp, callMcp, ensureInstanceInternetOpen, isNetworkErrorPage } from "./browser-env.ts";
 
 export interface AiAssistConfig {
   enabled: boolean;
@@ -198,6 +198,20 @@ export async function aiRecoverStep(params: AiRecoverParams): Promise<
     if (snap && checkReady && checkReady(snap)) {
       log.info(`${inst.name}：[AI 协助] 第 ${step} 步检查时已达成预期状态，交还脚本继续`);
       return { outcome: "recovered", snapshot: snap, stepsUsed: step - 1 };
+    }
+    if (snap && isNetworkErrorPage(snap) && step === 1) {
+      await ensureInstanceInternetOpen(cage, log, inst, "检测到网页无法打开，优先检查外网放行状态");
+      await actMcp(cage, log, "browser_key", { instance: inst.id, tab, key: "F5" }).catch(() => null);
+      await cage.sleep(2500);
+      const reloaded = await callMcp(cage, "browser_snapshot", { instance: inst.id, tab }).catch(() => null);
+      if (reloaded && checkReady && checkReady(reloaded)) {
+        log.info(`${inst.name}：外网放行并刷新后已达成预期状态，交还脚本继续`);
+        return { outcome: "recovered", snapshot: reloaded, stepsUsed: step };
+      }
+      if (reloaded && !isNetworkErrorPage(reloaded)) {
+        trace.push(`#${step}:network_restored:外网已放行并刷新页面`);
+        continue;
+      }
     }
     const shotRes = await cage.mcp.call("browser_screenshot", { instance: inst.id, tab }).catch(() => null);
     const dataUrl = extractImageDataUrl(shotRes?.images?.[0]);
