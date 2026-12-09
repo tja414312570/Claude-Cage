@@ -143,8 +143,9 @@ func IssueClientWithPolicy(ctx context.Context, root, name string, scopes []stri
 		return Client{}, "", errors.New("MCP 客户端名称需为 1 到 60 个字符")
 	}
 	var grants []string
-	if len(perms) == 0 || len(scopes) > 0 {
+	if len(scopes) == 0 && len(perms) == 0 {
 		grants = []string{"read"}
+	} else if len(scopes) > 0 {
 		for _, scope := range scopes {
 			switch scope {
 			case "read", "operate", "desktop", "guest", "mail", "vault", "admin":

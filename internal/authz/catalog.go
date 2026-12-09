@@ -196,6 +196,7 @@ var toolPermissions = map[string]string{
 	"instance_reinitialize":  "instances.delete",
 	"desktop_instance_delete": "instances.delete",
 	"mobile_remove":          "instances.delete",
+	"host_memory":            "instances.read",
 
 	// 浏览器与桌面
 	"browser_tabs":       "browser.read",
@@ -290,6 +291,11 @@ var toolPermissions = map[string]string{
 	"hub_app_menu_insert":              "apps.run",
 	"hub_app_menu_update":              "apps.run",
 	"hub_app_menu_delete":              "apps.run",
+	"app_open_window":                  "desktop.control",
+	"app_install":                      "apps.admin",
+	"app_grant":                        "apps.admin",
+	"app_enable":                       "apps.admin",
+	"app_remove":                       "apps.admin",
 	"hub_automation_save_schedule":     "automation.manage",
 	"hub_automation_save_subscription": "automation.manage",
 	"hub_automation_delete":            "automation.manage",
@@ -334,12 +340,12 @@ func ToolPermission(toolName string) string {
 
 // LegacyMCPScopePermissions maps legacy MCP scope names onto fine-grained permissions.
 var LegacyMCPScopePermissions = map[string][]string{
-	"read": {"instances.read", "proxy.read", "apps.read"},
+	"read": {"instances.read", "proxy.read"},
 	"operate": {
 		"instances.lifecycle", "instances.write",
 	},
 	"desktop": {
-		"instances.lifecycle", "browser.read", "browser.control", "desktop.view", "desktop.control",
+		"browser.read", "browser.control", "desktop.view", "desktop.control",
 	},
 	"guest": {"guest.exec", "guest.terminal"},
 	"mail":  {"mail.meta", "mail.read"},

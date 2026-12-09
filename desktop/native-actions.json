@@ -22,7 +22,10 @@
     "focusWindow",
     "importTheme",
     "notificationStatus",
+    "openAppWindow",
+    "openDirectory",
     "openNotificationSettings",
+    "pickDirectory",
     "quitNow",
     "reconnect",
     "refreshLanguage",
@@ -31,10 +34,38 @@
     "requestNotificationPermission",
     "saveBrowserDownload",
     "saveRecoveryKey",
+    "saveZipFile",
     "shareLocalProject",
     "showNotification",
+    "switchStorageRoot",
+    "topmostWindow",
     "uploadHostFiles",
     "workbenchReady"
   ],
-  "unsupported": {}
+  "unsupported": {
+    "openAppWindow": {
+      "macos": "Windows desktop shell opens Hub app pages in dedicated WebView2 windows",
+      "linux": "Windows desktop shell opens Hub app pages in dedicated WebView2 windows"
+    },
+    "openDirectory": {
+      "macos": "Windows desktop shell helper for revealing local storage folders",
+      "linux": "Windows desktop shell helper for revealing local storage folders"
+    },
+    "pickDirectory": {
+      "macos": "Windows desktop shell folder picker helper",
+      "linux": "Windows desktop shell folder picker helper"
+    },
+    "saveZipFile": {
+      "macos": "Windows desktop shell ZIP export save dialog",
+      "linux": "Windows desktop shell ZIP export save dialog"
+    },
+    "switchStorageRoot": {
+      "macos": "Storage root restart is currently wired in Windows WebView2 shell only",
+      "linux": "Storage root restart is currently wired in Windows WebView2 shell only"
+    },
+    "topmostWindow": {
+      "macos": "Always-on-top window pin is implemented in Windows shell",
+      "linux": "Always-on-top window pin is implemented in Windows shell"
+    }
+  }
 }

@@ -1,3 +1,11 @@
+---
+title: 应用中心与自动化脚本
+description: 使用 JavaScript / TypeScript 脚本在管理中心编排实例、控制浏览器、运行定时与事件触发自动化任务。
+group: 日常工作
+order: 10
+keywords: 应用中心 app runner 脚本 自动化 菜单 授权 cage.* DeepSeek
+---
+
 # 应用中心：用脚本扩展管理中心
 
 应用是用 JavaScript 或 TypeScript 写的脚本，在管理中心（`cage hub`）的“应用中心”里安装和运行。它可以找出运行中的实例，操作实例里的浏览器（打开网页、等待、点击、输入、截图），访问声明过的网站，调用 DeepSeek 等 AI 服务。

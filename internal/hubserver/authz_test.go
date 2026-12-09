@@ -3,6 +3,7 @@ package hubserver
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
@@ -86,7 +87,17 @@ func TestAuthzCatalogPendingDecideAuditAndMCPUpdate(t *testing.T) {
 		t.Fatal("pending approval never appeared")
 	}
 
-	dw := do(s, "POST", "/api/authz/decide", `{"id":"`+pendingID+`","action":"always"}`, true)
+	// App-page referer or missing X-Cage-Hub-Control must be rejected with 403.
+	appW := do(s, "POST", "/api/authz/decide", `{"id":"`+pendingID+`","action":"always"}`, true, "Referer", origin+"/api/apps/pages/demo/index.html", "X-Cage-Hub-Control", "1")
+	if appW.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for app-page referer, got %d %s", appW.Code, appW.Body.String())
+	}
+	noHdrW := do(s, "POST", "/api/authz/decide", `{"id":"`+pendingID+`","action":"always"}`, true)
+	if noHdrW.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without X-Cage-Hub-Control, got %d %s", noHdrW.Code, noHdrW.Body.String())
+	}
+
+	dw := do(s, "POST", "/api/authz/decide", `{"id":"`+pendingID+`","action":"always"}`, true, "X-Cage-Hub-Control", "1")
 	if dw.Code != 200 {
 		t.Fatalf("decide: %d %s", dw.Code, dw.Body.String())
 	}

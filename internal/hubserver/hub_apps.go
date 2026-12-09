@@ -452,7 +452,7 @@ func (s *Server) appRunAnswer(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Value string `json:"value"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&in); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&in); err != nil {
 		requestError(w, errors.New("回答无效"))
 		return
 	}
@@ -546,7 +546,7 @@ func (s *Server) appMenuWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in apps.MenuWrite
-	if !readJSON(w, r, &in, 1<<20) {
+	if !readJSON(w, r, &in, 8<<20) {
 		return
 	}
 	d, err := e.WriteMenuRecords(r.PathValue("app"), r.PathValue("menu"), in)
@@ -691,7 +691,8 @@ func (s *Server) appPage(w http.ResponseWriter, r *http.Request) {
 		mime = "image/webp"
 	}
 	w.Header().Set("Content-Type", mime)
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'")
 	http.ServeContent(w, r, "", fileModTime(f), f)
 }
 

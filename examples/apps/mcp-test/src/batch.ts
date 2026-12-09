@@ -271,6 +271,7 @@ export interface RunRollingBatchOptions {
   backoffMs?: number[];
   startInstance: (inst: any) => Promise<void>;
   stopInstance: (inst: any) => Promise<void>;
+  queryHostMemory?: () => Promise<{ guest_gib?: number; min_guest_gib?: number; budget_known?: boolean } | null>;
   runSlot: (inst: any, ctx: { slotIndex: number; instanceSlot: number; batchTotal: number; startedByUs: boolean }) => Promise<any>;
   onProgress?: (msg: string) => void;
   log?: { info: (m: string) => void; warn: (m: string) => void };
@@ -287,6 +288,7 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
     backoffMs,
     startInstance,
     stopInstance,
+    queryHostMemory,
     runSlot,
     onProgress,
     log,
@@ -396,13 +398,15 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
     const queue = [...initialQueue];
     const activeRemainingByInst = new Map<string, number>();
 
+    type PrewarmResult = { ok: boolean; error?: any };
     type PrewarmEntry = {
       cand: BatchCandidate;
       maxSlots: number;
       isTransfer?: boolean;
-      promise: Promise<boolean>;
+      promise: Promise<PrewarmResult>;
     };
-    let prewarm: PrewarmEntry | null = null;
+    const prewarmPool: PrewarmEntry[] = [];
+    let prewarmCheckInFlight = false;
 
     const tryClaimTransferCandidate = (): { cand: BatchCandidate; maxSlots: number; isTransfer: true } | null => {
       if (badIPPolicy !== "transfer" || badInstanceIds.size === 0) return null;
@@ -475,55 +479,75 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
       return effectiveTarget - succeeded - inFlight - potentialOnActive;
     };
 
-    const maybeSchedulePrewarm = () => {
-      if (workerCount < 2 || cfg.instanceMode === "running_only" || prewarm) return;
-      if (extraSlotsNeeded() <= 0 || queue.length === 0) return;
-      const nextIdx = queue.findIndex(item =>
-        item.maxSlots > 0
-        && !runningNowByInst.get(item.cand.instance.id)
-        && isHealthyCandidate(item.cand),
-      );
-      if (nextIdx < 0) return;
-      const [item] = queue.splice(nextIdx, 1);
-      const { cand, maxSlots, isTransfer } = item;
-      const instName = String(cand.instance.name || cand.instance.id);
-      busyInstanceIds.add(cand.instance.id);
-      reserveIPSlot(ipOf(cand.instance));
-      log?.info(`预开机调度：任务执行中，提前并行启动下一台实例“${instName}”…`);
-      const promise = startInstanceWithMemoryRetry({
-        inst: cand.instance,
-        startInstance,
-        waitPendingStops,
-        sleep,
-        backoffMs,
-        log,
-      })
-        .then(() => {
-          startedInstances += 1;
-          runningNowByInst.set(cand.instance.id, true);
-          return true;
-        })
-        .catch((err: any) => {
-          log?.warn(`预启动实例“${instName}”失败：${err?.message || err}`);
-          if (classifyFault(err) === "transient_host") {
-            transientRetryNeeded = true;
-            transientInstIds.add(cand.instance.id);
+    const maybeSchedulePrewarm = async () => {
+      if (cfg.instanceMode === "running_only" || prewarmCheckInFlight) return;
+      if (pendingStops.size > 0) return;
+      if (extraSlotsNeeded() <= prewarmPool.length || prewarmPool.length >= Math.min(workerCount, queue.length) || queue.length === 0) return;
+      prewarmCheckInFlight = true;
+      try {
+        while (
+          pendingStops.size === 0
+          && extraSlotsNeeded() > prewarmPool.length
+          && prewarmPool.length < Math.min(workerCount, queue.length)
+          && queue.length > 0
+        ) {
+          if (queryHostMemory) {
+            const mem = await queryHostMemory().catch(() => null);
+            if (mem && mem.budget_known !== false && typeof mem.guest_gib === "number") {
+              const minPerVm = Math.max(1, Number(mem.min_guest_gib || 2));
+              if (Math.floor(mem.guest_gib / minPerVm) < 1) break;
+            }
           }
-          return false;
-        });
-      prewarm = { cand, maxSlots, isTransfer, promise };
+          const nextIdx = queue.findIndex(item =>
+            item.maxSlots > 0
+            && !runningNowByInst.get(item.cand.instance.id)
+            && isHealthyCandidate(item.cand),
+          );
+          if (nextIdx < 0) break;
+          const [item] = queue.splice(nextIdx, 1);
+          const { cand, maxSlots, isTransfer } = item;
+          const instName = String(cand.instance.name || cand.instance.id);
+          busyInstanceIds.add(cand.instance.id);
+          reserveIPSlot(ipOf(cand.instance));
+          log?.info(`预开机调度：任务执行中，提前并行启动下一台实例“${instName}”…`);
+          const promise = startInstanceWithMemoryRetry({
+            inst: cand.instance,
+            startInstance,
+            waitPendingStops,
+            sleep,
+            backoffMs,
+            log,
+          })
+            .then(() => {
+              startedInstances += 1;
+              runningNowByInst.set(cand.instance.id, true);
+              return { ok: true } as PrewarmResult;
+            })
+            .catch((err: any) => {
+              log?.warn(`预启动实例“${instName}”失败：${err?.message || err}`);
+              if (classifyFault(err) === "transient_host") {
+                transientRetryNeeded = true;
+                transientInstIds.add(cand.instance.id);
+              }
+              return { ok: false, error: err } as PrewarmResult;
+            });
+          prewarmPool.push({ cand, maxSlots, isTransfer, promise });
+          if (!queryHostMemory) break;
+        }
+      } finally {
+        prewarmCheckInFlight = false;
+      }
     };
 
     const claimCandidate = async (): Promise<{
       cand: BatchCandidate;
       maxSlots: number;
       isTransfer?: boolean;
-      prewarmedPromise: Promise<boolean> | null;
+      prewarmedPromise: Promise<PrewarmResult> | null;
     } | null> => {
       if (succeeded + inFlight >= effectiveTarget) return null;
-      if (prewarm) {
-        const taken = prewarm;
-        prewarm = null;
+      if (prewarmPool.length > 0) {
+        const taken = prewarmPool.shift()!;
         inFlight += 1;
         return { cand: taken.cand, maxSlots: taken.maxSlots, isTransfer: taken.isTransfer, prewarmedPromise: taken.promise };
       }
@@ -551,6 +575,7 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
         .then(() => {
           busyInstanceIds.delete(inst.id);
           pendingStops.delete(p);
+          void maybeSchedulePrewarm();
         });
       pendingStops.add(p);
     };
@@ -570,7 +595,6 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
         let usedOnInstance = 0;
         let deferBusyReleaseToAsyncStop = false;
         activeRemainingByInst.set(inst.id, Math.max(0, maxSlots - 1));
-        maybeSchedulePrewarm();
 
         if (isTransfer) {
           log?.info(`坏 IP 转移补跑：分配剩余配额到健康实例“${instName}”${instIP ? `（出口 ${instIP}，近${cfg.ipQuotaWindowHours || 24}h 已用 ${recentOkForIP(instIP)}/${maxQuota || "不限"}）` : ""}…`);
@@ -579,7 +603,7 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
         try {
           if (prewarmedPromise) {
             const booted = await prewarmedPromise;
-            if (!booted) throw new Error(`预启动实例“${instName}”失败`);
+            if (!booted.ok) throw (booted.error || new Error(`预启动实例“${instName}”失败`));
             startedByUs = true;
           } else if (!wasRunning) {
             log?.info(`实例“${instName}”当前未运行，自动启动…`);
@@ -603,7 +627,7 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
             nextSlotNumber += 1;
             const slotIndex = nextSlotNumber;
             updateProgress();
-            maybeSchedulePrewarm();
+            void maybeSchedulePrewarm();
             try {
               const value = await runSlot(inst, {
                 slotIndex,
@@ -611,21 +635,35 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
                 batchTotal: cfg.targetCount,
                 startedByUs,
               });
-              succeeded += 1;
-              succeededByInst.set(inst.id, (succeededByInst.get(inst.id) || 0) + 1);
               releaseIPSlot(instIP);
               inFlight -= 1;
               reserved = false;
-              await recordUsage(inst, instIP, true);
-              rows.push({
-                slot: slotIndex,
-                instance_id: inst.id,
-                instance: instName,
-                ...(instIP ? { exit_ip: instIP } : {}),
-                ok: true,
-                started_instance: startedByUs,
-                value,
-              });
+              if (value?.skipped) {
+                failed += 1;
+                rows.push({
+                  slot: slotIndex,
+                  instance_id: inst.id,
+                  instance: instName,
+                  ...(instIP ? { exit_ip: instIP } : {}),
+                  ok: false,
+                  started_instance: startedByUs,
+                  error: value?.action === "deleted" ? "用户选择删除该账号" : "用户选择跳过该账号",
+                  value,
+                });
+              } else {
+                succeeded += 1;
+                succeededByInst.set(inst.id, (succeededByInst.get(inst.id) || 0) + 1);
+                await recordUsage(inst, instIP, true);
+                rows.push({
+                  slot: slotIndex,
+                  instance_id: inst.id,
+                  instance: instName,
+                  ...(instIP ? { exit_ip: instIP } : {}),
+                  ok: true,
+                  started_instance: startedByUs,
+                  value,
+                });
+              }
             } catch (err: any) {
               failed += 1;
               releaseIPSlot(instIP);
@@ -707,25 +745,8 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
         } finally {
           activeRemainingByInst.delete(inst.id);
           if (startedByUs && cfg.stopWhenDone && cfg.instanceMode !== "running_only") {
-            if (workerCount === 1) {
-              log?.info(`实例“${instName}”任务已结束，停机释放资源…`);
-              await stopInstance(inst)
-                .then(() => {
-                  stoppedInstances += 1;
-                  runningNowByInst.set(inst.id, false);
-                  for (const row of rows) {
-                    if (row.instance_id === inst.id && row.started_instance) {
-                      row.stopped_instance = true;
-                    }
-                  }
-                })
-                .catch((stopErr: any) => {
-                  log?.warn(`停止实例“${instName}”失败：${stopErr?.message || stopErr}`);
-                });
-            } else {
-              deferBusyReleaseToAsyncStop = true;
-              releaseStopAsync(inst, instName);
-            }
+            deferBusyReleaseToAsyncStop = true;
+            releaseStopAsync(inst, instName);
           }
           if (!deferBusyReleaseToAsyncStop) {
             busyInstanceIds.delete(inst.id);
@@ -736,13 +757,12 @@ export async function runRollingBatch(opts: RunRollingBatchOptions): Promise<Bat
     });
 
     await Promise.all(workers);
-    if (prewarm) {
-      const unused = prewarm as PrewarmEntry;
-      prewarm = null;
+    while (prewarmPool.length > 0) {
+      const unused = prewarmPool.shift()!;
       const unusedIP = ipOf(unused.cand.instance);
       releaseIPSlot(unusedIP);
       const booted = await unused.promise;
-      if (booted && cfg.stopWhenDone && cfg.instanceMode !== "running_only") {
+      if (booted.ok && cfg.stopWhenDone && cfg.instanceMode !== "running_only") {
         await stopInstance(unused.cand.instance)
           .then(() => {
             stoppedInstances += 1;

@@ -6,6 +6,8 @@ import {
   isGuestLocalURL,
   canonicalExitPolicy,
   isSafetyCheckMessage,
+  classifyNetworkClosureReason,
+  describeNetworkClosure,
 } from "./safety-state.mjs";
 
 test("check failures and incomplete evidence link to the checklist without tagging unrelated errors", () => {
@@ -79,4 +81,32 @@ test("offline browser previews allow guest loopback only", () => {
   assert.equal(isGuestLocalURL("https://localhost.attacker.example"), false);
   assert.equal(isGuestLocalURL("http://192.168.5.2:17777"), false);
   assert.equal(isGuestLocalURL("https://example.com"), false);
+});
+
+test("describeNetworkClosure classifies paused, proxy failures, policy mismatch, and backend summaries", () => {
+  const paused = describeNetworkClosure({
+    network_paused: true,
+    safety: { gate: { mode: "closed", reason: "手动暂停" } },
+  });
+  assert.equal(paused.category, "manual_paused");
+  assert.equal(paused.summary, "外网已手动暂停");
+
+  const backend = describeNetworkClosure({
+    network_interruption: {
+      category: "proxy_unreachable",
+      summary: "当前代理节点无响应或连接中断",
+      suggested_action: "切换节点",
+      reason: "宿主出口采样失败：EOF",
+      last_error: "终端检测通道 HTTP 503",
+      recovery_status: "自动重检将在 12 秒后尝试",
+    },
+  });
+  assert.equal(backend.category, "proxy_unreachable");
+  assert.equal(backend.summary, "当前代理节点无响应或连接中断");
+  assert.equal(backend.suggestedAction, "切换节点");
+  assert.equal(backend.recoveryText, "自动重检将在 12 秒后尝试");
+  assert.ok(backend.detail.includes("EOF") && backend.detail.includes("503"));
+
+  const policy = classifyNetworkClosureReason("当前出口不符合已保存规则", "", false);
+  assert.equal(policy.category, "exit_policy_mismatch");
 });

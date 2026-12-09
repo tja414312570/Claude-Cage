@@ -127,6 +127,13 @@ export async function cleanInstanceEnvironment(cage: any, log: any, inst: any): 
         await callMcp(cage, "browser_close", { instance: inst.id, tab: extra.id }).catch(() => null);
       }
       await callMcp(cage, "browser_navigate", { instance: inst.id, tab: primaryId, url: "about:blank" }).catch(() => null);
+      for (let w = 0; w < 5; w++) {
+        await cage.sleep(250);
+        const cur = await callMcp(cage, "browser_tabs", { instance: inst.id }).catch(() => null);
+        const primary = ((cur?.tabs || []) as any[]).find((t: any) => t.id === primaryId);
+        if (primary?.url === "about:blank") break;
+      }
+      await cage.sleep(250);
     }
 
     const r = await callMcp(cage, "cage_call", {

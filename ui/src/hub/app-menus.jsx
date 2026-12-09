@@ -266,7 +266,10 @@ function compareRecords(a, b, col, order) {
 }
 
 function escapeCSVCell(value) {
-  const s = value === undefined || value === null ? "" : String(value);
+  let s = value === undefined || value === null ? "" : String(value);
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = "'" + s;
+  }
   return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, "\"\"")}"` : s;
 }
 
@@ -294,8 +297,16 @@ function exportRowsCSV(filename, columns, rows) {
   downloadBlob(filename, new Blob([csv], { type: "text/csv;charset=utf-8" }));
 }
 
-function exportRowsJSON(filename, rows) {
-  const records = rows.map(({ record }) => record);
+function exportRowsJSON(filename, columns, rows) {
+  const secretKeys = new Set((columns || []).filter(c => c.secret).map(c => c.key));
+  const records = rows.map(({ record }) => {
+    if (secretKeys.size === 0) return record;
+    const cleaned = {};
+    for (const [key, val] of Object.entries(record || {})) {
+      if (!secretKeys.has(key)) cleaned[key] = val;
+    }
+    return cleaned;
+  });
   const json = JSON.stringify(records, null, 2) + "\n";
   downloadBlob(filename, new Blob([json], { type: "application/json;charset=utf-8" }));
 }
@@ -449,7 +460,7 @@ function parseFileImportText(rawText, columns, fileName = "", tr = s => s) {
   return { items, errorKey: "" };
 }
 
-function DetailDrawer({ columns, primaryColumn, record, locked, busy, deleting, onAskDelete, onCancelDelete, onConfirmDelete, onEdit, onClose }) {
+function DetailDrawer({ columns, primaryColumn, record, locked, busy, deleting, rowActions = [], onRunRowAction, onAskDelete, onCancelDelete, onConfirmDelete, onEdit, onClose }) {
   const tr = useTranslation();
   const fields = useMemo(() => detailFields(columns, record), [columns, record]);
   const populated = useMemo(() => fields.filter(f => !isEmpty(f.value)), [fields]);
@@ -474,6 +485,18 @@ function DetailDrawer({ columns, primaryColumn, record, locked, busy, deleting, 
             {primaryColumn && !isEmpty(record[primaryColumn.key]) && <CopyButton value={primaryText} label={tr("复制")} />}
           </div>
           <div className="app-menu-drawer-head-actions">
+            {rowActions.map(action => (
+              <button
+                key={action.id}
+                type="button"
+                className="quiet-button"
+                disabled={locked}
+                onClick={() => onRunRowAction?.(action, record)}
+              >
+                <ActionIcon name={action.icon} />
+                {tr(action.title)}
+              </button>
+            ))}
             <button type="button" className="quiet-button" disabled={locked} onClick={onEdit}><Pencil size={13} />{tr("编辑")}</button>
             <button type="button" className="icon-button hub-delete" disabled={locked} aria-label={tr("删除")} title={tr("删除")} onClick={onAskDelete}><Trash2 size={15} /></button>
             <button type="button" className="icon-button" disabled={busy} aria-label={tr("关闭")} title={tr("关闭")} onClick={onClose}><X size={18} /></button>
@@ -1237,7 +1260,7 @@ export function AppMenuPage({ app, menu, active = true }) {
                       <Copy size={14} />{tr("复制账号")}
                     </button>
                   )}
-                  <button type="button" className="quiet-button" disabled={locked} onClick={() => exportRowsJSON(`${app}-${menu}.json`, exportTargetRows)}>
+                  <button type="button" className="quiet-button" disabled={locked} onClick={() => exportRowsJSON(`${app}-${menu}.json`, data.view.columns, exportTargetRows)}>
                     <FileJson size={14} />{tr("导出 JSON")}
                   </button>
                   <button type="button" className="quiet-button" disabled={locked} onClick={() => exportRowsCSV(`${app}-${menu}.csv`, visible, exportTargetRows)}>
@@ -1284,7 +1307,7 @@ export function AppMenuPage({ app, menu, active = true }) {
               )}
             </div>
             <div className="app-menu-control-right">
-              <button type="button" className="quiet-button" disabled={exportTargetRows.length === 0} onClick={() => exportRowsJSON(`${app}-${menu}.json`, exportTargetRows)}>
+              <button type="button" className="quiet-button" disabled={exportTargetRows.length === 0} onClick={() => exportRowsJSON(`${app}-${menu}.json`, data.view.columns, exportTargetRows)}>
                 <FileJson size={14} />{tr("导出 JSON")}
               </button>
               <button type="button" className="quiet-button" disabled={exportTargetRows.length === 0} onClick={() => exportRowsCSV(`${app}-${menu}.csv`, visible, exportTargetRows)}>
@@ -1380,6 +1403,15 @@ export function AppMenuPage({ app, menu, active = true }) {
           locked={locked}
           busy={busy}
           deleting={Boolean(drawer.deleting)}
+          rowActions={batchActions}
+          onRunRowAction={(action, rec) => {
+            const initialValues = {};
+            if (action.selection_input && action.selection_field && !isEmpty(rec?.[action.selection_field])) {
+              initialValues[action.selection_input] = [String(rec[action.selection_field])];
+            }
+            setDrawer(null);
+            setActionModal({ action, initialValues });
+          }}
           onAskDelete={() => setDrawer(cur => (cur ? { ...cur, deleting: true } : cur))}
           onCancelDelete={() => setDrawer(cur => (cur ? { ...cur, deleting: false } : cur))}
           onConfirmDelete={() => removeOne(drawer.index)}

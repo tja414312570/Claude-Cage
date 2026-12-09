@@ -1,5 +1,7 @@
 import { app } from "cage:app";
-import { AiAssistConfig, aiRecoverStep } from "./ai-assist.ts";
+import { type AiAssistConfig, AiFatalError, AiPermissionManager, aiRecoverStep } from "./ai-assist.ts";
+import { buildTaskContext, createAccountAppTools, createEscalateToUserHandler, createToolAuthorizer } from "./ai-app-tools.ts";
+import { HandoffStepSignal, RecordAndSkipSignal, UserChoiceSignal, pickRandomNickname } from "./claude-login.ts";
 import {
   cleanInstanceEnvironment,
   createProtonEmailVerifier,
@@ -17,8 +19,18 @@ import {
   planCandidates,
   runRollingBatch,
 } from "./batch.ts";
-import { pruneIPUsageHistory, summarizeIPUsage, type IPUsageRecord } from "./scheduler.ts";
+import { classifyFault, pruneIPUsageHistory, summarizeIPUsage, type IPUsageRecord } from "./scheduler.ts";
+import { deleteAccountSession, exportSiteSession, saveAccountSession } from "./session-store.ts";
 import { derive, testKeys } from "./tester.ts";
+
+const REGISTER_PIPELINE_STEPS = [
+  "proton_signup",
+  "proton_recovery",
+  "claude_login",
+  "claude_onboarding",
+  "extract_session_key",
+  "test_keys",
+];
 
 // MCP 功能测试 drives Cage only through its MCP server (cage.mcp), the way an
 // external AI tool does.
@@ -315,8 +327,14 @@ export default app(async ({ inputs, cage, log }: any) => {
   const aiCfg: AiAssistConfig = {
     enabled: inputs?.ai_assist !== undefined ? Boolean(inputs.ai_assist) : true,
     provider: String(inputs?.ai_provider || "").trim() || undefined,
-    maxSteps: 5,
+    maxSteps: 6,
   };
+  const aiUserPrompt = String(inputs?.ai_user_prompt || "").trim() || undefined;
+  const aiPermissionManager = new AiPermissionManager({
+    cage,
+    log,
+    onPrompt: createToolAuthorizer({ cage, humanLock: sharedHumanLock, label: "批量注册" }),
+  });
 
   const withStoreLock = createStoreQueue();
   const usedArtifactNames = new Map<string, number>();
@@ -387,25 +405,21 @@ export default app(async ({ inputs, cage, log }: any) => {
     log,
     onProgress: msg => cage.status(msg),
     startInstance: async inst => {
-      await call(cage, "instance_start", { instance: inst.id }, 300);
+      await call(cage, "instance_start", { instance: inst.id }, 600);
     },
     stopInstance: async inst => {
       await call(cage, "instance_close", { instance: inst.id }, 30).catch(() => null);
       await call(cage, "instance_stop", { instance: inst.id }, 120);
     },
+    queryHostMemory: () => call(cage, "host_memory", {}).catch(() => null),
     runSlot: async (inst, ctx) => {
-      try {
-      const row: any = { slot: ctx.slotIndex, instance_slot: ctx.instanceSlot, instance: inst.name, id: inst.id, proxy: inst.proxy_name || inst.proxy };
-      if (alwaysShowWindow && cage?.app?.host_mode !== "browser") {
-        await call(cage, "instance_open", { instance: inst.id }).catch(() => null);
-        await cage.sleep(2000);
-        await call(cage, "instance_arrange", { instance: inst.id, center: true, topmost: true }).catch(() => null);
-      }
-
+      let generated: { username: string; password: string } | null = null;
+      let known: any = null;
       const loadAccounts = () => withStoreLock(async () => ((await cage.store.get("accounts")) || []) as any[]);
       const pickAccountLocked = (saved: any[], targetUsername?: string) => {
         if (targetUsername) {
-          return saved.filter((r: any) => r.instance_id === inst.id && r.username === targetUsername).pop();
+          return saved.filter((r: any) => r.instance_id === inst.id && r.username === targetUsername).pop()
+            || saved.filter((r: any) => String(r.username || "").toLowerCase() === targetUsername.toLowerCase()).pop();
         }
         return saved.filter((r: any) => r.instance_id === inst.id).pop();
       };
@@ -420,8 +434,48 @@ export default app(async ({ inputs, cage, log }: any) => {
           }
           return { acc, total: saved.length };
         });
+      const deleteAccount = (targetUsername: string, reason = "用户决策删除") =>
+        withStoreLock(async () => {
+          const saved: any[] = (await cage.store.get("accounts")) || [];
+          const removed = saved.filter(
+            (r: any) => String(r.username || "").toLowerCase() === targetUsername.toLowerCase(),
+          );
+          const filtered = saved.filter(
+            (r: any) => String(r.username || "").toLowerCase() !== targetUsername.toLowerCase(),
+          );
+          await cage.store.set("accounts", filtered);
+          const deletedList: any[] = (await cage.store.get("deleted_accounts")) || [];
+          const now = new Date().toISOString();
+          if (removed.length > 0) {
+            for (const item of removed) {
+              deletedList.push({
+                ...item,
+                deleted_at: now,
+                deleted_reason: reason,
+                deleted_from_action: "test",
+              });
+            }
+          } else {
+            deletedList.push({
+              username: targetUsername,
+              instance: inst.name,
+              instance_id: inst.id,
+              deleted_at: now,
+              deleted_reason: reason,
+              deleted_from_action: "test",
+            });
+          }
+          await cage.store.set("deleted_accounts", deletedList);
+        }).then(() => deleteAccountSession(cage, withStoreLock, targetUsername));
 
-      let known: any = null;
+      try {
+      const row: any = { slot: ctx.slotIndex, instance_slot: ctx.instanceSlot, instance: inst.name, id: inst.id, proxy: inst.proxy_name || inst.proxy };
+      if (alwaysShowWindow && cage?.app?.host_mode !== "browser") {
+        await call(cage, "instance_open", { instance: inst.id }).catch(() => null);
+        await cage.sleep(2000);
+        await call(cage, "instance_arrange", { instance: inst.id, center: true, topmost: true }).catch(() => null);
+      }
+
       if (cfg.flowMode === "claude_only") {
         const saved = await loadAccounts();
         known = saved.filter((r: any) => r.instance_id === inst.id && !r.claude_session_key && (r.recovery_email || r.password)).pop();
@@ -542,7 +596,6 @@ export default app(async ({ inputs, cage, log }: any) => {
 
     // 5. Generate the strings, save them with the exit IP on this computer,
     //    and type string 1 into the username box.
-    let generated: { username: string; password: string } | null = null;
     // A sign-up that already passed the verification (an earlier run) is
     // finished from the recovery-phrase page; steps 5-8 would start it over.
     const landing = await call(cage, "browser_snapshot", { instance: inst.id, tab: row.signup?.tab || tab }).catch(() => null);
@@ -1143,6 +1196,12 @@ export default app(async ({ inputs, cage, log }: any) => {
       row.recoveryEmail = { email: accountRecoveryEmail, verified, status, mail: { subject: mail.subject, date: mail.date }, page: v ? { url: (v.url || "").split("?")[0], title: v.title, text: headline } : null };
       if (!verified) log.warn(`${inst.name}：邮箱验证页没有显示“已验证”，请查看截图`);
       else log.info(`${inst.name}：密保邮箱 ${accountRecoveryEmail} 已验证`);
+      const pBundle = await exportSiteSession(cage, log, inst, M.tab, "proton");
+      if (pBundle) {
+        await saveAccountSession(cage, withStoreLock, activeUsername, "proton", pBundle).catch((e: any) =>
+          log?.warn?.(`${inst.name}：保存 Proton 会话快照失败（不影响继续）：${e?.message || e}`),
+        );
+      }
     }));
 
     const targetUsername = generated?.username || known?.username;
@@ -1166,8 +1225,22 @@ export default app(async ({ inputs, cage, log }: any) => {
       return row;
     }
 
-    // 14. claude.ai in the second web tab, signed in with the Proton address.
-    await cage.step(`${inst.name}：用 Proton 邮箱登录 claude.ai`, async () => {
+    let mainStepIdx = 0;
+    let mainHandoffCount = 0;
+    let mainHandoffSub: "claude_onboarding" | "extract_session_key" | "" = "";
+    const resolveMainStep = (target: string): { idx: number; sub?: "claude_onboarding" | "extract_session_key" | "" } => {
+      const s = String(target || "").trim();
+      if (s === "claude_login") return { idx: 0, sub: "" };
+      if (s === "claude_onboarding") return { idx: 1, sub: "claude_onboarding" };
+      if (s === "extract_session_key") return { idx: 1, sub: "extract_session_key" };
+      if (s === "test_keys" || s === "verify_session_key" || s === "session_key") return { idx: 1, sub: "extract_session_key" };
+      return { idx: 0, sub: "" };
+    };
+    while (mainStepIdx < 2) {
+      try {
+        if (mainStepIdx === 0) {
+          // 14. claude.ai in the second web tab, signed in with the Proton address.
+          await cage.step(`${inst.name}：用 Proton 邮箱登录 claude.ai`, async () => {
       if (!row.recoveryEmail?.verified) throw new Error("密保邮箱还没有确认绑定成功，不打开 claude.ai");
       const mailTab = row.mail?.tab || row.signup?.tab || tab;
       const P = { instance: inst.id, tab: mailTab };
@@ -1234,19 +1307,27 @@ export default app(async ({ inputs, cage, log }: any) => {
           errorText: `等不到${what}`,
           checkReady: ready,
           cfg: aiCfg,
-          onEscalateToUser: info =>
-            sharedHumanLock(async () => {
-              cage.status(`${inst.name} 等待你决定下一步：${info.reason}`);
-              const chosen = await cage
-                .ask({
-                  title: `${inst.name} · AI 异常诊断建议`,
-                  message: `${info.reason}\n\n请从以下 AI 建议中选择如何处理：`,
-                  options: info.options,
-                })
-                .catch(() => "pause");
-              cage.status("");
-              return String(chosen || "pause");
-            }),
+          userPrompt: aiUserPrompt,
+          permissionManager: aiPermissionManager,
+          taskContext: buildTaskContext({
+            action: "register-batch",
+            stepName: what,
+            pipelineSteps: REGISTER_PIPELINE_STEPS,
+            currentStep: what,
+            account: row,
+            username: generated?.username || known?.username || "",
+            tabs: { proton: row.mail?.tab || row.signup?.tab, claude: ctab, active: ctab },
+          }),
+          appTools: createAccountAppTools({
+            cage,
+            log,
+            inst,
+            defaultTab: ctab,
+            username: generated?.username || known?.username || "",
+            getAccount: async () => (await loadAccounts()).pop() || row,
+            deleteAccount: reason => deleteAccount(generated?.username || known?.username || "", reason),
+          }),
+          onEscalateToUser: createEscalateToUserHandler({ cage, humanLock: sharedHumanLock, label: inst.name }),
         });
         if (rec.outcome === "need_human") {
           row.claude.checks.push(await awaitVerification(cage, log, inst, ctab, "claude.ai", q => !ready(q)));
@@ -1254,7 +1335,13 @@ export default app(async ({ inputs, cage, log }: any) => {
           return (await csnap()) || rec.snapshot;
         }
         if (rec.outcome === "user_choice") {
-          throw new Error(`用户选择结束当前账号流程：${rec.choice}（${rec.reason}）`);
+          throw new UserChoiceSignal(rec.choice, rec.reason);
+        }
+        if (rec.outcome === "handoff_step") {
+          throw new HandoffStepSignal(rec.resumeAtStep, rec.statePatch, rec.reason);
+        }
+        if (rec.outcome === "record_and_skip") {
+          throw new RecordAndSkipSignal(rec);
         }
         return rec.snapshot;
       };
@@ -1425,33 +1512,41 @@ export default app(async ({ inputs, cage, log }: any) => {
         acc.claude = { signed_in_at: new Date().toISOString(), page: row.claude.page };
       });
     });
+          mainStepIdx = 1;
+          continue;
+        }
 
-    // 15. Finish claude.ai's account page, read the Claude Session Key, keep it
-    //     with the Proton sign-up data and show everything in the window.
-    await cage.step(`${inst.name}：创建 Claude 账户并获取 Session Key`, async () => {
-      if (!row.claude?.signedIn) throw new Error("claude.ai 还没有登录");
-      const C = { instance: inst.id, tab: row.claude.tab };
-      const csnap = () => call(cage, "browser_snapshot", C).catch(() => null);
-      const headOf = (p: any) => (p?.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean).slice(0, 6).join(" / ");
-      const shotC = async (name: string) => {
-        const shot = await cage.mcp.call("browser_screenshot", C);
-        if (shot.images?.[0]) await saveArtifact(`${name}-${inst.name}.jpg`, shot.images[0]);
-      };
-      await act(cage, log, "browser_activate", C);
-      let p: any = await csnap();
+        if (mainStepIdx === 1) {
+          const curSub = mainHandoffSub;
+          mainHandoffSub = "";
+          // 15. Finish claude.ai's account page, read the Claude Session Key, keep it
+          //     with the Proton sign-up data and show everything in the window.
+          await cage.step(`${inst.name}：创建 Claude 账户并获取 Session Key`, async () => {
+            if (!row.claude?.signedIn && curSub !== "extract_session_key" && curSub !== "claude_onboarding") {
+              throw new Error("claude.ai 还没有登录");
+            }
+            const C = { instance: inst.id, tab: row.claude.tab };
+            const csnap = () => call(cage, "browser_snapshot", C).catch(() => null);
+            const headOf = (p: any) => (p?.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean).slice(0, 6).join(" / ");
+            const shotC = async (name: string) => {
+              const shot = await cage.mcp.call("browser_screenshot", C);
+              if (shot.images?.[0]) await saveArtifact(`${name}-${inst.name}.jpg`, shot.images[0]);
+            };
+            await act(cage, log, "browser_activate", C);
+            let p: any = await csnap();
 
-      // claude.ai's first pages, one round per page: terms (tick every box,
-      // アカウントを作成), plan (the free one), then whatever else it asks,
-      // until the chat box shows. Human checks go to the person.
-      const btnOf = (q: any, re: RegExp) => (q?.elements || []).find((e: any) => (e.tag === "button" || e.type === "button" || e.type === "submit") && re.test(e.label || ""));
-      // The chat box: a contenteditable element (or textarea) named for the
-      // prompt; the snapshot lists it with its aria-label or placeholder.
-      const composer = (q: any) => (q?.elements || []).find((e: any) =>
-        !["a", "button", "input"].includes(e.tag) && e.type !== "button" &&
-        /話しかけ|プロンプト|prompt|How can I help|返信|Reply|聞いて|メッセージを|message|输入|Write/i.test(e.label || ""));
-      const pages: string[] = [];
-      let lastShape = "", same = 0;
-      for (let round = 0; ; round++) {
+            // claude.ai's first pages, one round per page: terms (tick every box,
+            // アカウントを作成), plan (the free one), then whatever else it asks,
+            // until the chat box shows. Human checks go to the person.
+            const btnOf = (q: any, re: RegExp) => (q?.elements || []).find((e: any) => (e.tag === "button" || e.type === "button" || e.type === "submit") && re.test(e.label || ""));
+            // The chat box: a contenteditable element (or textarea) named for the
+            // prompt; the snapshot lists it with its aria-label or placeholder.
+            const composer = (q: any) => (q?.elements || []).find((e: any) =>
+              !["a", "button", "input"].includes(e.tag) && e.type !== "button" &&
+              /話しかけ|プロンプト|prompt|How can I help|返信|Reply|聞いて|メッセージを|message|输入|Write/i.test(e.label || ""));
+            const pages: string[] = [];
+            let lastShape = "", same = 0;
+            for (let round = 0; curSub !== "extract_session_key"; round++) {
         if (round >= 40) throw new Error(`claude.ai 的引导页没有走完：${pages.join(" → ")}；当前：${headOf(p)}`);
         await cage.sleep(round ? 1500 : 0);
         p = (await csnap()) || p;
@@ -1515,7 +1610,7 @@ export default app(async ({ inputs, cage, log }: any) => {
           const name = (p.elements || []).find((e: any) => (e.tag === "input" || e.tag === "textarea") && !e.secret && e.type !== "checkbox" && !e.value);
           if (name) {
             const saved = await loadAccounts();
-            const nick = saved.filter((r: any) => `${r.username}@proton.me` === row.claude.address).pop()?.nickname || "Leo";
+            const nick = pickRandomNickname(cage, saved.filter((r: any) => `${r.username}@proton.me` === row.claude.address).pop()?.nickname);
             await act(cage, log, "browser_click", { ...C, x: name.x, y: name.y });
             await act(cage, log, "browser_type", { ...C, text: nick });
             log.info(`${inst.name}：引导页“${headOf(p).slice(0, 40)}”：填入 ${nick}`);
@@ -1527,7 +1622,7 @@ export default app(async ({ inputs, cage, log }: any) => {
         } else if (askName && !askName.value) {
           // "お名前を教えてください": its 続ける appears once a name is typed.
           const saved = await loadAccounts();
-          const nick = saved.filter((r: any) => `${r.username}@proton.me` === row.claude.address).pop()?.nickname || "Leo";
+          const nick = pickRandomNickname(cage, saved.filter((r: any) => `${r.username}@proton.me` === row.claude.address).pop()?.nickname);
           await act(cage, log, "browser_click", { ...C, x: askName.x, y: askName.y });
           await act(cage, log, "browser_type", { ...C, text: nick });
           log.info(`${inst.name}：引导页“${headOf(p).slice(0, 30)}”：填入昵称 ${nick}`);
@@ -1610,6 +1705,13 @@ export default app(async ({ inputs, cage, log }: any) => {
           acc.claude_exit_ip = usedIP;
         }
         acc.last_ip_used_at = new Date().toISOString();
+        delete acc.last_error;
+        delete acc.fault_category;
+        delete acc.fault_at;
+        if (acc.check_state === "异常") {
+          delete acc.check_state;
+          delete acc.check_error;
+        }
         void saved;
       });
       if (account && (account.claude_exit_ip || account.exit_ip)) {
@@ -1645,6 +1747,21 @@ export default app(async ({ inputs, cage, log }: any) => {
       const back = (await loadAccounts()).filter((r: any) => r.run === account.run && r.username === account.username).pop();
       if (back?.claude_session_key !== value) throw new Error("读回的 Session Key 与取得的不一致");
       log.info(`${inst.name}：Session Key 已和 Proton 注册数据保存在一起（本地第 ${total} 条）；读回一致`);
+      const claudeBundle = await exportSiteSession(cage, log, inst, row.claude.tab, "claude");
+      if (claudeBundle) {
+        await saveAccountSession(cage, withStoreLock, account.username, "claude", claudeBundle).catch((e: any) =>
+          log?.warn?.(`${inst.name}：保存 Claude 会话快照失败（不影响继续）：${e?.message || e}`),
+        );
+      }
+      const protonTabForExport = row.mail?.tab || row.signup?.tab || tab;
+      if (protonTabForExport) {
+        const protonBundle = await exportSiteSession(cage, log, inst, protonTabForExport, "proton");
+        if (protonBundle) {
+          await saveAccountSession(cage, withStoreLock, account.username, "proton", protonBundle).catch((e: any) =>
+            log?.warn?.(`${inst.name}：保存 Proton 会话快照失败（不影响继续）：${e?.message || e}`),
+          );
+        }
+      }
 
       // Everything about this account, in full, for the window.
       row.account = {
@@ -1664,7 +1781,76 @@ export default app(async ({ inputs, cage, log }: any) => {
         instance: inst.name,
       };
     });
+          mainStepIdx = 2;
+        }
+      } catch (err: any) {
+        if (err instanceof HandoffStepSignal && mainHandoffCount < 4) {
+          mainHandoffCount += 1;
+          const activeUser = generated?.username || known?.username;
+          if (activeUser && err.statePatch && typeof err.statePatch === "object") {
+            await mutateAccount(activeUser, acc => {
+              for (const k of ["proton_status", "claude_status", "check_state", "check_error", "last_error", "fault_category"]) {
+                if (typeof err.statePatch?.[k] === "string") acc[k] = err.statePatch[k];
+              }
+            }).catch(() => null);
+          }
+          const resolved = resolveMainStep(err.resumeAtStep);
+          mainHandoffSub = resolved.sub || "";
+          mainStepIdx = resolved.idx;
+          log.info(`${inst.name}：[AI 交还步骤 #${mainHandoffCount}] 目标=${err.resumeAtStep}（${err.reason}），继续执行后续步骤`);
+          continue;
+        }
+        throw err;
+      }
+    }
     return row;
+      } catch (err: any) {
+        const activeUser = generated?.username || known?.username;
+        if (err instanceof RecordAndSkipSignal) {
+          if (activeUser) {
+            await mutateAccount(activeUser, acc => {
+              acc.last_error = err.detail;
+              acc.fault_category = err.faultCategory;
+              acc.fault_at = new Date().toISOString();
+              acc.check_state = acc.check_state || (err.status === "skipped" ? "已跳过" : "异常");
+              acc.check_error = err.detail;
+            }).catch(() => null);
+          }
+          log.warn(`${inst.name}：[AI 自主记录并跳过] (${err.faultCategory})：${err.detail}`);
+          return { slot: ctx.slotIndex, instance_slot: ctx.instanceSlot, instance: inst.name, id: inst.id, username: activeUser || "", action: "skipped", skipped: true, reason: err.detail };
+        }
+        if (err instanceof UserChoiceSignal) {
+          if (err.choice === "delete" && activeUser) {
+            await deleteAccount(activeUser, err.reason || "用户决策删除");
+            log.info(`${inst.name}：按用户决策已从账号管理中删除 ${activeUser}（已记入「已删除记录」）`);
+            return { slot: ctx.slotIndex, instance_slot: ctx.instanceSlot, instance: inst.name, id: inst.id, username: activeUser, action: "deleted", skipped: true };
+          }
+          if (err.choice === "skip" && activeUser) {
+            await mutateAccount(activeUser, acc => {
+              acc.last_error = err.reason || "用户选择跳过";
+              acc.fault_category = "user_skipped";
+              acc.fault_at = new Date().toISOString();
+              acc.check_state = acc.check_state || "已跳过";
+              acc.check_error = acc.last_error;
+            }).catch(() => null);
+            log.info(`${inst.name}：按用户决策跳过 ${activeUser}`);
+            return { slot: ctx.slotIndex, instance_slot: ctx.instanceSlot, instance: inst.name, id: inst.id, username: activeUser, action: "skipped", skipped: true };
+          }
+        }
+        if (activeUser) {
+          const msg = String(err?.message || err);
+          const cat = err instanceof AiFatalError ? err.category : classifyFault(err);
+          await mutateAccount(activeUser, acc => {
+            acc.last_error = msg;
+            acc.fault_category = cat;
+            acc.fault_at = new Date().toISOString();
+            if (!acc.claude_session_key && (!acc.check_state || acc.check_state === "未检测")) {
+              acc.check_state = "异常";
+            }
+            acc.check_error = msg;
+          }).catch(() => null);
+        }
+        throw err;
       } finally {
         await cleanInstanceEnvironment(cage, log, inst).catch(() => null);
       }

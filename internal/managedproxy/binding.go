@@ -110,6 +110,7 @@ func BoundRevision(l Listener) string {
 func (s Store) NodeDigest(l Listener) string {
 	type hop struct {
 		Node     string   `json:"node,omitempty"`
+		SourceID string   `json:"source_id,omitempty"`
 		Relay    []string `json:"relay,omitempty"`
 		Strategy string   `json:"strategy,omitempty"`
 	}
@@ -119,7 +120,7 @@ func (s Store) NodeDigest(l Listener) string {
 	} else {
 		for _, h := range l.RouteHops {
 			if h.Relay != nil {
-				hops = append(hops, hop{Relay: append([]string(nil), h.Relay.NodeIDs...), Strategy: h.Relay.Strategy})
+				hops = append(hops, hop{SourceID: h.Relay.SourceID, Relay: append([]string(nil), h.Relay.NodeIDs...), Strategy: h.Relay.Strategy})
 			} else {
 				hops = append(hops, hop{Node: h.NodeID})
 			}

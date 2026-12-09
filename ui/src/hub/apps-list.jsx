@@ -48,6 +48,13 @@ import {
   seconds,
 } from "./apps-api.mjs";
 import { AppModal, AutomationFormModal, ConfirmModal, PermissionSummary, Permissions } from "./apps-forms.jsx";
+import {
+  QuestionFieldsForm,
+  QuestionMarkdown,
+  buildInitialFieldValues,
+  formatQuestionSubmission,
+  validateRequiredFields,
+} from "./apps-question-form.jsx";
 import { openQuestionActionInNewTab } from "./browser-action-modal.jsx";
 import { isDesktopHost } from "./runtime-env.mjs";
 
@@ -57,8 +64,27 @@ function RunQuestion({ runId, question }) {
   const tr = useTranslation();
   const [text, setText] = useState("");
   const [filter, setFilter] = useState("");
+  const [fieldValues, setFieldValues] = useState(() => buildInitialFieldValues(question.fields));
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const answer = async value => {
+  const fields = question.fields || [];
+  const hasFields = fields.length > 0;
+  useEffect(() => {
+    setFieldValues(buildInitialFieldValues(question.fields));
+    setText("");
+    setError("");
+  }, [question.id]);
+  const answer = async (value, { skipValidation = false, isTextSubmit = false } = {}) => {
+    if (hasFields && !skipValidation) {
+      const lower = String(value || "").toLowerCase();
+      const isAbort = lower === "canceled" || lower === "cancel" || lower === "skip" || lower === "abort" || lower === "pause";
+      if (!isAbort) {
+        const missing = validateRequiredFields(fields, fieldValues);
+        if (missing.length > 0) {
+          setError(`${tr("请填写必填项")}: ${missing.join(", ")}`);
+          return;
+        }
+      }
+    }
     setBusy(true);
     setError("");
     try {
@@ -70,7 +96,15 @@ function RunQuestion({ runId, question }) {
           return;
         }
       }
-      await answerAppRun(runId, value);
+      const payload = hasFields
+        ? formatQuestionSubmission({
+            option: isTextSubmit ? "" : value,
+            fields,
+            values: fieldValues,
+            text: isTextSubmit ? value : text,
+          })
+        : value;
+      await answerAppRun(runId, payload);
     } catch (e) {
       setError(localizeBackendMessage(e.message, tr));
       setBusy(false);
@@ -85,7 +119,16 @@ function RunQuestion({ runId, question }) {
     <div className="app-panel" role="dialog" aria-label={tr("应用需要你选择")}>
       <strong>{tr(question.title)}</strong>
       {question.message && <p className="field-help">{localizeBackendMessage(question.message, tr)}</p>}
+      {question.markdown && <QuestionMarkdown content={question.markdown} />}
       {error && <p className="hub-error" role="alert">{error}</p>}
+      <QuestionFieldsForm
+        questionId={question.id}
+        fields={fields}
+        values={fieldValues}
+        onChange={setFieldValues}
+        disabled={busy}
+        tr={tr}
+      />
       {options.length > 3 && (
         <div className="hub-field">
           <label htmlFor={`app-question-filter-${question.id}`}>{tr("搜索")}</label>
@@ -100,13 +143,20 @@ function RunQuestion({ runId, question }) {
             {option.description && <span className="app-question-detail">{tr(option.description)}</span>}
           </button>
         ))}
-        {shown.length === 0 && <p className="field-help">{tr("没有匹配的记录")}</p>}
+        {shown.length === 0 && options.length > 0 && <p className="field-help">{tr("没有匹配的记录")}</p>}
       </div>
+      {hasFields && options.length === 0 && !question.text && (
+        <div className="hub-field">
+          <button type="button" className="primary" disabled={busy} onClick={() => answer("submit")}>
+            {tr("提交")}
+          </button>
+        </div>
+      )}
       {question.text && (
         <div className="hub-field">
           <label htmlFor={`app-answer-${question.id}`}>{tr("填写回答")}</label>
           <input id={`app-answer-${question.id}`} value={text} onChange={e => setText(e.target.value)} />
-          <button className="primary" disabled={busy || !text.trim()} onClick={() => answer(text)}>{tr("提交")}</button>
+          <button className="primary" disabled={busy || !text.trim()} onClick={() => answer(text, { isTextSubmit: true })}>{tr("提交")}</button>
         </div>
       )}
     </div>

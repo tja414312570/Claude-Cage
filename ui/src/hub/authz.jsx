@@ -263,6 +263,7 @@ export function ApprovalModal({ active = true, onResolved }) {
   const tr = useTranslation();
   const [pending, setPending] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [cooldown, setCooldown] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const [, setTrayTick] = useState(0);
@@ -301,7 +302,18 @@ export function ApprovalModal({ active = true, onResolved }) {
   }, [pending]);
 
   const current = pending.find(item => !isModalMinimized("authz", item.id));
+  const currentId = current?.id || "";
+  useEffect(() => {
+    if (!currentId) {
+      setCooldown(false);
+      return undefined;
+    }
+    setCooldown(true);
+    const timer = setTimeout(() => setCooldown(false), 700);
+    return () => clearTimeout(timer);
+  }, [currentId]);
   if (!current) return null;
+  const actionDisabled = busy || cooldown;
 
   const remainingSec = current.expires_at
     ? Math.max(0, Math.ceil((Date.parse(current.expires_at) - now) / 1000))
@@ -311,7 +323,7 @@ export function ApprovalModal({ active = true, onResolved }) {
     setBusy(true);
     setError("");
     try {
-      await hubApi("/authz/decide", { id: current.id, action });
+      await hubApi("/authz/decide", { id: current.id, action }, "POST", { "X-Cage-Hub-Control": "1" });
       setPending(list => list.filter(item => item.id !== current.id));
       restoreModal("authz", current.id);
       onResolved?.(current, action);
@@ -371,19 +383,19 @@ export function ApprovalModal({ active = true, onResolved }) {
         <footer className="authz-approval-actions">
           <div className="authz-approval-btn-row">
             <div className="authz-approval-btn-group">
-              <button type="button" className="quiet-button" disabled={busy} onClick={() => decide("deny")}>{tr("拒绝")}</button>
-              <button type="button" className="quiet-button hub-delete" disabled={busy} onClick={() => decide("deny_always")}>{tr("始终拒绝")}</button>
+              <button type="button" className="quiet-button" disabled={actionDisabled} onClick={() => decide("deny")}>{tr("拒绝")}</button>
+              <button type="button" className="quiet-button hub-delete" disabled={actionDisabled} onClick={() => decide("deny_always")}>{tr("始终拒绝")}</button>
             </div>
             <div className="authz-approval-btn-group">
-              <button type="button" className="quiet-button" disabled={busy} onClick={() => decide("once")}>{tr("仅这一次")}</button>
-              <button type="button" className="quiet-button" disabled={busy} onClick={() => decide("session")}>{tr("当前会话")}</button>
-              <button type="button" className="primary" disabled={busy} onClick={() => decide("always")}>{tr("永久允许")}</button>
+              <button type="button" className="quiet-button" disabled={actionDisabled} onClick={() => decide("once")}>{tr("仅这一次")}</button>
+              <button type="button" className="quiet-button" disabled={actionDisabled} onClick={() => decide("session")}>{tr("当前会话")}</button>
+              <button type="button" className="primary" disabled={actionDisabled} onClick={() => decide("always")}>{tr("永久允许")}</button>
             </div>
           </div>
           <div className="authz-approval-trust-row">
             <span>{tr("快捷信任此主体")}：</span>
-            <button type="button" className="quiet-button" disabled={busy} onClick={() => decide("trust_24h")}>{tr("信任 24 小时")}</button>
-            <button type="button" className="quiet-button" disabled={busy} onClick={() => decide("trust_always")}>{tr("永久信任")}</button>
+            <button type="button" className="quiet-button" disabled={actionDisabled} onClick={() => decide("trust_24h")}>{tr("信任 24 小时")}</button>
+            <button type="button" className="quiet-button" disabled={actionDisabled} onClick={() => decide("trust_always")}>{tr("永久信任")}</button>
           </div>
         </footer>
       </section>

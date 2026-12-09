@@ -443,10 +443,12 @@ const (
 )
 
 type askInput struct {
-	Title   string           `json:"title"`
-	Message string           `json:"message,omitempty"`
-	Options []QuestionOption `json:"options,omitempty"`
-	Action  *QuestionAction  `json:"action,omitempty"`
+	Title    string           `json:"title"`
+	Message  string           `json:"message,omitempty"`
+	Markdown string           `json:"markdown,omitempty"`
+	Options  []QuestionOption `json:"options,omitempty"`
+	Fields   []QuestionField  `json:"fields,omitempty"`
+	Action   *QuestionAction  `json:"action,omitempty"`
 	// Text allows an answer that is not one of the options.
 	Text           bool `json:"text,omitempty"`
 	TimeoutSeconds int  `json:"timeout_seconds,omitempty"`
@@ -504,6 +506,51 @@ func (rc *runCtx) ask(ctx context.Context, params json.RawMessage) (any, error) 
 	if len([]rune(in.Message)) > 500 {
 		return nil, errors.New("问题的 message 最多 500 个字符")
 	}
+	if len([]rune(in.Markdown)) > 4000 {
+		return nil, errors.New("问题的 markdown 最多 4000 个字符")
+	}
+	if len(in.Fields) > 20 {
+		return nil, errors.New("问题表单最多 20 个字段")
+	}
+	seenFields := map[string]bool{}
+	for i := range in.Fields {
+		f := &in.Fields[i]
+		f.Name = strings.TrimSpace(f.Name)
+		f.Label = strings.TrimSpace(f.Label)
+		f.Type = strings.TrimSpace(f.Type)
+		if f.Name == "" || len(f.Name) > 80 || seenFields[f.Name] {
+			return nil, errors.New("表单字段 name 不能为空、重复或超过 80 字符")
+		}
+		seenFields[f.Name] = true
+		if f.Label == "" || len([]rune(f.Label)) > 120 {
+			return nil, errors.New("表单字段 label 不能为空或超过 120 字符")
+		}
+		f.Placeholder = strings.TrimSpace(f.Placeholder)
+		if len([]rune(f.Placeholder)) > 200 {
+			return nil, errors.New("表单字段 placeholder 最多 200 个字符")
+		}
+		switch f.Type {
+		case "text", "textarea", "checkbox", "file":
+		case "select", "radio":
+			if len(f.Options) == 0 || len(f.Options) > 50 {
+				return nil, errors.New("select/radio 字段必须提供 1 到 50 个选项")
+			}
+			seenOpts := map[string]bool{}
+			for j := range f.Options {
+				f.Options[j].Value = strings.TrimSpace(f.Options[j].Value)
+				f.Options[j].Label = strings.TrimSpace(f.Options[j].Label)
+				if f.Options[j].Value == "" || len(f.Options[j].Value) > 120 || seenOpts[f.Options[j].Value] {
+					return nil, errors.New("表单字段选项 value 不能为空、重复或超过 120 字符")
+				}
+				if f.Options[j].Label == "" || len([]rune(f.Options[j].Label)) > 160 {
+					return nil, errors.New("表单字段选项 label 不能为空或超过 160 字符")
+				}
+				seenOpts[f.Options[j].Value] = true
+			}
+		default:
+			return nil, errors.New("不支持的表单字段类型")
+		}
+	}
 	action, err := sanitizeQuestionAction(in.Action)
 	if err != nil {
 		return nil, err
@@ -525,8 +572,8 @@ func (rc *runCtx) ask(ctx context.Context, params json.RawMessage) (any, error) 
 	if len(in.Options) > 200 {
 		return nil, errors.New("问题最多 200 个选项")
 	}
-	if len(in.Options) == 0 && !in.Text {
-		return nil, errors.New("问题需要选项，或允许填写文字")
+	if len(in.Options) == 0 && !in.Text && len(in.Fields) == 0 {
+		return nil, errors.New("问题需要选项、表单字段，或允许填写文字")
 	}
 	seen := map[string]bool{}
 	for _, o := range in.Options {
@@ -547,7 +594,7 @@ func (rc *runCtx) ask(ctx context.Context, params json.RawMessage) (any, error) 
 		timeout = min(time.Duration(in.TimeoutSeconds)*time.Second, askMaxTimeout)
 	}
 	answer, err := rc.e.ask(ctx, rc.run, Question{
-		ID: newID(), Title: in.Title, Message: in.Message, Options: in.Options, Action: action, Text: in.Text, AskedAt: time.Now().UTC(),
+		ID: newID(), Title: in.Title, Message: in.Message, Markdown: in.Markdown, Options: in.Options, Fields: in.Fields, Action: action, Text: in.Text, AskedAt: time.Now().UTC(),
 	}, timeout)
 	if err != nil {
 		return nil, err
@@ -1175,8 +1222,8 @@ func (rc *runCtx) store(op string, params json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("没有接口 store.%s", op)
 	}
 	encoded, _ := json.Marshal(data)
-	if len(encoded) > 1<<20 {
-		return nil, errors.New("应用存储超过 1 MB")
+	if len(encoded) > 8<<20 {
+		return nil, errors.New("应用存储超过 8 MB")
 	}
 	return nil, writePrivate(path, encoded)
 }

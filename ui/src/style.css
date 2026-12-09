@@ -159,6 +159,45 @@ code, pre, kbd, samp {
   margin: 5px 0 0;
   line-height: 1.6;
 }
+.safety-summary.closed {
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--line));
+  background: color-mix(in srgb, var(--danger) 6%, var(--chrome));
+}
+.safety-summary.closed > svg {
+  color: var(--danger);
+}
+.safety-closure-summary {
+  color: var(--strong);
+  font-weight: 560;
+}
+.safety-closure-advice {
+  color: var(--ink);
+}
+.safety-closure-meta {
+  font-size: 0.8571rem !important;
+  color: var(--muted);
+}
+.safety-tech-details {
+  margin-top: 8px;
+}
+.safety-tech-details summary {
+  cursor: pointer;
+  font-size: 0.8571rem;
+  color: var(--muted);
+}
+.safety-tech-details p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.8571rem;
+  color: var(--muted);
+}
+.safety-summary-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  flex: none;
+}
 .safety-section-heading {
   display: flex;
   align-items: center;
@@ -819,6 +858,59 @@ button.large {
 .environment-tool-table th, .environment-tool-table td { padding: 8px 4px; text-align: left; overflow-wrap: anywhere; border-bottom: 1px solid var(--border, #dedede); }
 .environment-version-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
 .environment-update-banner { position: absolute; z-index: 8; top: 8px; left: 16px; right: 16px; padding: 10px 14px; display: flex; align-items: center; gap: 12px; justify-content: space-between; background: var(--surface, #fff); border: 1px solid var(--border, #dedede); border-radius: 8px; font-size: 13px; }
+.network-closed-banner {
+  position: absolute;
+  z-index: 8;
+  top: 8px;
+  left: 16px;
+  right: 16px;
+  padding: 9px 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  background: color-mix(in srgb, var(--danger) 8%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--line));
+  border-radius: 8px;
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+}
+.network-closed-banner-copy {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+}
+.network-closed-banner-copy > svg {
+  color: var(--danger);
+  flex: none;
+}
+.network-closed-banner-copy > strong {
+  color: var(--danger);
+}
+.network-closed-banner-copy > span {
+  color: var(--strong);
+}
+.network-closed-banner-copy > small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.network-closed-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.status-bar button.status-network-closed {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  font-weight: 560;
+}
+.status-bar button.status-network-closed:hover:not(:disabled) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
 .terminal-view {
   padding: 18px 20px 13px;
   display: flex;

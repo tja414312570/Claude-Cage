@@ -14,6 +14,13 @@ import {
   syncMinimizedKeys,
 } from "./pending-tray.mjs";
 import { openAsyncUrlInNewTab } from "./window-open.mjs";
+import {
+  QuestionFieldsForm,
+  QuestionMarkdown,
+  buildInitialFieldValues,
+  formatQuestionSubmission,
+  validateRequiredFields,
+} from "./apps-question-form.jsx";
 import "./authz.css";
 
 function isSafeHubRoute(path) {
@@ -64,6 +71,8 @@ export function BrowserActionModal({ active = true, onAnswered }) {
   const [runs, setRuns] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [text, setText] = useState("");
+  const [fieldValues, setFieldValues] = useState({});
   const [blockedTarget, setBlockedTarget] = useState(null);
   const [, setTrayTick] = useState(0);
 
@@ -101,6 +110,8 @@ export function BrowserActionModal({ active = true, onAnswered }) {
 
   useEffect(() => {
     setError("");
+    setText("");
+    setFieldValues(buildInitialFieldValues(question?.fields));
     setBlockedTarget(prev => (prev && prev.key === questionKey ? prev : null));
     syncMinimizedKeys("browser_action", questionKey ? [questionKey] : []);
   }, [questionKey]);
@@ -113,12 +124,33 @@ export function BrowserActionModal({ active = true, onAnswered }) {
   const cancelLabel = tr(action.cancel_label || "取消");
   const blockedUrl = blockedTarget?.key === questionKey ? blockedTarget.url : "";
 
-  const submitAnswer = async value => {
-    await answerAppRun(currentRun.id, value);
+  const fields = question.fields || [];
+  const hasFields = fields.length > 0;
+
+  const submitAnswer = async (value, { isTextSubmit = false } = {}) => {
+    if (hasFields) {
+      const lower = String(value || "").toLowerCase();
+      const isAbort = lower === "canceled" || lower === "cancel" || lower === "skip" || lower === "abort" || lower === "pause";
+      if (!isAbort) {
+        const missing = validateRequiredFields(fields, fieldValues);
+        if (missing.length > 0) {
+          throw new Error(`${tr("请填写必填项")}: ${missing.join(", ")}`);
+        }
+      }
+    }
+    const payload = hasFields
+      ? formatQuestionSubmission({
+          option: isTextSubmit ? "" : value,
+          fields,
+          values: fieldValues,
+          text: isTextSubmit ? value : text,
+        })
+      : value;
+    await answerAppRun(currentRun.id, payload);
     setRuns(list => list.map(r => (r.id === currentRun.id ? { ...r, question: null } : r)));
     setBlockedTarget(null);
     restoreModal("browser_action", questionKey);
-    onAnswered?.(currentRun, value);
+    onAnswered?.(currentRun, payload);
     void pull();
   };
 
@@ -126,11 +158,11 @@ export function BrowserActionModal({ active = true, onAnswered }) {
     ? question.options.filter(o => o && o.value !== "opened" && o.value !== "canceled" && o.value !== "cancel")
     : [];
 
-  const handleAnswerOption = async value => {
+  const handleAnswerOption = async (value, opts) => {
     setBusy(true);
     setError("");
     try {
-      await submitAnswer(value);
+      await submitAnswer(value, opts);
     } catch (e) {
       setError(localizeBackendMessage(e.message, tr));
     } finally {
@@ -209,6 +241,26 @@ export function BrowserActionModal({ active = true, onAnswered }) {
           {question.message && (
             <p className="authz-approval-summary">{localizeBackendMessage(question.message, tr)}</p>
           )}
+          {question.markdown && <QuestionMarkdown content={question.markdown} />}
+          <QuestionFieldsForm
+            questionId={question.id}
+            fields={fields}
+            values={fieldValues}
+            onChange={setFieldValues}
+            disabled={busy}
+            tr={tr}
+          />
+          {question.text && (
+            <div className="hub-field">
+              <label htmlFor={`modal-answer-${question.id}`}>{tr("补充说明 / 追问指令")}</label>
+              <input
+                id={`modal-answer-${question.id}`}
+                value={text}
+                disabled={busy}
+                onChange={e => setText(e.target.value)}
+              />
+            </div>
+          )}
           {error && <p className="hub-error" role="alert">{error}</p>}
         </div>
         <footer className="authz-approval-actions">
@@ -216,6 +268,16 @@ export function BrowserActionModal({ active = true, onAnswered }) {
             <button type="button" className="quiet-button" disabled={busy} onClick={handleCancel}>
               {cancelLabel}
             </button>
+            {question.text && (
+              <button
+                type="button"
+                className="quiet-button"
+                disabled={busy || !text.trim()}
+                onClick={() => handleAnswerOption(text, { isTextSubmit: true })}
+              >
+                {tr("发送指令")}
+              </button>
+            )}
             {extraOptions.map(opt => (
               <button key={opt.value} type="button" className="quiet-button" disabled={busy} onClick={() => handleAnswerOption(opt.value)}>
                 {tr(opt.label)}

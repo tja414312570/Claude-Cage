@@ -88,10 +88,13 @@ export async function reconnectHub() {
 
 // Requests to the global management service. Its errors are short texts
 // written by Cage; they are shown translated.
-export function hubApi(path, body, method) {
+export function hubApi(path, body, method, extraHeaders = null) {
+  const headers = body === undefined
+    ? (extraHeaders ? { ...extraHeaders } : undefined)
+    : { "Content-Type": "application/json", ...(extraHeaders || {}) };
   const options = body === undefined
-    ? { method: "GET" }
-    : { method: method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    ? { method: "GET", ...(headers ? { headers } : {}) }
+    : { method: method || "POST", headers, body: JSON.stringify(body) };
   return transport.request(path, options).then(jsonResponse);
 }
 

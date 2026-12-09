@@ -347,3 +347,87 @@ test("pool filters (group, country, tag) scope planCandidates and MCP query args
   assert.equal(matchesInstancePoolFilter(instances[4], { group: "__ungrouped__" }), true);
   assert.equal(matchesInstancePoolFilter(instances[0], { group: "__ungrouped__" }), false);
 });
+
+test("runRollingBatch concurrency=1 prewarms next instance after boot and gates 3rd start on 1st stop", async () => {
+  const events = [];
+  let releaseStop1;
+  const stop1Promise = new Promise(resolve => {
+    releaseStop1 = resolve;
+  });
+  const candidates = [
+    { instance: { id: "b1", name: "b-1", proxy: "p1", exit_ip: "10.0.0.1", state: { vm: false, service: false } }, remainingSlots: 1 },
+    { instance: { id: "b2", name: "b-2", proxy: "p2", exit_ip: "10.0.0.2", state: { vm: false, service: false } }, remainingSlots: 1 },
+    { instance: { id: "b3", name: "b-3", proxy: "p3", exit_ip: "10.0.0.3", state: { vm: false, service: false } }, remainingSlots: 1 },
+  ];
+  const cfg = normalizeBatchConfig({
+    target_count: 3,
+    concurrency: 1,
+    max_accounts_per_instance: 1,
+    instance_mode: "auto_rolling",
+    stop_when_done: true,
+    auto_retry_rounds: 0,
+  });
+
+  const summary = await runRollingBatch({
+    candidates,
+    cfg,
+    queryHostMemory: async () => ({ guest_gib: 2, min_guest_gib: 2, budget_known: true }),
+    sleep: async () => {},
+    startInstance: async inst => {
+      events.push(`start:${inst.id}`);
+    },
+    stopInstance: async inst => {
+      events.push(`stop-begin:${inst.id}`);
+      if (inst.id === "b1") await stop1Promise;
+      events.push(`stop-end:${inst.id}`);
+    },
+    runSlot: async (inst, ctx) => {
+      events.push(`slot:${ctx.slotIndex}@${inst.id}`);
+      await new Promise(r => setTimeout(r, 15));
+      if (inst.id === "b2") {
+        assert.equal(events.includes("start:b3"), false);
+        releaseStop1();
+        await new Promise(r => setTimeout(r, 20));
+      }
+      return { ok: true };
+    },
+  });
+
+  assert.equal(summary.succeeded, 3);
+  assert.ok(events.indexOf("start:b2") < events.indexOf("stop-begin:b1"));
+  assert.ok(events.indexOf("slot:2@b2") < events.indexOf("stop-end:b1"));
+  assert.ok(events.indexOf("stop-end:b1") < events.indexOf("start:b3"));
+});
+
+test("runRollingBatch preserves original network_bad_ip fault from prewarm failure", async () => {
+  const candidates = [
+    { instance: { id: "i1", name: "i-1", proxy: "p1", exit_ip: "10.0.0.1", state: { vm: false, service: false } }, remainingSlots: 1 },
+    { instance: { id: "i2", name: "i-2", proxy: "p2", exit_ip: "10.0.0.2", state: { vm: false, service: false } }, remainingSlots: 1 },
+  ];
+  const cfg = normalizeBatchConfig({
+    target_count: 2,
+    concurrency: 1,
+    max_accounts_per_instance: 1,
+    instance_mode: "auto_rolling",
+    stop_when_done: true,
+    bad_ip_policy: "skip",
+    auto_retry_rounds: 0,
+  });
+
+  const summary = await runRollingBatch({
+    candidates,
+    cfg,
+    queryHostMemory: async () => ({ guest_gib: 4, min_guest_gib: 2, budget_known: true }),
+    sleep: async () => {},
+    backoffMs: [1, 1],
+    startInstance: async inst => {
+      if (inst.id === "i2") throw new Error("ERR_TIMED_OUT 代理连接超时");
+    },
+    stopInstance: async () => {},
+    runSlot: async () => ({ ok: true }),
+  });
+
+  assert.equal(summary.succeeded, 1);
+  assert.equal(summary.failed, 1);
+  assert.deepEqual(summary.bad_ips, ["10.0.0.2"]);
+});

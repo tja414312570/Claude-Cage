@@ -15,8 +15,15 @@ func TestClientCredentialsAreScopedHashedAndRevocable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(client.Scopes) != 2 || client.Scopes[0] != "read" || client.Scopes[1] != "mail" {
+	if len(client.Scopes) != 1 || client.Scopes[0] != "mail" {
 		t.Fatal(client.Scopes)
+	}
+	defaultClient, _, err := IssueClient(ctx, root, "default client", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultClient.Scopes) != 1 || defaultClient.Scopes[0] != "read" {
+		t.Fatalf("default scopes = %v, want [read]", defaultClient.Scopes)
 	}
 	file, err := os.ReadFile(clientsPath(root))
 	if err != nil || strings.Contains(string(file), credential) {

@@ -34,6 +34,9 @@
           <select id="cfg-ai-provider" aria-label="AI 服务"></select>
           <span id="ai-provider-hint" class="muted" hidden></span>
         </div>
+        <div class="field" style="flex-basis:100%;margin-top:6px;">
+          <input id="cfg-ai-user-prompt" type="text" placeholder="AI 自定义指令（可选），例如：我要睡觉了，能做的就做，不能做的记录失败并跳过继续下一个" aria-label="AI 自定义指令" />
+        </div>
       </section>
 
       <section id="preflight-bar" class="preflight-bar">
@@ -264,6 +267,14 @@
                 <input id="res-auto-retry" type="number" min="0" max="3" value="1" />
               </label>
               <label class="field">
+                <span>IP 变更策略</span>
+                <select id="res-ip-change-policy">
+                  <option value="same_country">使用相同国家实例（同国家自动切换）</option>
+                  <option value="strict_ip">严格绑定原 IP（变动时弹窗询问）</option>
+                  <option value="any_healthy">自动切换任意健康 IP 实例</option>
+                </select>
+              </label>
+              <label class="field">
                 <span>限定实例分组（可选）</span>
                 <select id="res-instance-group">
                   <option value="">不限（全部实例）</option>
@@ -372,12 +383,40 @@
         <article class="card">
           <div class="card-head">
             <div>
-              <h2>检测账号状态</h2>
-              <p>批量调用检测服务刷新已保存账号的注册时间、账号年龄、封禁/KYC 状态及当前套餐。</p>
+              <h2>一键检测与账号状态</h2>
+              <p>可只选 Session Key 纯接口检测，也可勾选 Proton / 密保 / Claude 登录进行实机巡检，结果实时写回账号管理。</p>
             </div>
             <div class="card-actions">
-              <button id="start-check-unchecked-btn" type="button" class="btn secondary">仅检测未测/失败</button>
-              <button id="start-check-btn" type="button" class="btn primary">全量检测</button>
+              <button id="start-check-unchecked-btn" type="button" class="btn secondary">仅测未测 Key</button>
+              <button id="start-check-btn" type="button" class="btn secondary">全量测 Key</button>
+              <button id="start-deep-check-btn" type="button" class="btn primary">开始一键检测</button>
+            </div>
+          </div>
+          <div class="sub-form">
+            <div class="checks-row">
+              <strong class="sub-label">检测内容</strong>
+              <div class="stage-checks">
+                <label class="check-item"><input id="chk-proton" type="checkbox" /><span>Proton 登录</span></label>
+                <label class="check-item"><input id="chk-recovery" type="checkbox" /><span>密保邮箱状态</span></label>
+                <label class="check-item"><input id="chk-claude" type="checkbox" /><span>Claude 登录</span></label>
+                <label class="check-item"><input id="chk-session" type="checkbox" checked /><span>Session Key</span></label>
+              </div>
+            </div>
+            <div class="field-grid">
+              <label class="field">
+                <span>IP 变更策略</span>
+                <select id="chk-ip-change-policy">
+                  <option value="same_country">使用相同国家实例（同国家自动切换）</option>
+                  <option value="strict_ip">严格绑定原 IP（变动时弹窗询问）</option>
+                  <option value="any_healthy">自动切换任意健康 IP 实例</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>仅检测指定分组（可选）</span>
+                <select id="chk-instance-group">
+                  <option value="">不限（全部实例）</option>
+                </select>
+              </label>
             </div>
           </div>
         </article>

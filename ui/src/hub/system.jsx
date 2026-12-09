@@ -7,6 +7,7 @@ import { AuditLogModal, PermissionMatrixEditor, TrustBadge, isTrustActive, useAu
 import { usePageShown } from "./page-cache.mjs";
 import { nativeBridge } from "./runtime-env.mjs";
 import { BaseProgress, useBase } from "./base-setup";
+import { StorageRootEditor } from "./storage-root.jsx";
 
 const tabs = [
   ["general", "常规"],
@@ -73,6 +74,7 @@ function GeneralTab({ hub, onLanguage, onHubChange }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [copiedKey, setCopiedKey] = useState("");
+  const [editingStorage, setEditingStorage] = useState(false);
 
   const [memAuto, setMemAuto] = useState(!(settings.default_memory_gib > 0));
   const [memValue, setMemValue] = useState(String(settings.default_memory_gib > 0 ? settings.default_memory_gib : (hub.default_memory_gib ?? 4)));
@@ -292,6 +294,11 @@ function GeneralTab({ hub, onLanguage, onHubChange }) {
               <strong>{d.label}</strong>
               <code title={d.path}>{d.path || "—"}</code>
               <div className="hub-actions">
+                {d.key === "root" && (
+                  <button className="quiet-button" type="button" onClick={() => setEditingStorage(v => !v)}>
+                    {editingStorage ? tr("收起") : tr("更改位置")}
+                  </button>
+                )}
                 <button className="quiet-button" type="button" disabled={!d.path} onClick={() => copyPath(d.key, d.path)}>
                   {copiedKey === d.key ? <Check size={14} /> : <Copy size={14} />}
                   {copiedKey === d.key ? tr("已复制") : tr("复制")}
@@ -303,6 +310,16 @@ function GeneralTab({ hub, onLanguage, onHubChange }) {
             </div>
           ))}
         </div>
+        {editingStorage && (
+          <StorageRootEditor
+            currentRoot={hub.root}
+            allowMove={true}
+            tr={tr}
+            onStatus={setNotice}
+            onError={setError}
+            onCancel={() => setEditingStorage(false)}
+          />
+        )}
       </section>
 
       <section className="sys-card">

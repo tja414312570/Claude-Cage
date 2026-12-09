@@ -26,6 +26,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/exitpolicy"
 	"github.com/Lee-xeo/Claude-Cage/internal/hubserver"
 	"github.com/Lee-xeo/Claude-Cage/internal/instances"
@@ -450,6 +451,23 @@ func (s *Server) registerInstanceTools(server *mcp.Server) {
 			return nil, nil, err
 		}
 		return jsonResult(inst)
+	})
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "host_memory",
+		Description: "Sample current host physical and commit memory headroom for scheduling additional VM instances.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+		m := cage.SampleHostMemory()
+		guestGiB, known := m.GuestGiB()
+		return jsonResult(map[string]any{
+			"physical_bytes": m.Physical,
+			"commit_bytes":   m.Commit,
+			"commit_known":   m.CommitKnown,
+			"guest_gib":      guestGiB,
+			"budget_known":   known,
+			"min_guest_gib":  cage.MinGuestMemoryGiB,
+			"reserve_bytes":  cage.HostMemoryReserveBytes,
+		})
 	})
 	for _, op := range []struct {
 		name, kind, description string

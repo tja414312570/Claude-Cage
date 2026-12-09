@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
+	"github.com/Lee-xeo/Claude-Cage/internal/instances"
 	"github.com/Lee-xeo/Claude-Cage/internal/mounts"
 	"github.com/Lee-xeo/Claude-Cage/internal/paths"
 )
@@ -74,9 +75,53 @@ func validateHostProjectData(root, profile string) error {
 			}
 		}
 	}
-	refs := mounts.Refs(paths.Host(home), "", paths.Host(defaultProfile))
-	if _, unsafe := mounts.UnsafeLocation(paths.Host(root), refs); unsafe {
-		return errors.New("请选择具体项目，不要共享主目录、Cage 配置或包含配置的上级目录")
+	protectedRoots := []string{defaultProfile}
+	seenRoots := map[string]bool{filepath.Clean(defaultProfile): true}
+	addProtectedRoot := func(candidate string) {
+		candidate = filepath.Clean(candidate)
+		if candidate == "" || candidate == "." || seenRoots[candidate] {
+			return
+		}
+		seenRoots[candidate] = true
+		protectedRoots = append(protectedRoots, candidate)
+	}
+	if profileRoot, err := instances.RootFor(profile); err == nil {
+		addProtectedRoot(profileRoot)
+	}
+	if activeRoot, err := instances.DefaultRoot(); err == nil {
+		addProtectedRoot(activeRoot)
+	}
+	for _, storageRoot := range protectedRoots {
+		if paths.Equal(storageRoot, defaultProfile) {
+			continue
+		}
+		for _, sub := range []string{"hub", "base", "automation"} {
+			if cage.StoragePathsOverlap(root, filepath.Join(storageRoot, sub)) {
+				return errors.New("Cage 配置、环境存储及备份不能共享")
+			}
+		}
+		instParent := filepath.Join(storageRoot, "inst")
+		entries, readErr := os.ReadDir(instParent)
+		if readErr == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				sibling := filepath.Join(instParent, entry.Name())
+				if paths.Equal(sibling, profile) {
+					continue
+				}
+				if cage.StoragePathsOverlap(root, sibling) {
+					return errors.New("Cage 配置、环境存储及备份不能共享")
+				}
+			}
+		}
+	}
+	for _, protected := range protectedRoots {
+		refs := mounts.Refs(paths.Host(home), "", paths.Host(protected))
+		if _, unsafe := mounts.UnsafeLocation(paths.Host(root), refs); unsafe {
+			return errors.New("请选择具体项目，不要共享主目录、Cage 配置或包含配置的上级目录")
+		}
 	}
 	if _, unsafe := mounts.GitDirShare(paths.Host(root)); unsafe {
 		return errors.New("请选择项目根目录，不要共享 Git 等版本控制元数据目录")

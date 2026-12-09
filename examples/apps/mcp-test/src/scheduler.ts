@@ -8,6 +8,7 @@ export type FaultKind =
   | "unknown";
 
 export type BadIPPolicy = "transfer" | "skip";
+export type IPChangePolicy = "same_country" | "strict_ip" | "any_healthy";
 
 export interface IPUsageRecord {
   ip: string;
@@ -34,6 +35,7 @@ export interface SchedulerPolicy {
   autoSwitchBadIP: boolean;
   maxIPFailovers: number;
   autoRetryRounds: number;
+  ipChangePolicy: IPChangePolicy;
 }
 
 export const DEFAULT_SCHEDULER_POLICY: SchedulerPolicy = {
@@ -43,6 +45,7 @@ export const DEFAULT_SCHEDULER_POLICY: SchedulerPolicy = {
   autoSwitchBadIP: true,
   maxIPFailovers: 2,
   autoRetryRounds: 1,
+  ipChangePolicy: "strict_ip",
 };
 
 function clampInt(raw: any, fallback: number, min: number, max: number): number {
@@ -68,6 +71,11 @@ export function normalizeSchedulerPolicy(inputs: Record<string, any> = {}): Sche
     : rawPolicy === "transfer"
       ? "transfer"
       : (toBool(inputs.auto_switch_bad_ip, DEFAULT_SCHEDULER_POLICY.autoSwitchBadIP) ? "transfer" : "skip");
+  const rawChangePolicy = String(inputs.ip_change_policy || "").trim().toLowerCase();
+  const ipChangePolicy: IPChangePolicy =
+    rawChangePolicy === "same_country" || rawChangePolicy === "any_healthy" || rawChangePolicy === "strict_ip"
+      ? (rawChangePolicy as IPChangePolicy)
+      : DEFAULT_SCHEDULER_POLICY.ipChangePolicy;
   return {
     ipQuotaWindowHours: clampInt(inputs.ip_quota_window_hours, DEFAULT_SCHEDULER_POLICY.ipQuotaWindowHours, 1, 168),
     ipQuotaMaxCount: clampInt(inputs.ip_quota_max_count, DEFAULT_SCHEDULER_POLICY.ipQuotaMaxCount, 0, 20),
@@ -75,6 +83,7 @@ export function normalizeSchedulerPolicy(inputs: Record<string, any> = {}): Sche
     autoSwitchBadIP: badIPPolicy === "transfer",
     maxIPFailovers: clampInt(inputs.max_ip_failovers, DEFAULT_SCHEDULER_POLICY.maxIPFailovers, 0, 5),
     autoRetryRounds: clampInt(inputs.auto_retry_rounds, DEFAULT_SCHEDULER_POLICY.autoRetryRounds, 0, 3),
+    ipChangePolicy,
   };
 }
 
@@ -87,7 +96,7 @@ export function classifyFault(err: any): FaultKind {
   const msg = String(err?.message || err || "");
   const cat = String(err?.category || "");
   if (
-    /主机可为新实例分配|可用物理内存|系统提交余量|not enough memory|out of memory|instance_start.*超时|预启动实例.*失败/i.test(msg)
+    /主机可为新实例分配|可用物理内存|系统提交余量|not enough memory|out of memory|instance_start.*(?:超时|context deadline exceeded)|预启动实例.*失败/i.test(msg)
   ) {
     return "transient_host";
   }
@@ -189,8 +198,60 @@ export function resolveInstanceExitIP(inst: any, exitIPByProxy?: Map<string, str
   return String(fromProxy || inst.exit_ip || "").trim();
 }
 
+const COUNTRY_ALIASES: Record<string, string> = {
+  japan: "JP",
+  "日本": "JP",
+  singapore: "SG",
+  "新加坡": "SG",
+  "united states": "US",
+  "united states of america": "US",
+  usa: "US",
+  "美国": "US",
+  taiwan: "TW",
+  "台湾": "TW",
+  "hong kong": "HK",
+  "香港": "HK",
+  "united kingdom": "GB",
+  uk: "GB",
+  britain: "GB",
+  "英国": "GB",
+  "south korea": "KR",
+  korea: "KR",
+  "韩国": "KR",
+  germany: "DE",
+  "德国": "DE",
+  france: "FR",
+  "法国": "FR",
+  canada: "CA",
+  "加拿大": "CA",
+  australia: "AU",
+  "澳大利亚": "AU",
+  netherlands: "NL",
+  "荷兰": "NL",
+};
+
+export function normalizeCountryCode(raw: any): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^[A-Za-z]{2}$/.test(s)) return s.toUpperCase();
+  const lower = s.toLowerCase();
+  if (COUNTRY_ALIASES[lower]) return COUNTRY_ALIASES[lower];
+  for (const [k, code] of Object.entries(COUNTRY_ALIASES)) {
+    if (lower.startsWith(k + " ") || lower.includes(k)) return code;
+  }
+  return s.toUpperCase();
+}
+
+export function countryOfInstance(inst: any): string {
+  return normalizeCountryCode(inst?.exit_country) || normalizeCountryCode(inst?.exit_country_name);
+}
+
+export function countryOfAccount(acc: any): string {
+  return normalizeCountryCode(acc?.exit_country) || normalizeCountryCode(acc?.exit_location);
+}
+
 export type InstanceSelectionResult =
-  | { kind: "matched"; inst: any; ip: string; affinityUsed?: boolean }
+  | { kind: "matched"; inst: any; ip: string; affinityUsed?: boolean; switchedFromIP?: string; switchedReason?: IPChangePolicy }
   | { kind: "affinity_drift"; inst: any; expectedIP: string; actualIP: string; alternatives: { inst: any; ip: string; recentOk: number }[] }
   | { kind: "affinity_unavailable"; expectedIP: string; reason: string; alternatives: { inst: any; ip: string; recentOk: number }[] }
   | { kind: "none"; reason: string };
@@ -275,10 +336,34 @@ export function selectInstanceForAccount(opts: SelectInstanceOptions): InstanceS
       return { inst, ip, recentOk: recentOkForIP(ip) };
     });
 
-  // Track B: Already logged into Claude -> enforce IP affinity and ask on drift/fault.
+  // Track B: Already logged into Claude -> enforce IP affinity and apply ipChangePolicy on drift/fault.
   const expectedIP = String(account?.claude_exit_ip || (hasLoggedIntoClaude(account) ? account?.exit_ip : "") || "").trim();
   if (enforceClaudeAffinity && hasLoggedIntoClaude(account) && expectedIP) {
+    const accCountry = countryOfAccount(account);
+    const sameCountryAlts = accCountry
+      ? rankedAlternatives.filter(a => countryOfInstance(a.inst) === accCountry)
+      : [];
+
+    const tryAutoSwitch = (): InstanceSelectionResult | null => {
+      if (policy.ipChangePolicy === "same_country") {
+        if (sameCountryAlts.length > 0) {
+          const picked = sameCountryAlts[0];
+          return { kind: "matched", inst: picked.inst, ip: picked.ip, affinityUsed: false, switchedFromIP: expectedIP, switchedReason: "same_country" };
+        }
+        return null;
+      }
+      if (policy.ipChangePolicy === "any_healthy") {
+        const picked = sameCountryAlts[0] || rankedAlternatives[0];
+        if (picked) {
+          return { kind: "matched", inst: picked.inst, ip: picked.ip, affinityUsed: false, switchedFromIP: expectedIP, switchedReason: "any_healthy" };
+        }
+      }
+      return null;
+    };
+
     if (badIPs.has(expectedIP)) {
+      const switched = tryAutoSwitch();
+      if (switched) return switched;
       return {
         kind: "affinity_unavailable",
         expectedIP,
@@ -294,6 +379,8 @@ export function selectInstanceForAccount(opts: SelectInstanceOptions): InstanceS
     if (boundInst) {
       const actualIP = resolveInstanceExitIP(boundInst, exitIPByProxy);
       if (actualIP && actualIP !== expectedIP) {
+        const switched = tryAutoSwitch();
+        if (switched) return switched;
         return {
           kind: "affinity_drift",
           inst: boundInst,
@@ -304,10 +391,14 @@ export function selectInstanceForAccount(opts: SelectInstanceOptions): InstanceS
       }
       return { kind: "matched", inst: boundInst, ip: actualIP || expectedIP, affinityUsed: true };
     }
+    const switched = tryAutoSwitch();
+    if (switched) return switched;
     return {
       kind: "affinity_unavailable",
       expectedIP,
-      reason: `未找到出口 IP 为 ${expectedIP} 的可用实例`,
+      reason: policy.ipChangePolicy === "same_country" && accCountry
+        ? `未找到原 IP（${expectedIP}）或同国家（${accCountry}）的可用实例`
+        : `未找到出口 IP 为 ${expectedIP} 的可用实例`,
       alternatives: rankedAlternatives,
     };
   }

@@ -842,6 +842,7 @@ func (e *Engine) Revoke(name string) (AppView, error) {
 	}
 	st.Granted, st.Network, st.Fingerprint, st.Enabled = nil, nil, "", false
 	st.Reviewed, st.ReviewedPermissions, st.ReviewedNetwork = false, nil, nil
+	st.Trust, st.PermissionPolicies = authz.TrustConfig{}, nil
 	st.Updated = time.Now().UTC()
 	if err = e.saveState(s); err != nil {
 		return AppView{}, err

@@ -216,6 +216,9 @@ button.primary.danger:disabled { opacity: 0.45; }
 .hub-setup .hub-field select { flex: 0 1 320px; }
 .hub-setup-proxy-choice { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .hub-setup-proxy-choice .field-help { margin: 0; }
+.sys-storage-editor { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--chrome); }
+.sys-storage-input-row { display: flex; align-items: center; gap: 8px; }
+.sys-storage-input-row input { flex: 1; min-width: 0; }
 .hub-base { display: flex; flex-direction: column; gap: 12px; }
 .hub-versions { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .hub-versions .hub-section-heading h2 { display: flex; align-items: center; gap: 7px; margin: 0; }
@@ -1719,6 +1722,32 @@ button.primary.danger:disabled { opacity: 0.45; }
 .instance-start-btn:hover:not(:disabled) {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
+}
+
+.instance-network-closed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 28%, transparent);
+}
+
+.instance-network-closed-detail {
+  color: var(--danger);
+}
+
+.instance-recheck-btn {
+  border-color: color-mix(in srgb, var(--danger) 36%, var(--line));
+  color: var(--danger);
+}
+
+.instance-recheck-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 10%, var(--paper));
 }
 
 .hub-list {

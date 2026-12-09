@@ -155,3 +155,54 @@ func TestAuthorizedHTTPJITApprovalAndTrustMode(t *testing.T) {
 		t.Fatalf("expected latest audit entry trusted, got %+v %v", entries, err)
 	}
 }
+
+func TestSessionApprovalDoesNotOverrideLiveDenyPolicy(t *testing.T) {
+	root := t.TempDir()
+	ctx := context.Background()
+	clientRec, _, err := mcpservice.IssueClientWithPolicy(ctx, root, "Cursor", nil, map[string]string{
+		"instances.delete": authz.PolicyAsk,
+	}, authz.TrustConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{
+		Root:      root,
+		Instances: &fakeInstances{list: []instances.Instance{{ID: "ab12cd", Name: "work"}}},
+	}
+	handler := server.AuthorizedHTTPHandler(root, func() (mcpservice.Client, bool) {
+		return mcpservice.GetClient(root, clientRec.ID)
+	})
+	httpServer := httptest.NewServer(handler)
+	defer httpServer.Close()
+
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "authz-session-test", Version: "1"}, nil)
+	session, err := mcpClient.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: httpServer.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	broker := authz.NewBroker(root)
+	go func() {
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			list, _ := broker.ListPending()
+			if len(list) == 1 {
+				_, _ = broker.SubmitDecision(list[0].ID, authz.DecisionSession)
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}()
+	if result, err := run(t, session, "instance_delete", map[string]any{"instance": "work", "confirm_name": "work"}); failedCall(result, err) {
+		t.Fatalf("session-approved call failed: %v %+v", err, result)
+	}
+
+	// Revoke live policy to deny: same session must now be rejected immediately.
+	if err := mcpservice.SetClientPermission(ctx, root, clientRec.ID, "instances.delete", authz.PolicyDeny); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := run(t, session, "instance_delete", map[string]any{"instance": "work", "confirm_name": "work"}); !failedCall(result, err) || err == nil || !strings.Contains(err.Error(), "没有执行此工具的权限") {
+		t.Fatalf("live deny policy did not override session approval: err=%v result=%+v", err, result)
+	}
+}

@@ -134,6 +134,8 @@ func browserOperation(path string) string {
 		return "打开编辑器"
 	case "/extensions":
 		return "读取浏览器扩展"
+	case "/session-state":
+		return "读写浏览器会话状态"
 	default:
 		return "执行浏览器操作"
 	}

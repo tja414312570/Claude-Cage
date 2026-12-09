@@ -3,15 +3,18 @@ package workbench
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/cage"
 	"github.com/Lee-xeo/Claude-Cage/internal/managedproxy"
+	"github.com/Lee-xeo/Claude-Cage/internal/usererror"
 )
 
 func TestExitProbeTimeoutKeepsExistingLeaseWithoutRenewing(t *testing.T) {
@@ -559,4 +562,89 @@ func TestSupersededRecheckCannotAdoptAnotherClosure(t *testing.T) {
 	if !errors.Is(err, cage.ErrObservationSuperseded) || s.recovery.RunID != "" || g.Status().Reason != "new policy failure" {
 		t.Fatal("obsolete check scheduled recovery for another closure", err)
 	}
+}
+
+func TestIsTransientDisconnectProbeErr(t *testing.T) {
+	ctx := context.Background()
+	healthyLease := cage.GateStatus{Until: time.Now().Add(time.Minute)}
+	shortLease := cage.GateStatus{Until: time.Now().Add(5 * time.Second)}
+
+	if !isTransientDisconnectProbeErr(io.EOF, healthyLease, ctx) {
+		t.Fatal("expected io.EOF within healthy lease to trigger single fast retry")
+	}
+	if !isTransientDisconnectProbeErr(errors.New("通过所选代理查询出口 IP失败：连接在返回完整结果前中断"), healthyLease, ctx) {
+		t.Fatal("expected interrupted response error to trigger single fast retry")
+	}
+	if !isTransientDisconnectProbeErr(errors.New("read: connection reset by peer"), healthyLease, ctx) {
+		t.Fatal("expected connection reset error to trigger single fast retry")
+	}
+	if isTransientDisconnectProbeErr(cage.ErrExitProbeTimeout, healthyLease, ctx) {
+		t.Fatal("timeout is already handled by deferTimedOutExitProbe")
+	}
+	if isTransientDisconnectProbeErr(usererror.Coded("node.connect.refused", "dial", "refused", "switch", io.EOF), healthyLease, ctx) {
+		t.Fatal("definite node error must not trigger disconnect retry")
+	}
+	if isTransientDisconnectProbeErr(cage.ErrRealityAuthFailed, healthyLease, ctx) || isTransientDisconnectProbeErr(cage.ErrProxyBindFailed, healthyLease, ctx) {
+		t.Fatal("definite auth/bind error must not trigger disconnect retry")
+	}
+	if isTransientDisconnectProbeErr(io.EOF, shortLease, ctx) {
+		t.Fatal("short lease (<15s) must not delay closure")
+	}
+}
+
+func TestMonitorTransientDisconnectRetriesOnceAndFailsClosed(t *testing.T) {
+	t.Run("recovers when second probe succeeds", func(t *testing.T) {
+		s, gate := grantedToolUpdateServer(t)
+		s.setJobForTest(Job{})
+		s.safety.VerifiedAt = time.Now().Add(-time.Minute)
+		calls := 0
+		s.monitorSafetyWithRetryDelay(func(context.Context, cage.Config) (string, error) {
+			calls++
+			if calls == 1 {
+				return "", io.EOF
+			}
+			return "8.8.8.8", nil
+		}, 5*time.Millisecond)
+		if calls != 2 {
+			t.Fatalf("probe calls = %d, want 2", calls)
+		}
+		if strings.Contains(s.safety.Error, "宿主出口采样失败") {
+			t.Fatalf("unexpected exit probe failure after recovery: %q", s.safety.Error)
+		}
+		_ = gate
+	})
+
+	t.Run("two consecutive EOFs close gate and schedule recovery", func(t *testing.T) {
+		s, gate := grantedToolUpdateServer(t)
+		s.setJobForTest(Job{})
+		s.safety.VerifiedAt = time.Now().Add(-time.Minute)
+		calls := 0
+		s.monitorSafetyWithRetryDelay(func(context.Context, cage.Config) (string, error) {
+			calls++
+			return "", io.EOF
+		}, 5*time.Millisecond)
+		if calls != 2 {
+			t.Fatalf("probe calls = %d, want 2", calls)
+		}
+		if gate.Status().Mode != cage.GateClosed || s.recovery.RunID == "" {
+			t.Fatalf("expected closed gate + scheduled recovery, mode=%s runID=%q", gate.Status().Mode, s.recovery.RunID)
+		}
+	})
+
+	t.Run("definite node error closes immediately without retry", func(t *testing.T) {
+		s, gate := grantedToolUpdateServer(t)
+		s.setJobForTest(Job{})
+		s.safety.VerifiedAt = time.Now().Add(-time.Minute)
+		calls := 0
+		s.monitorSafetyWithRetryDelay(func(context.Context, cage.Config) (string, error) {
+			calls++
+			return "", usererror.Coded("node.connect.refused", "dial", "refused", "switch", io.EOF)
+		}, 5*time.Millisecond)
+		if calls != 1 {
+			t.Fatalf("probe calls = %d, want 1", calls)
+		}
+		if gate.Status().Mode != cage.GateClosed {
+			t.Fatalf("expected immediate closure, got mode=%s", gate.Status().Mode)
+		}
+	})
 }

@@ -20,7 +20,7 @@ import (
 // name or an advisory tool annotation. Generic forwarding is admin-only.
 var scopedTools = map[string][]string{
 	"read": {
-		"instance_list", "instance_window_state", "proxy_status", "proxy_nodes", "proxy_exits",
+		"instance_list", "instance_window_state", "host_memory", "proxy_status", "proxy_nodes", "proxy_exits",
 		"hub_app_list", "hub_extension_list", "hub_automation_list", "app_list", "claude_desktop_status", "desktop_instance_list",
 	},
 	"operate": {
@@ -137,23 +137,25 @@ func authorizeMiddleware(root string, loadClient func() (mcpservice.Client, bool
 					return next(ctx, method, req)
 				}
 
-				sessionMu.Lock()
-				hasSession := sessionAllow[perm]
-				sessionMu.Unlock()
-				if hasSession {
-					audit("session")
-					return next(ctx, method, req)
-				}
-
 				policy := mcpservice.EffectivePolicy(client, perm)
 				switch policy {
+				case authz.PolicyDeny:
+					sessionMu.Lock()
+					delete(sessionAllow, perm)
+					sessionMu.Unlock()
+					audit("policy_deny")
+					return nil, errors.New("MCP 客户端没有执行此工具的权限")
 				case authz.PolicyAllow:
 					audit("policy_allow")
 					return next(ctx, method, req)
-				case authz.PolicyDeny:
-					audit("policy_deny")
-					return nil, errors.New("MCP 客户端没有执行此工具的权限")
 				case authz.PolicyAsk:
+					sessionMu.Lock()
+					hasSession := sessionAllow[perm]
+					sessionMu.Unlock()
+					if hasSession {
+						audit("session")
+						return next(ctx, method, req)
+					}
 					askMu.Lock()
 					// Re-check in case another concurrent tool call granted session/always/trust while waiting.
 					if fresh, exists := loadClient(); exists {
@@ -169,6 +171,9 @@ func authorizeMiddleware(root string, loadClient func() (mcpservice.Client, bool
 							return next(ctx, method, req)
 						} else if pol == authz.PolicyDeny {
 							askMu.Unlock()
+							sessionMu.Lock()
+							delete(sessionAllow, perm)
+							sessionMu.Unlock()
 							audit("policy_deny")
 							return nil, errors.New("MCP 客户端没有执行此工具的权限")
 						}

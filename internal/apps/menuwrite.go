@@ -139,8 +139,8 @@ func (e *Engine) WriteMenuRecords(app, id string, w MenuWrite) (MenuData, error)
 	if err != nil {
 		return MenuData{}, err
 	}
-	if len(encoded) > 1<<20 {
-		return MenuData{}, errors.New("应用存储超过 1 MB")
+	if len(encoded) > 8<<20 {
+		return MenuData{}, errors.New("应用存储超过 8 MB")
 	}
 	if err := writePrivate(path, encoded); err != nil {
 		return MenuData{}, err

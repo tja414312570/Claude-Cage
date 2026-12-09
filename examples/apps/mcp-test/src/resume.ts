@@ -1,5 +1,7 @@
 import { app } from "cage:app";
-import { AiAssistConfig, AiFatalError, aiRecoverStep } from "./ai-assist.ts";
+import { type AiAssistConfig, AiFatalError, AiPermissionManager, aiRecoverStep } from "./ai-assist.ts";
+import { buildTaskContext, createAccountAppTools, createEscalateToUserHandler, createToolAuthorizer } from "./ai-app-tools.ts";
+import { HandoffStepSignal, RecordAndSkipSignal, UserChoiceSignal, pickRandomNickname } from "./claude-login.ts";
 import {
   actMcp,
   actTab,
@@ -29,7 +31,16 @@ import {
   selectResumeTargets,
 } from "./resume-model.ts";
 import {
+  deleteAccountSession,
+  exportSiteSession,
+  findRememberedProtonAccount,
+  importSiteSession,
+  loadAccountSession,
+  saveAccountSession,
+} from "./session-store.ts";
+import {
   type IPUsageRecord,
+  classifyFault,
   normalizeSchedulerPolicy,
   pruneIPUsageHistory,
   resolveInstanceExitIP,
@@ -54,6 +65,7 @@ const CLAUDE_MAIL_WAIT_MS = 90 * 1000;
 const CHECK_FAILED = /ブラウザを確認できませんでした|could not verify|couldn't verify|cannot verify|can't verify|verification failed|no se pudo verificar/i;
 const CHECK_RETRY = /もう一度試す|try again|再试一次|重试|reintentar/i;
 const PROTON_BAD_CREDS = /incorrect login credentials|incorrect|invalid|does not exist|not found|用户名或密码|不正确|无效|不存在|存在しません|見つかりません|アカウントが見つかり|メールアドレスが見つかり|正しくありません|間違|無効な/i;
+const PROTON_SUSPENDED = /Account suspended|account has been suspended|suspended due to|アカウントが停止|账号已被(暂停|封禁|停用)/i;
 const NICKNAMES = [
   "小林", "阿杰", "晓雨", "Mika", "Leo", "Nina", "Kai", "Yuki", "阿明", "小雪",
   "Hana", "Sora", "Ren", "Luna", "明远", "思琪", "Aiko", "Theo", "子涵", "Ivy",
@@ -71,16 +83,14 @@ const mailStamp = (text: string) => {
   return all.map(s => s.replace(/^\|\s*/, "")).sort().pop() || "";
 };
 
-class UserChoiceSignal extends Error {
-  choice: string;
-  reason: string;
-  constructor(choice: string, reason = "") {
-    super(reason || `用户选择：${choice}`);
-    this.name = "UserChoiceSignal";
-    this.choice = choice;
-    this.reason = reason;
-  }
-}
+const RESUME_PIPELINE_STEPS = [
+  "proton_verify_or_login",
+  "proton_recovery_bind",
+  "claude_login",
+  "claude_onboarding",
+  "extract_session_key",
+  "verify_session_key",
+];
 
 function parseResumeConfig(inputs: Record<string, any> = {}): ResumeConfig {
   const base = normalizeBatchConfig(inputs);
@@ -112,6 +122,7 @@ function parseResumeConfig(inputs: Record<string, any> = {}): ResumeConfig {
     autoSwitchBadIP: policy.autoSwitchBadIP,
     maxIPFailovers: policy.maxIPFailovers,
     autoRetryRounds: policy.autoRetryRounds,
+    ipChangePolicy: policy.ipChangePolicy,
     instanceGroup: base.instanceGroup,
     instanceCountry: base.instanceCountry,
     instanceTag: base.instanceTag,
@@ -128,10 +139,16 @@ export default app(async ({ inputs, cage, log }: any) => {
     provider: String(inputs?.ai_provider || "").trim() || undefined,
     maxSteps: 5,
   };
+  const aiUserPrompt = String(inputs?.ai_user_prompt || "").trim() || undefined;
 
   const storeLock = createStoreQueue();
   const humanLock = createSerialLock();
   const mailVerifyLock = createSerialLock();
+  const aiPermissionManager = new AiPermissionManager({
+    cage,
+    log,
+    onPrompt: createToolAuthorizer({ cage, humanLock, label: "继续未完成账号" }),
+  });
 
   const mutateAccount = (username: string, fn: (acc: any) => void) =>
     storeLock(async () => {
@@ -145,12 +162,33 @@ export default app(async ({ inputs, cage, log }: any) => {
       return acc;
     });
 
-  const deleteAccount = (username: string) =>
+  const deleteAccount = (username: string, reason = "用户决策删除") =>
     storeLock(async () => {
       const saved: any[] = (await cage.store.get("accounts")) || [];
+      const removed = saved.filter((r: any) => String(r.username || "").toLowerCase() === username.toLowerCase());
       const filtered = saved.filter((r: any) => String(r.username || "").toLowerCase() !== username.toLowerCase());
       await cage.store.set("accounts", filtered);
-    });
+      const deletedList: any[] = (await cage.store.get("deleted_accounts")) || [];
+      const now = new Date().toISOString();
+      if (removed.length > 0) {
+        for (const item of removed) {
+          deletedList.push({
+            ...item,
+            deleted_at: now,
+            deleted_reason: reason,
+            deleted_from_action: "resume-accounts",
+          });
+        }
+      } else {
+        deletedList.push({
+          username,
+          deleted_at: now,
+          deleted_reason: reason,
+          deleted_from_action: "resume-accounts",
+        });
+      }
+      await cage.store.set("deleted_accounts", deletedList);
+    }).then(() => deleteAccountSession(cage, storeLock, username));
 
   const allAccounts: any[] = (await cage.store.get("accounts")) || [];
   const allTargets = selectResumeTargets(allAccounts, cfg);
@@ -250,6 +288,27 @@ export default app(async ({ inputs, cage, log }: any) => {
     ipUsage,
     sleep: ms => cage.sleep(ms),
     onRecordIPUsage: recordIPUsage,
+    onAccountSwitched: async (account, inst, info) => {
+      const uname = String(account?.username || "").trim();
+      if (!uname) return;
+      await mutateAccount(uname, acc => {
+        const modeLabel = info.reason === "same_country" ? "同国家自动切换" : "健康IP自动切换";
+        acc.instance = inst.name;
+        acc.instance_id = inst.id;
+        if (info.toIP) {
+          acc.exit_ip = info.toIP;
+          acc.claude_exit_ip = info.toIP;
+        }
+        if (inst.exit_country) {
+          acc.exit_country = inst.exit_country;
+        }
+        if (inst.exit_country_name) {
+          acc.exit_location = inst.exit_country_name;
+        }
+        acc.last_ip_used_at = new Date().toISOString();
+        acc.ip_switch_note = `${modeLabel}：${info.fromIP} → ${info.toIP || inst.name}${inst.exit_country ? ` (${inst.exit_country})` : ""}`;
+      });
+    },
     onAffinityDecision: async (info: AffinityDecisionInfo) => {
       const uname = info.account?.username || "";
       const alts = info.alternatives || [];
@@ -293,7 +352,7 @@ export default app(async ({ inputs, cage, log }: any) => {
     log,
     onProgress: msg => cage.status(msg),
     startInstance: async inst => {
-      await callMcp(cage, "instance_start", { instance: inst.id }, 300);
+      await callMcp(cage, "instance_start", { instance: inst.id }, 600);
       await ensureInstanceInternetOpen(cage, log, inst, "启动实例后检查外网状态");
     },
     stopInstance: async inst => {
@@ -304,6 +363,7 @@ export default app(async ({ inputs, cage, log }: any) => {
       await ensureInstanceInternetOpen(cage, log, inst, "操作前检查外网状态");
       await cleanInstanceEnvironment(cage, log, inst);
     },
+    queryHostMemory: () => callMcp(cage, "host_memory", {}, 10).catch(() => null),
     runAccount: async ({ account, stage }, inst, workerIdx) => {
       const username = String(account.username);
       const email = `${username}@proton.me`;
@@ -316,19 +376,7 @@ export default app(async ({ inputs, cage, log }: any) => {
         });
       }
 
-      const escalateToUser = async (info: { reason: string; category: string; options: { value: string; label: string; description?: string }[] }) =>
-        humanLock(async () => {
-          cage.status(`${label} 等待你决定下一步：${info.reason}`);
-          const chosen = await cage
-            .ask({
-              title: `${label} · AI 异常诊断建议`,
-              message: `${info.reason}\n\n请从以下 AI 建议中选择如何处理：`,
-              options: info.options,
-            })
-            .catch(() => "pause");
-          cage.status("");
-          return String(chosen || "pause");
-        });
+      const escalateToUser = createEscalateToUserHandler({ cage, humanLock, label });
 
       const protonEmailAssist = new Map<string, (p: any) => Promise<boolean>>();
       const assistFor = (tab: string, site: string) => {
@@ -390,43 +438,74 @@ export default app(async ({ inputs, cage, log }: any) => {
         });
 
       const settleWithAi = async (T: any, goal: string, expected: string, ready: (p: any) => boolean, check: (p: any) => boolean, site: string, tries = 40) => {
-        let last: any = null;
-        for (let i = 0; i < tries; i++) {
-          if (i) await cage.sleep(1000);
-          const p = await callMcp(cage, "browser_snapshot", T).catch(() => null);
-          if (!p || !(p.text || "").trim()) continue;
-          last = p;
-          if (check(p)) {
-            await cage.sleep(5000);
-            const again = await callMcp(cage, "browser_snapshot", T).catch(() => null);
-            if (again && check(again)) {
-              await awaitHuman(T.tab, site, check);
+        for (let retryRound = 0; retryRound < 3; retryRound++) {
+          let last: any = null;
+          for (let i = 0; i < tries; i++) {
+            if (i) await cage.sleep(1000);
+            const p = await callMcp(cage, "browser_snapshot", T).catch(() => null);
+            if (!p || !(p.text || "").trim()) continue;
+            last = p;
+            if (check(p)) {
+              await cage.sleep(5000);
+              const again = await callMcp(cage, "browser_snapshot", T).catch(() => null);
+              if (again && check(again)) {
+                await awaitHuman(T.tab, site, check);
+              }
+              continue;
             }
-            continue;
+            if (ready(p)) return p;
           }
-          if (ready(p)) return p;
+          const errMsg = `等不到${goal}（当前：${last?.title || "无页面"} ${hideToken(last?.url || "")}）`;
+          const rec = await aiRecoverStep({
+            cage,
+            log,
+            inst,
+            tab: T.tab,
+            goal,
+            expected,
+            errorText: errMsg,
+            checkReady: ready,
+            cfg: aiCfg,
+            userPrompt: aiUserPrompt,
+            permissionManager: aiPermissionManager,
+            taskContext: buildTaskContext({
+              action: "resume-accounts",
+              stepName: goal,
+              pipelineSteps: RESUME_PIPELINE_STEPS,
+              currentStep: goal,
+              account,
+              username,
+              tabs: { proton: ptab, active: T.tab },
+            }),
+            appTools: createAccountAppTools({
+              cage,
+              log,
+              inst,
+              defaultTab: T.tab,
+              username,
+              getAccount: () => mutateAccount(username, () => {}),
+              mutateAccount: fn => mutateAccount(username, fn),
+              deleteAccount: reason => deleteAccount(username, reason),
+            }),
+            onEscalateToUser: escalateToUser,
+          });
+          if (rec.outcome === "retry_step") continue;
+          if (rec.outcome === "need_human") {
+            await awaitHuman(T.tab, site, p => !(ready(p)));
+            return (await callMcp(cage, "browser_snapshot", T).catch(() => rec.snapshot)) || rec.snapshot;
+          }
+          if (rec.outcome === "user_choice") {
+            throw new UserChoiceSignal(rec.choice, rec.reason);
+          }
+          if (rec.outcome === "handoff_step") {
+            throw new HandoffStepSignal(rec.resumeAtStep, rec.statePatch, rec.reason);
+          }
+          if (rec.outcome === "record_and_skip") {
+            throw new RecordAndSkipSignal(rec);
+          }
+          return rec.snapshot;
         }
-        const errMsg = `等不到${goal}（当前：${last?.title || "无页面"} ${hideToken(last?.url || "")}）`;
-        const rec = await aiRecoverStep({
-          cage,
-          log,
-          inst,
-          tab: T.tab,
-          goal,
-          expected,
-          errorText: errMsg,
-          checkReady: ready,
-          cfg: aiCfg,
-          onEscalateToUser: escalateToUser,
-        });
-        if (rec.outcome === "need_human") {
-          await awaitHuman(T.tab, site, p => !(ready(p)));
-          return (await callMcp(cage, "browser_snapshot", T).catch(() => rec.snapshot)) || rec.snapshot;
-        }
-        if (rec.outcome === "user_choice") {
-          throw new UserChoiceSignal(rec.choice, rec.reason);
-        }
-        return rec.snapshot;
+        throw new Error(`重试后仍等不到${goal}`);
       };
 
       const safeClick = async (T: any, box: any, desc: string, readyCheck: (p: any) => boolean, checkHuman: (p: any) => boolean, site: string) => {
@@ -448,14 +527,44 @@ export default app(async ({ inputs, cage, log }: any) => {
             errorText: String(err?.message || err),
             checkReady: readyCheck,
             cfg: aiCfg,
+            userPrompt: aiUserPrompt,
+            permissionManager: aiPermissionManager,
+            taskContext: buildTaskContext({
+              action: "resume-accounts",
+              stepName: desc,
+              pipelineSteps: RESUME_PIPELINE_STEPS,
+              currentStep: desc,
+              account,
+              username,
+              tabs: { proton: ptab, active: T.tab },
+            }),
+            appTools: createAccountAppTools({
+              cage,
+              log,
+              inst,
+              defaultTab: T.tab,
+              username,
+              getAccount: () => mutateAccount(username, () => {}),
+              mutateAccount: fn => mutateAccount(username, fn),
+              deleteAccount: reason => deleteAccount(username, reason),
+            }),
             onEscalateToUser: escalateToUser,
           });
+          if (rec.outcome === "retry_step") {
+            return await settleWithAi(T, desc, `${desc}成功提交`, readyCheck, checkHuman, site, 10);
+          }
           if (rec.outcome === "need_human") {
             await awaitHuman(T.tab, site, p => !readyCheck(p));
             return (await callMcp(cage, "browser_snapshot", T).catch(() => rec.snapshot)) || rec.snapshot;
           }
           if (rec.outcome === "user_choice") {
             throw new UserChoiceSignal(rec.choice, rec.reason);
+          }
+          if (rec.outcome === "handoff_step") {
+            throw new HandoffStepSignal(rec.resumeAtStep, rec.statePatch, rec.reason);
+          }
+          if (rec.outcome === "record_and_skip") {
+            throw new RecordAndSkipSignal(rec);
           }
           return rec.snapshot;
         }
@@ -477,7 +586,8 @@ export default app(async ({ inputs, cage, log }: any) => {
       };
 
       await limitTabs(cage, log, inst);
-      const ptab = await takeTab(cage, log, inst, PROTON_LOGIN_URL, /(^|\.)proton\.me$/);
+      const savedProtonSnapshot = await loadAccountSession(cage, username, "proton");
+      const ptab = await takeTab(cage, log, inst, savedProtonSnapshot ? "about:blank" : PROTON_LOGIN_URL, /(^|\.)proton\.me$/);
       const P = { instance: inst.id, tab: ptab };
       const psnap = () => callMcp(cage, "browser_snapshot", P).catch(() => null);
 
@@ -494,34 +604,119 @@ export default app(async ({ inputs, cage, log }: any) => {
         /人間であることを確認|セキュリティ検証|Verify you are human/i.test(p?.text || "") ||
         ((p?.frames || []) as string[]).some(s => /captcha|hcaptcha|arkose|turnstile|verify\.proton/i.test(s));
 
-      // Helper: sign into Proton; detects non-existent credentials cleanly.
+      const exportAndSaveProton = async () => {
+        const bundle = await exportSiteSession(cage, log, inst, ptab, "proton");
+        if (bundle) {
+          await saveAccountSession(cage, storeLock, username, "proton", bundle).catch((e: any) =>
+            log?.warn?.(`${label} 保存 Proton 会话快照失败（不影响继续）：${e?.message || e}`),
+          );
+        }
+      };
+
+      // Helper: sign into Proton; tries saved session first, then detects non-existent credentials cleanly.
       const signInProton = async () => {
         if (!password) throw new Error(`账号 ${email} 缺少 Proton 密码`);
-        await actTab(cage, log, inst, P, /(^|\.)proton\.me$/, PROTON_LOGIN_URL, "browser_activate", { show: true });
-        await callMcp(cage, "browser_navigate", { ...P, url: PROTON_LOGIN_URL });
-        const onLogin = (q: any) => protonLoaded(q) && !!userBox(q);
-        const onSwitch = (q: any) => protonLoaded(q) && (!!addAccount(q) || !!signOutAll(q) || /\/switch/.test(q.url || ""));
-        let p = await settleWithAi(P, "打开 Proton 登录页", "显示用户名/邮箱输入框", q => onLogin(q) || onSwitch(q), protonCheck, "Proton", 45);
-        if (!onLogin(p)) {
-          if (!addAccount(p) && !signOutAll(p)) {
-            await callMcp(cage, "browser_navigate", { ...P, url: PROTON_SWITCH_URL });
-            p = await settleWithAi(P, "Proton 账号切换页", "显示添加账号或退出所有账号按钮", onSwitch, protonCheck, "Proton", 40);
-          }
-          const btn = addAccount(p) || signOutAll(p);
-          if (!btn) throw new Error("Proton 未给出登录表单");
-          await actMcp(cage, log, "browser_click", { ...P, x: btn.x, y: btn.y });
-          p = await settleWithAi(P, "Proton 登录表单", "显示邮箱输入框", onLogin, protonCheck, "Proton", 40);
-        }
-        const box = userBox(p);
-        await clickAndType(P, box, email);
-        p = (await psnap()) || p;
-        const go = submitBelow(p, box);
-        if (!go) throw new Error("Proton 邮箱框下找不到继续按钮");
-        await actMcp(cage, log, "browser_click", { ...P, x: go.x, y: go.y });
+        const isSignedInProton = (q: any) =>
+          Boolean(q) && (LOGGED_IN.test(q.url || "") || (/(^|\.)proton\.me$/.test(hostOf(q.url || "")) && !/\/login|\/switch|\/mail$/.test(q.url || "") && !userBox(q) && !passBox(q)));
 
-        p = await settleWithAi(P, "Proton 密码框", "显示密码输入框或提示账号不存在", q => protonLoaded(q) && (!!passBox(q) || PROTON_BAD_CREDS.test(q.text || "") || LOGGED_IN.test(q.url || "")), protonCheck, "Proton", 35);
-        if (PROTON_BAD_CREDS.test(p.text || "") && !passBox(p)) {
-          return { exists: false };
+        let p: any = null;
+        let skipToPassword = false;
+        const savedProton = savedProtonSnapshot || (await loadAccountSession(cage, username, "proton"));
+        if (savedProton) {
+          const imported = await importSiteSession(cage, log, inst, ptab, savedProton, "https://mail.proton.me");
+          if (imported?.ok) {
+            await actTab(cage, log, inst, P, /(^|\.)proton\.me$/, "https://mail.proton.me/inbox", "browser_activate", { show: true });
+            await callMcp(cage, "browser_navigate", { ...P, url: "https://mail.proton.me/inbox" }).catch(() => null);
+            for (let i = 0; i < 12; i++) {
+              await cage.sleep(1200);
+              const q = await psnap();
+              if (!q) continue;
+              if (isSignedInProton(q)) {
+                log.info(`${label} 已通过持久化会话免密进入 Proton`);
+                await exportAndSaveProton();
+                return { exists: true };
+              }
+              if (/\/switch/.test(q.url || "")) {
+                const card = findRememberedProtonAccount(q, email, username);
+                if (card) {
+                  log.info(`${label} 在 Proton 账号选择页点击已记住账号 ${email}`);
+                  await actMcp(cage, log, "browser_click", { ...P, x: card.x, y: card.y });
+                  for (let j = 0; j < 10; j++) {
+                    await cage.sleep(1200);
+                    const q2 = await psnap();
+                    if (!q2) continue;
+                    if (isSignedInProton(q2)) {
+                      log.info(`${label} 点击已记住账号后直接恢复 Proton 登录`);
+                      await exportAndSaveProton();
+                      return { exists: true };
+                    }
+                    if (passBox(q2) && !userBox(q2)) {
+                      p = q2;
+                      skipToPassword = true;
+                      break;
+                    }
+                  }
+                  break;
+                }
+              }
+              if (userBox(q) || passBox(q)) break;
+            }
+          }
+          if (!skipToPassword) {
+            log.info(`${label} 已保存的 Proton 会话需要重新认证，回退账号密码登录…`);
+          }
+        }
+
+        if (!skipToPassword) {
+          await actTab(cage, log, inst, P, /(^|\.)proton\.me$/, PROTON_LOGIN_URL, "browser_activate", { show: true });
+          await callMcp(cage, "browser_navigate", { ...P, url: PROTON_LOGIN_URL });
+          const onLogin = (q: any) => protonLoaded(q) && !!userBox(q);
+          const onSwitch = (q: any) => protonLoaded(q) && (!!addAccount(q) || !!signOutAll(q) || /\/switch/.test(q.url || ""));
+          p = await settleWithAi(P, "打开 Proton 登录页", "显示用户名/邮箱输入框", q => onLogin(q) || onSwitch(q), protonCheck, "Proton", 45);
+          if (!onLogin(p)) {
+            if (/\/switch/.test(p?.url || "")) {
+              const card = findRememberedProtonAccount(p, email, username);
+              if (card) {
+                await actMcp(cage, log, "browser_click", { ...P, x: card.x, y: card.y });
+                for (let i = 0; i < 10; i++) {
+                  await cage.sleep(1000);
+                  const q2 = await psnap();
+                  if (q2 && isSignedInProton(q2)) {
+                    await exportAndSaveProton();
+                    return { exists: true };
+                  }
+                  if (q2 && passBox(q2)) {
+                    p = q2;
+                    skipToPassword = true;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          if (!skipToPassword) {
+            if (!onLogin(p)) {
+              if (!addAccount(p) && !signOutAll(p)) {
+                await callMcp(cage, "browser_navigate", { ...P, url: PROTON_SWITCH_URL });
+                p = await settleWithAi(P, "Proton 账号切换页", "显示添加账号或退出所有账号按钮", onSwitch, protonCheck, "Proton", 40);
+              }
+              const btn = addAccount(p) || signOutAll(p);
+              if (!btn) throw new Error("Proton 未给出登录表单");
+              await actMcp(cage, log, "browser_click", { ...P, x: btn.x, y: btn.y });
+              p = await settleWithAi(P, "Proton 登录表单", "显示邮箱输入框", onLogin, protonCheck, "Proton", 40);
+            }
+            const box = userBox(p);
+            await clickAndType(P, box, email);
+            p = (await psnap()) || p;
+            const go = submitBelow(p, box);
+            if (!go) throw new Error("Proton 邮箱框下找不到继续按钮");
+            await actMcp(cage, log, "browser_click", { ...P, x: go.x, y: go.y });
+
+            p = await settleWithAi(P, "Proton 密码框", "显示密码输入框或提示账号不存在", q => protonLoaded(q) && (!!passBox(q) || PROTON_BAD_CREDS.test(q.text || "") || LOGGED_IN.test(q.url || "")), protonCheck, "Proton", 35);
+            if (PROTON_BAD_CREDS.test(p.text || "") && !passBox(p)) {
+              return { exists: false };
+            }
+          }
         }
         const pw = passBox(p);
         if (pw) {
@@ -540,9 +735,37 @@ export default app(async ({ inputs, cage, log }: any) => {
               await awaitHuman(P.tab, "Proton", protonCheck);
               continue;
             }
+            if (PROTON_SUSPENDED.test(q.text || "")) {
+              const reason = "Proton 弹窗提示 Account suspended（账号已被反滥用系统封禁），无法继续登录。";
+              await mutateAccount(username, acc => {
+                acc.proton_status = "已封禁";
+                acc.banned = true;
+                acc.last_error = reason;
+                acc.fault_category = "banned";
+                acc.fault_at = new Date().toISOString();
+                acc.check_state = "已封禁";
+                acc.check_error = reason;
+              }).catch(() => null);
+              const chosen = await escalateToUser({
+                reason,
+                category: "banned",
+                options: [
+                  { value: "delete", label: "删除此账号记录", description: "从「账号管理」移除并记入「已删除记录」" },
+                  { value: "skip", label: "标记已封禁并跳过", description: "保留记录（标记为已封禁），继续处理下一个账号" },
+                  { value: "pause", label: "仅暂停此实例任务", description: "停止本实例，让其他并发实例继续运行" },
+                ],
+              });
+              if (chosen === "delete" || chosen === "skip") {
+                throw new UserChoiceSignal(chosen, reason);
+              }
+              throw new AiFatalError(reason, "banned");
+            }
             if (PROTON_BAD_CREDS.test(q.text || "")) return { exists: false };
             const ok = LOGGED_IN.test(q.url || "") || (/(^|\.)proton\.me$/.test(hostOf(q.url || "")) && !/\/login|\/switch/.test(q.url || "") && !passBox(q));
-            if (ok) return { exists: true };
+            if (ok) {
+              await exportAndSaveProton();
+              return { exists: true };
+            }
           }
           const rec = await aiRecoverStep({
             cage,
@@ -554,9 +777,30 @@ export default app(async ({ inputs, cage, log }: any) => {
             errorText: "提交 Proton 密码后未进入已登录页面",
             checkReady: q => LOGGED_IN.test(q?.url || "") || MAIL_HOST.test(hostOf(q?.url || "")) || PROTON_BAD_CREDS.test(q?.text || ""),
             cfg: aiCfg,
+            userPrompt: aiUserPrompt,
+            permissionManager: aiPermissionManager,
+            taskContext: buildTaskContext({
+              action: "resume-accounts",
+              stepName: "proton_login",
+              pipelineSteps: RESUME_PIPELINE_STEPS,
+              currentStep: "proton_verify_or_login",
+              account,
+              username,
+              tabs: { proton: P.tab, active: P.tab },
+            }),
+            appTools: createAccountAppTools({
+              cage,
+              log,
+              inst,
+              defaultTab: P.tab,
+              username,
+              getAccount: () => mutateAccount(username, () => {}),
+              mutateAccount: fn => mutateAccount(username, fn),
+              deleteAccount: reason => deleteAccount(username, reason),
+            }),
             onEscalateToUser: escalateToUser,
           });
-          if (rec.outcome === "need_human") {
+          if (rec.outcome === "need_human" || rec.outcome === "retry_step") {
             await awaitHuman(
               P.tab,
               "Proton",
@@ -571,6 +815,10 @@ export default app(async ({ inputs, cage, log }: any) => {
           } else if (rec.outcome === "user_choice") {
             if (rec.choice === "reregister") return { exists: false, forceReregister: true };
             throw new UserChoiceSignal(rec.choice, rec.reason);
+          } else if (rec.outcome === "handoff_step") {
+            throw new HandoffStepSignal(rec.resumeAtStep, rec.statePatch, rec.reason);
+          } else if (rec.outcome === "record_and_skip") {
+            throw new RecordAndSkipSignal(rec);
           }
           const after = (await psnap()) || rec.snapshot;
           if (PROTON_BAD_CREDS.test(after?.text || "")) return { exists: false };
@@ -581,6 +829,7 @@ export default app(async ({ inputs, cage, log }: any) => {
             throw new Error(`完成恢复/人机验证后仍未进入 Proton 已登录页（当前：${after?.title || "未知"} ${hideToken(after?.url || "")}）`);
           }
         }
+        await exportAndSaveProton();
         return { exists: true };
       };
 
@@ -603,8 +852,8 @@ export default app(async ({ inputs, cage, log }: any) => {
                 ],
               });
               if (choice === "delete") {
-                await deleteAccount(username);
-                log.info(`${label} 用户选择删除不存在的账号记录`);
+                await deleteAccount(username, "探测登录时 Proton 账号不存在，用户选择删除");
+                log.info(`${label} 用户选择删除不存在的账号记录（已记入「已删除记录」）`);
                 return { stage: "unverified_proton", action: "deleted", skipped: true };
               }
               if (choice === "pause") {
@@ -739,6 +988,7 @@ export default app(async ({ inputs, cage, log }: any) => {
                 delete acc.last_error;
                 delete acc.fault_category;
               });
+              await exportAndSaveProton();
             });
           } else {
             await mutateAccount(username, acc => {
@@ -845,27 +1095,55 @@ export default app(async ({ inputs, cage, log }: any) => {
           return newlyBound;
         };
 
-        // Stage 2: Recovery email binding & verification under MailVerifyLock.
-        if (currentStage === "needs_recovery") {
-          await cage.step(`${label} 绑定并验证密保邮箱`, async () => {
-            await ensureRecoveryEmailVerified();
-          });
-          currentStage = classifyAccount(await mutateAccount(username, () => {}));
-        }
+              if (stepIdx === 1) {
+                // Stage 2: Recovery email binding & verification under MailVerifyLock.
+                if (currentStage === "needs_recovery" || forceRecovery) {
+                  forceRecovery = false;
+                  await cage.step(`${label} 绑定并验证密保邮箱`, async () => {
+                    await ensureRecoveryEmailVerified();
+                  });
+                  currentStage = classifyAccount(await mutateAccount(username, () => {}));
+                }
+                stepIdx = 2;
+                continue;
+              }
 
-        // Stage 3: Claude registration / login & sessionKey capture.
-        if (currentStage === "needs_claude") {
-          await cage.step(`${label} 登录 Claude 并提取 Session Key`, async () => {
-            const ctab = await takeTab(cage, log, inst, CLAUDE_URL, CLAUDE_HOST, [ptab]);
-            const C = { instance: inst.id, tab: ctab };
-            const csnap = () => callMcp(cage, "browser_snapshot", C).catch(() => null);
-            await actTab(cage, log, inst, C, CLAUDE_HOST, CLAUDE_URL, "browser_activate", { show: true });
-            const emailBox = (p: any) => (p?.elements || []).find((e: any) => e.tag === "input" && (e.type === "email" || /mail|メール|邮箱|郵件/i.test(e.label || "")));
-            const signedIn = (p: any) => CLAUDE_HOST.test(hostOf(p?.url || "")) && !/\/(login|magic-link|verify)/.test(p?.url || "") && !emailBox(p);
-            let p = await settleWithAi(C, "claude.ai 登录页", "显示邮箱输入框或已登录主页", q => !!emailBox(q) || signedIn(q), CLAUDE_CHECK, "claude.ai", 40);
+              if (stepIdx === 2) {
+                // Stage 3: Claude registration / login & sessionKey capture.
+                if (currentStage === "needs_claude" || forceClaude) {
+                  forceClaude = false;
+                  const subStep = claudeHandoffSub;
+                  claudeHandoffSub = "";
+                  await cage.step(`${label} 登录 Claude 并提取 Session Key`, async () => {
+                    const savedClaude = subStep ? null : await loadAccountSession(cage, username, "claude");
+                    const ctab = await takeTab(cage, log, inst, savedClaude ? "about:blank" : CLAUDE_URL, CLAUDE_HOST, [ptab]);
+                    const C = { instance: inst.id, tab: ctab };
+                    const csnap = () => callMcp(cage, "browser_snapshot", C).catch(() => null);
+                    let p: any = null;
+                    if (subStep === "extract_session_key") {
+                      p = await csnap();
+                    } else {
+                      let claudeInjected = false;
+                      if (savedClaude) {
+                        const imported = await importSiteSession(cage, log, inst, ctab, savedClaude, "https://claude.ai");
+                        if (imported?.ok) {
+                          claudeInjected = true;
+                          await callMcp(cage, "browser_navigate", { ...C, url: "https://claude.ai/" }).catch(() => null);
+                          await cage.sleep(2500);
+                        } else {
+                          await callMcp(cage, "browser_navigate", { ...C, url: CLAUDE_URL }).catch(() => null);
+                        }
+                      }
+                      await actTab(cage, log, inst, C, CLAUDE_HOST, claudeInjected ? "https://claude.ai/" : CLAUDE_URL, "browser_activate", { show: true });
+                      const emailBox = (p: any) => (p?.elements || []).find((e: any) => e.tag === "input" && (e.type === "email" || /mail|メール|邮箱|郵件/i.test(e.label || "")));
+                      const signedIn = (p: any) => CLAUDE_HOST.test(hostOf(p?.url || "")) && !/\/(login|magic-link|verify)/.test(p?.url || "") && !emailBox(p);
+                      if (subStep === "claude_onboarding") {
+                        p = await csnap();
+                      } else {
+                        p = await settleWithAi(C, "claude.ai 登录页", "显示邮箱输入框或已登录主页", q => !!emailBox(q) || signedIn(q), CLAUDE_CHECK, "claude.ai", 40);
 
-            if (!signedIn(p)) {
-              const box = emailBox(p);
+                        if (!signedIn(p)) {
+                          const box = emailBox(p);
               await clickAndType(C, box, email);
               p = (await csnap()) || p;
               const go = (p.elements || []).filter((e: any) => (e.tag === "button" || e.type === "submit") && e.y > box.y && e.label && !/Google|Apple|SSO/i.test(e.label)).sort((a: any, b: any) => a.y - b.y)[0];
@@ -1050,7 +1328,13 @@ export default app(async ({ inputs, cage, log }: any) => {
                 const nameInp = (p.elements || []).find((e: any) => (e.tag === "input" || e.tag === "textarea") && !e.secret && e.type !== "checkbox" && !e.value);
                 if (nameInp) {
                   const latestAcc = await mutateAccount(username, () => {});
-                  const nick = String(latestAcc?.nickname || account.nickname || "").trim() || "Leo";
+                  const existing = String(latestAcc?.nickname || account.nickname || "").trim();
+                  const nick = existing || pickRandomNickname(cage);
+                  if (!existing) {
+                    await mutateAccount(username, acc => {
+                      if (!String(acc.nickname || "").trim()) acc.nickname = nick;
+                    });
+                  }
                   await clickAndType(C, nameInp, nick);
                   log.info(`${label} 引导页填入昵称 ${nick}`);
                 }
@@ -1059,7 +1343,13 @@ export default app(async ({ inputs, cage, log }: any) => {
                 onboardingPages.push(next.label.trim());
               } else if (askName && !askName.value) {
                 const latestAcc = await mutateAccount(username, () => {});
-                const nick = String(latestAcc?.nickname || account.nickname || "").trim() || "Leo";
+                const existing = String(latestAcc?.nickname || account.nickname || "").trim();
+                const nick = existing || pickRandomNickname(cage);
+                if (!existing) {
+                  await mutateAccount(username, acc => {
+                    if (!String(acc.nickname || "").trim()) acc.nickname = nick;
+                  });
+                }
                 await clickAndType(C, askName, nick);
                 log.info(`${label} 引导页填入昵称 ${nick}`);
                 onboardingPages.push(`名字 ${nick}`);
@@ -1076,125 +1366,209 @@ export default app(async ({ inputs, cage, log }: any) => {
                   errorText: `claude.ai 停在引导页：${headOf(p)}`,
                   checkReady: q => !!composer(q),
                   cfg: aiCfg,
+                  userPrompt: aiUserPrompt,
+                  permissionManager: aiPermissionManager,
+                  taskContext: buildTaskContext({
+                    action: "resume-accounts",
+                    stepName: "claude_onboarding",
+                    pipelineSteps: RESUME_PIPELINE_STEPS,
+                    currentStep: "claude_onboarding",
+                    account,
+                    username,
+                    tabs: { proton: ptab, claude: C.tab, active: C.tab },
+                  }),
+                  appTools: createAccountAppTools({
+                    cage,
+                    log,
+                    inst,
+                    defaultTab: C.tab,
+                    username,
+                    getAccount: () => mutateAccount(username, () => {}),
+                    mutateAccount: fn => mutateAccount(username, fn),
+                    deleteAccount: reason => deleteAccount(username, reason),
+                  }),
                   onEscalateToUser: escalateToUser,
                 });
                 if (rec.outcome === "need_human") {
                   await awaitHuman(C.tab, "claude.ai", q => CLAUDE_CHECK(q) || !composer(q));
+                } else if (rec.outcome === "retry_step") {
+                  step = Math.max(-1, step - 6);
                 } else if (rec.outcome === "user_choice") {
                   throw new UserChoiceSignal(rec.choice, rec.reason);
+                } else if (rec.outcome === "handoff_step") {
+                  throw new HandoffStepSignal(rec.resumeAtStep, rec.statePatch, rec.reason);
+                } else if (rec.outcome === "record_and_skip") {
+                  throw new RecordAndSkipSignal(rec);
                 }
-                p = (await csnap()) || rec.snapshot || p;
-                same = 0;
-                lastShape = "";
+                    same = 0;
+                    lastShape = "";
+                  }
+                }
               }
-            }
 
-            if (composer(p)) {
-              log.info(`${label} 已进入 Claude：${p?.title}（${hideToken(p?.url || "")}）${onboardingPages.length ? `；经过：${onboardingPages.join(" → ")}` : ""}`);
-              const mine = await mutateAccount(username, () => {});
-              if (mine?.claude_hello_sent_at) {
-                log.info(`${label} 该账户已在 ${mine.claude_hello_sent_at} 发过 hello，不再重复发送`);
-              } else {
-                const box = composer(p);
-                await actMcp(cage, log, "browser_click", { ...C, x: box.x, y: box.y });
-                await cage.sleep(300);
-                await actMcp(cage, log, "browser_type", { ...C, text: "hello" });
-                await cage.sleep(400);
-                await actMcp(cage, log, "browser_key", { ...C, key: "Enter" });
-                const sentAt = new Date().toISOString();
-                log.info(`${label} 已在 Claude 输入框（${box.x}, ${box.y}）发送“hello”`);
-                let reply = "";
-                for (let i = 0; i < 60 && !reply; i++) {
-                  await cage.sleep(1500);
-                  const q = await csnap();
-                  if (!q || !/\/chat\//.test(q.url || "")) continue;
-                  const busy = btnOf(q, /停止|Stop/i);
-                  const lines = (q.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean);
-                  const at = lines.lastIndexOf("hello");
-                  const after = at >= 0
-                    ? lines.slice(at + 1).filter((l: string) =>
-                        l.length > 3 && !/^(Claude の応答|あなたの入力|コピー|Copy|再試行|Retry|編集|Edit|返信|Reply|Claude は AI|Claude can make mistakes)/i.test(l),
-                      )
-                    : [];
-                  if (!busy && after.length && i > 1) reply = after.slice(0, 3).join(" / ");
-                  p = q;
+              if (subStep !== "extract_session_key") {
+                if (composer(p)) {
+                  log.info(`${label} 已进入 Claude：${p?.title}（${hideToken(p?.url || "")}）${onboardingPages.length ? `；经过：${onboardingPages.join(" → ")}` : ""}`);
+                  const mine = await mutateAccount(username, () => {});
+                  if (mine?.claude_hello_sent_at) {
+                    log.info(`${label} 该账户已在 ${mine.claude_hello_sent_at} 发过 hello，不再重复发送`);
+                  } else {
+                    const box = composer(p);
+                    await actMcp(cage, log, "browser_click", { ...C, x: box.x, y: box.y });
+                    await cage.sleep(300);
+                    await actMcp(cage, log, "browser_type", { ...C, text: "hello" });
+                    await cage.sleep(400);
+                    await actMcp(cage, log, "browser_key", { ...C, key: "Enter" });
+                    const sentAt = new Date().toISOString();
+                    log.info(`${label} 已在 Claude 输入框（${box.x}, ${box.y}）发送“hello”`);
+                    let reply = "";
+                    for (let i = 0; i < 60 && !reply; i++) {
+                      await cage.sleep(1500);
+                      const q = await csnap();
+                      if (!q || !/\/chat\//.test(q.url || "")) continue;
+                      const busy = btnOf(q, /停止|Stop/i);
+                      const lines = (q.text || "").split("\n").map((l: string) => l.trim()).filter(Boolean);
+                      const at = lines.lastIndexOf("hello");
+                      const after = at >= 0
+                        ? lines.slice(at + 1).filter((l: string) =>
+                            l.length > 3 && !/^(Claude の応答|あなたの入力|コピー|Copy|再試行|Retry|編集|Edit|返信|Reply|Claude は AI|Claude can make mistakes)/i.test(l),
+                          )
+                        : [];
+                      if (!busy && after.length && i > 1) reply = after.slice(0, 3).join(" / ");
+                      p = q;
+                    }
+                    if (!reply) throw new Error(`发送 hello 后 90 秒内没有看到 Claude 的回复：${headOf(p)}`);
+                    log.info(`${label} Claude 回复：${reply}（${hideToken(p.url || "")}）`);
+                    const chatUrl = p.url;
+                    await mutateAccount(username, acc => {
+                      acc.claude_hello_sent_at = sentAt;
+                      acc.claude_hello_reply = reply;
+                      acc.claude_chat_url = chatUrl;
+                    });
+                  }
+                } else {
+                  log.warn(`${label} 尚未看到 Claude 聊天输入框（${headOf(p)}），尝试直接读取 sessionKey Cookie`);
                 }
-                if (!reply) throw new Error(`发送 hello 后 90 秒内没有看到 Claude 的回复：${headOf(p)}`);
-                log.info(`${label} Claude 回复：${reply}（${hideToken(p.url || "")}）`);
-                const chatUrl = p.url;
+              }
+
+              let value = "", info: any = null;
+              for (let i = 0; i < 15 && !value; i++) {
+                if (i) await cage.sleep(1500);
+                const list = await callMcp(cage, "cage_call", { instance: inst.id, operation: "browser.cookies", input: { id: ctab, mode: "list", scope: "site", query: "sessionKey" } });
+                info = (list.cookies || []).find((c: any) => c.name === "sessionKey" && /(^|\.)claude\.ai$/.test(c.domain));
+                if (!info) continue;
+                const d = await callMcp(cage, "cage_call", { instance: inst.id, operation: "browser.cookies", input: { id: ctab, mode: "details", scope: "site", query: "sessionKey", cookieKey: info.key } });
+                value = d.value || "";
+              }
+              if (!value) throw new Error("读不到 claude.ai 的 sessionKey Cookie");
+
+              await mutateAccount(username, acc => {
+                acc.claude_email = email;
+                acc.claude_session_key = value;
+                acc.claude_session_key_expires = info.expires ? new Date(info.expires * 1000).toISOString() : null;
+                acc.claude_session_key_saved_at = new Date().toISOString();
+                acc.instance = inst.name;
+                acc.instance_id = inst.id;
+                const instExit = resolveInstanceExitIP(inst, exitIPByProxy);
+                if (instExit) {
+                  acc.exit_ip = instExit;
+                  acc.claude_exit_ip = instExit;
+                }
+                acc.last_ip_used_at = new Date().toISOString();
+                delete acc.last_error;
+                delete acc.fault_category;
+              });
+              log.info(`${label} 已保存 Claude Session Key（${mask(value.slice(0, 14))}…）`);
+              const claudeBundle = await exportSiteSession(cage, log, inst, ctab, "claude");
+              if (claudeBundle) {
+                await saveAccountSession(cage, storeLock, username, "claude", claudeBundle).catch((e: any) =>
+                  log?.warn?.(`${label} 保存 Claude 会话快照失败（不影响继续）：${e?.message || e}`),
+                );
+              }
+              await exportAndSaveProton();
+                  });
+                }
+                stepIdx = 3;
+                continue;
+              }
+
+              if (stepIdx === 3) {
+                const curAcc = await mutateAccount(username, () => {});
+                if (testAfter && curAcc?.claude_session_key) {
+                  try {
+                    const tested = { ...curAcc };
+                    await testKeys(cage, log, [tested]);
+                    await mutateAccount(username, acc => Object.assign(acc, tested));
+                  } catch (e: any) {
+                    log.warn(`${label} 状态检测失败（密钥已保留）：${e?.message || e}`);
+                  }
+                }
+                stepIdx = 4;
+              }
+          } catch (err: any) {
+            if (err instanceof HandoffStepSignal && handoffCount < 4) {
+              handoffCount += 1;
+              if (err.statePatch && typeof err.statePatch === "object") {
                 await mutateAccount(username, acc => {
-                  acc.claude_hello_sent_at = sentAt;
-                  acc.claude_hello_reply = reply;
-                  acc.claude_chat_url = chatUrl;
-                });
+                  for (const k of ["proton_status", "claude_status", "check_state", "check_error", "last_error", "fault_category"]) {
+                    if (typeof err.statePatch?.[k] === "string") acc[k] = err.statePatch[k];
+                  }
+                }).catch(() => null);
               }
-            } else {
-              log.warn(`${label} 尚未看到 Claude 聊天输入框（${headOf(p)}），尝试直接读取 sessionKey Cookie`);
+              const resolved = resolveResumeStep(err.resumeAtStep);
+              if (resolved.rec) forceRecovery = true;
+              if (resolved.claude) forceClaude = true;
+              claudeHandoffSub = resolved.sub || "";
+              stepIdx = resolved.idx;
+              log.info(`${label} [AI 交还步骤 #${handoffCount}] 目标=${err.resumeAtStep}（${err.reason}），继续执行后续步骤`);
+              continue;
             }
-
-            let value = "", info: any = null;
-            for (let i = 0; i < 15 && !value; i++) {
-              if (i) await cage.sleep(1500);
-              const list = await callMcp(cage, "cage_call", { instance: inst.id, operation: "browser.cookies", input: { id: ctab, mode: "list", scope: "site", query: "sessionKey" } });
-              info = (list.cookies || []).find((c: any) => c.name === "sessionKey" && /(^|\.)claude\.ai$/.test(c.domain));
-              if (!info) continue;
-              const d = await callMcp(cage, "cage_call", { instance: inst.id, operation: "browser.cookies", input: { id: ctab, mode: "details", scope: "site", query: "sessionKey", cookieKey: info.key } });
-              value = d.value || "";
-            }
-            if (!value) throw new Error("读不到 claude.ai 的 sessionKey Cookie");
-
-            const savedAcc = await mutateAccount(username, acc => {
-              acc.claude_email = email;
-              acc.claude_session_key = value;
-              acc.claude_session_key_expires = info.expires ? new Date(info.expires * 1000).toISOString() : null;
-              acc.claude_session_key_saved_at = new Date().toISOString();
-              acc.instance = inst.name;
-              acc.instance_id = inst.id;
-              const instExit = resolveInstanceExitIP(inst, exitIPByProxy);
-              if (instExit) {
-                acc.exit_ip = instExit;
-                acc.claude_exit_ip = instExit;
-              }
-              acc.last_ip_used_at = new Date().toISOString();
-              delete acc.last_error;
-              delete acc.fault_category;
-            });
-            log.info(`${label} 已保存 Claude Session Key（${mask(value.slice(0, 14))}…）`);
-
-            if (testAfter && savedAcc) {
-              try {
-                const tested = { ...savedAcc };
-                await testKeys(cage, log, [tested]);
-                await mutateAccount(username, acc => Object.assign(acc, tested));
-              } catch (e: any) {
-                log.warn(`${label} 状态检测失败（密钥已保留）：${e?.message || e}`);
-              }
-            }
-          });
+            throw err;
+          }
         }
+        if (earlyReturn) return earlyReturn;
 
         const latest = await mutateAccount(username, () => {});
         return { username, final_stage: classifyAccount(latest), check_state: latest?.check_state || null };
       } catch (err: any) {
+        if (err instanceof RecordAndSkipSignal) {
+          await mutateAccount(username, acc => {
+            acc.last_error = err.detail;
+            acc.fault_category = err.faultCategory;
+            acc.fault_at = new Date().toISOString();
+            acc.check_state = acc.check_state || (err.status === "skipped" ? "已跳过" : "异常");
+            acc.check_error = err.detail;
+          }).catch(() => null);
+          log.warn(`${label} [AI 自主记录并跳过] (${err.faultCategory})：${err.detail}`);
+          return { username, action: "skipped", skipped: true, reason: err.detail };
+        }
         if (err instanceof UserChoiceSignal) {
           if (err.choice === "delete") {
-            await deleteAccount(username);
-            log.info(`${label} 按用户决策已从账号管理中删除`);
+            await deleteAccount(username, err.reason || "用户决策删除");
+            log.info(`${label} 按用户决策已从账号管理中删除（已记入「已删除记录」）`);
             return { username, action: "deleted", skipped: true };
           }
           if (err.choice === "skip") {
             await mutateAccount(username, acc => {
+              acc.last_error = err.reason || "用户选择跳过";
+              acc.fault_category = "user_skipped";
+              acc.fault_at = new Date().toISOString();
               acc.check_state = acc.check_state || "已跳过";
-              acc.check_error = err.reason || "用户选择跳过";
+              acc.check_error = acc.last_error;
             });
             log.info(`${label} 按用户决策跳过`);
             return { username, action: "skipped", skipped: true };
           }
         }
         await mutateAccount(username, acc => {
-          acc.last_error = String(err?.message || err);
-          acc.fault_category = err instanceof AiFatalError ? err.category : "runtime_error";
+          const msg = String(err?.message || err);
+          acc.last_error = msg;
+          acc.fault_category = err instanceof AiFatalError ? err.category : classifyFault(err);
           acc.fault_at = new Date().toISOString();
+          if (!acc.claude_session_key && (!acc.check_state || acc.check_state === "未检测")) {
+            acc.check_state = "异常";
+          }
+          acc.check_error = msg;
         }).catch(() => null);
         throw err;
       }

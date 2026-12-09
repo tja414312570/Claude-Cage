@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/Lee-xeo/Claude-Cage/internal/authz"
 	"github.com/Lee-xeo/Claude-Cage/internal/mcpservice"
@@ -23,6 +24,10 @@ func (s *Server) authzPending(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) authzDecide(w http.ResponseWriter, r *http.Request) {
+	if strings.Contains(r.Header.Get("Referer"), "/api/apps/pages/") || r.Header.Get("X-Cage-Hub-Control") != "1" {
+		http.Error(w, "第三方应用页面不能自行审批权限", http.StatusForbidden)
+		return
+	}
 	var in struct {
 		ID     string `json:"id"`
 		Action string `json:"action"`

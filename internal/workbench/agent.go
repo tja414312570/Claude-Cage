@@ -175,7 +175,7 @@ func AgentOperations() []AgentOperation {
 	get("claude-accounts.get", "Read account roster, quotas, scheduling and per-account setup notices", "/api/claude-accounts")
 	post("claude-accounts.change", "Apply the same join, cancel, update, scheduling, refresh and removal actions as the UI", "/api/claude-accounts", from(claudeAccountInput{}))
 	get("vault.get", "List metadata; passwords remain hidden exactly as in the UI", "/api/vault")
-	post("vault.change", "Save/delete/unblock; reveal requires the same account_password reauthentication as the UI", "/api/vault", object(map[string]string{"action": "string", "entry": "object", "id": "string", "origin": "string", "account_password": "string"}))
+	post("vault.change", "Save, delete, unblock, or reveal stored entries; passwords are sensitive so reveal only when the user explicitly asked (account_password is an optional legacy field)", "/api/vault", object(map[string]string{"action": "string", "entry": "object", "id": "string", "origin": "string", "account_password": "string"}))
 	ops[len(ops)-1].InputSchema["properties"].(map[string]any)["entry"] = from(vaultEntry{})
 	post("vault.browser", "Use the browser vault's existing save/fill/block actions", "/api/vault/browser", from(vaultBrowserInput{}))
 	get("mobile.get", "Inspect paired mobile devices", "/api/mobile-pair")
@@ -194,7 +194,7 @@ func AgentOperations() []AgentOperation {
 	get("browser.preferences.get", "Read the browser homepage", "/api/browser/preferences")
 	post("browser.preferences.set", "Apply and persist the browser homepage with the same rollback as the UI", "/api/browser/preferences", object(map[string]string{"browser_home_url": "string"}))
 	get("browser.tabs", "Read browser tabs and state", "/api/browser/tabs")
-	for _, action := range []string{"settings", "cookies", "history", "extensions", "internal-page", "info", "new", "activate", "close", "navigate", "back", "forward", "reload", "editor", "editor-restart", "split", "automate", "clear-data"} {
+	for _, action := range []string{"settings", "cookies", "session-state", "history", "extensions", "internal-page", "info", "new", "activate", "close", "navigate", "back", "forward", "reload", "editor", "editor-restart", "split", "automate", "clear-data"} {
 		post("browser."+action, "Use the browser's existing workbench action", "/api/browser/"+action, from(browserInput{}))
 	}
 	get("favorites.get", "Read bookmarks and folders", "/api/favorites")

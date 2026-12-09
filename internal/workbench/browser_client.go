@@ -102,6 +102,8 @@ func (c *browserClient) request(ctx context.Context, token, method, path string,
 		timeout = 20 * time.Second
 	case "/editor-restart":
 		timeout = 30 * time.Second
+	case "/session-state":
+		timeout = 60 * time.Second
 	case "/extensions":
 		timeout = 25 * time.Second
 	}

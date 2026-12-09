@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, Cpu, ExternalLink, Folder, HardDrive, LayoutGrid, List, LoaderCircle, MemoryStick, Network, Play, RotateCw, Search, Settings, Square, Tag, Trash2, X } from "lucide-react";
+import { Check, Copy, Cpu, ExternalLink, Folder, HardDrive, LayoutGrid, List, LoaderCircle, MemoryStick, Network, Play, RotateCw, Search, Settings, ShieldAlert, Square, Tag, Trash2, X } from "lucide-react";
 import RFB from "../../.generated/novnc/core/rfb.js";
 import { runtimeSocketURL } from "../client-context.mjs";
 import { useTranslation } from "../interface-language.mjs";
@@ -274,6 +274,15 @@ export function InstanceList({
                 <div className="instance-row-head">
                   <strong>{item.name}</strong>
                   <span className={`instance-state-pill is-${pillState}`}>{stateLabel}</span>
+                  {state === "running" && item.network_gate_mode === "closed" && (
+                    <span
+                      className="instance-network-closed-badge"
+                      title={item.network_closed_summary || tr("外网已关闭")}
+                    >
+                      <ShieldAlert size={11} aria-hidden="true" />
+                      {tr("外网已关闭")}
+                    </span>
+                  )}
                   {item.group && (
                     <button
                       type="button"
@@ -330,6 +339,11 @@ export function InstanceList({
                   {state === "running" && !op?.running && ["needs_update", "browser_unready"].includes(item.readiness) && (
                     <span className="instance-meta-item">{tr("浏览器连接暂时不可用")}</span>
                   )}
+                  {state === "running" && item.network_gate_mode === "closed" && item.network_closed_summary && (
+                    <span className="instance-meta-item instance-network-closed-detail">
+                      {item.network_closed_summary}
+                    </span>
+                  )}
                 </div>
                 {item.proxy_problem && <span className="hub-warning">{localizeBackendMessage(item.proxy_problem, tr)}</span>}
               </div>
@@ -338,6 +352,12 @@ export function InstanceList({
                 {actions.includes("open") && <button className="quiet-button" disabled={Boolean(openingId)} onClick={() => act("open")}>{openingId === item.id ? <LoaderCircle size={14} className="spin" /> : <ExternalLink size={14} />}{tr("打开工作台")}</button>}
                 {actions.includes("start") && <button className="quiet-button instance-start-btn" disabled={sending} onClick={() => act("start")}><Play size={14} />{tr("启动")}</button>}
                 {actions.includes("stop") && <button className="quiet-button" disabled={sending} onClick={() => act("stop")}><Square size={14} />{tr("停止")}</button>}
+                {state === "running" && item.network_gate_mode === "closed" && (
+                  <button className="quiet-button instance-recheck-btn" disabled={sending || networkChecking} onClick={() => checkNetwork(item)}>
+                    {networkChecking ? <LoaderCircle size={14} className="spin" /> : <RotateCw size={14} />}
+                    {tr("重新检测")}
+                  </button>
+                )}
                 {(state === "running" || state === "stopped") && <button className="quiet-button" disabled={sending} onClick={() => showNetwork(item)}><Network size={14} />{tr("网络")}</button>}
                 <button className="quiet-button" aria-label={tr("实例设置")} title={tr("实例设置")} disabled={sending || !["running", "stopped", "service"].includes(state)} onClick={() => openSettings(item)}><Settings size={14} />{tr("设置")}</button>
                 {actions.includes("delete") && <button className="icon-button hub-delete" aria-label={tr("删除")} title={tr("删除")} disabled={sending} onClick={() => act("delete")}><Trash2 size={15} /></button>}

@@ -254,13 +254,26 @@ type TriggerRef struct {
 	Attempt int    `json:"attempt,omitempty"`
 }
 
+// QuestionField describes one dynamic form input rendered in a question modal.
+type QuestionField struct {
+	Name        string           `json:"name"`
+	Label       string           `json:"label"`
+	Type        string           `json:"type"` // text | textarea | select | radio | checkbox | file
+	Required    bool             `json:"required,omitempty"`
+	Placeholder string           `json:"placeholder,omitempty"`
+	Default     any              `json:"default,omitempty"`
+	Options     []QuestionOption `json:"options,omitempty"`
+}
+
 // Question is what a running app asks the person who started it. The run
 // waits until the question is answered, the run ends, or it times out.
 type Question struct {
-	ID      string           `json:"id"`
-	Title   string           `json:"title"`
-	Message string           `json:"message,omitempty"`
-	Options []QuestionOption `json:"options,omitempty"`
+	ID       string           `json:"id"`
+	Title    string           `json:"title"`
+	Message  string           `json:"message,omitempty"`
+	Markdown string           `json:"markdown,omitempty"`
+	Options  []QuestionOption `json:"options,omitempty"`
+	Fields   []QuestionField  `json:"fields,omitempty"`
 	// Action optionally attaches a safe, allowlisted client UI navigation action
 	// (e.g. opening an instance workbench in a new browser tab for human checks).
 	Action *QuestionAction `json:"action,omitempty"`
@@ -295,8 +308,28 @@ type pendingQuestion struct {
 
 // accepts reports whether value is an answer this question allows.
 func (q Question) accepts(value string) bool {
-	if len(value) > 64<<10 {
+	if len(value) > 256<<10 {
 		return false
+	}
+	if len(q.Fields) > 0 {
+		var obj map[string]any
+		if json.Unmarshal([]byte(value), &obj) == nil && obj != nil {
+			opt, _ := obj["option"].(string)
+			txt, _ := obj["text"].(string)
+			if len(q.Options) > 0 && !q.Text && strings.TrimSpace(txt) == "" {
+				matched := false
+				for _, o := range q.Options {
+					if o.Value == opt {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					return false
+				}
+			}
+			return true
+		}
 	}
 	if len(q.Options) == 0 {
 		return q.Text && strings.TrimSpace(value) != ""

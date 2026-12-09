@@ -74,6 +74,7 @@
     return {
       ai_assist: true,
       ai_provider: "",
+      ai_user_prompt: "",
       flow_mode: "full",
       instance_mode: "auto_rolling",
       target_count: 2,
@@ -99,6 +100,7 @@
       res_bad_ip_policy: "transfer",
       res_auto_switch_ip: true,
       res_auto_retry: 1,
+      res_ip_change_policy: "same_country",
       res_instance_group: "",
       res_instance_country: "",
       res_instance_tag: "",
@@ -107,6 +109,12 @@
       res_stop_done: true,
       res_include_invalid: false,
       res_usernames: [],
+      chk_proton: false,
+      chk_recovery: false,
+      chk_claude: false,
+      chk_session: true,
+      chk_ip_change_policy: "same_country",
+      chk_instance_group: "",
     };
   }
 
@@ -296,6 +304,8 @@
 
   function syncAiBar() {
     el("cfg-ai-assist").checked = Boolean(cfg.ai_assist);
+    const promptEl = el("cfg-ai-user-prompt");
+    if (promptEl) promptEl.value = cfg.ai_user_prompt || "";
     const sel = el("cfg-ai-provider");
     const hint = el("ai-provider-hint");
     sel.replaceChildren();
@@ -401,7 +411,14 @@
     el("res-ip-max").value = String(clampInt(cfg.res_ip_max, 3, 0, 20));
     el("res-bad-ip-policy").value = cfg.res_bad_ip_policy === "skip" ? "skip" : "transfer";
     el("res-auto-retry").value = String(clampInt(cfg.res_auto_retry, 1, 0, 3));
+    if (el("res-ip-change-policy")) el("res-ip-change-policy").value = cfg.res_ip_change_policy || "same_country";
     if (el("res-instance-group")) el("res-instance-group").value = cfg.res_instance_group || "";
+    if (el("chk-proton")) el("chk-proton").checked = Boolean(cfg.chk_proton);
+    if (el("chk-recovery")) el("chk-recovery").checked = Boolean(cfg.chk_recovery);
+    if (el("chk-claude")) el("chk-claude").checked = Boolean(cfg.chk_claude);
+    if (el("chk-session")) el("chk-session").checked = cfg.chk_session !== false;
+    if (el("chk-ip-change-policy")) el("chk-ip-change-policy").value = cfg.chk_ip_change_policy || "same_country";
+    if (el("chk-instance-group")) el("chk-instance-group").value = cfg.chk_instance_group || "";
     if (el("res-instance-country")) el("res-instance-country").value = cfg.res_instance_country || "";
     if (el("res-instance-tag")) el("res-instance-tag").value = cfg.res_instance_tag || "";
     el("res-instance-mode").value = cfg.res_instance_mode || "auto_rolling";
@@ -564,6 +581,7 @@
     populateSelectOptions(el("res-instance-group"), groupItems, cfg.res_instance_group, "不限（全部实例）");
     populateSelectOptions(el("res-instance-country"), countryItems, cfg.res_instance_country, "不限");
     populateSelectOptions(el("res-instance-tag"), tagItems, cfg.res_instance_tag, "不限");
+    populateSelectOptions(el("chk-instance-group"), groupItems, cfg.chk_instance_group, "不限（全部实例）");
   }
 
   function renderInstanceChecklist() {
@@ -699,6 +717,7 @@
   function readAllConfigsFromUI() {
     cfg.ai_assist = el("cfg-ai-assist").checked;
     cfg.ai_provider = el("cfg-ai-provider").value;
+    cfg.ai_user_prompt = (el("cfg-ai-user-prompt")?.value || "").trim();
 
     cfg.flow_mode = el("cfg-flow").value;
     cfg.instance_mode = el("cfg-instance-mode").value;
@@ -731,11 +750,18 @@
     cfg.res_bad_ip_policy = el("res-bad-ip-policy").value === "skip" ? "skip" : "transfer";
     cfg.res_auto_switch_ip = cfg.res_bad_ip_policy === "transfer";
     cfg.res_auto_retry = clampInt(el("res-auto-retry").value, 1, 0, 3);
+    cfg.res_ip_change_policy = el("res-ip-change-policy")?.value || "same_country";
     cfg.res_instance_group = el("res-instance-group")?.value || "";
     cfg.res_instance_country = el("res-instance-country")?.value || "";
     cfg.res_instance_tag = el("res-instance-tag")?.value || "";
     cfg.res_instance_mode = el("res-instance-mode").value;
     cfg.res_stop_done = el("res-stop-done").checked;
+    cfg.chk_proton = Boolean(el("chk-proton")?.checked);
+    cfg.chk_recovery = Boolean(el("chk-recovery")?.checked);
+    cfg.chk_claude = Boolean(el("chk-claude")?.checked);
+    cfg.chk_session = el("chk-session") ? Boolean(el("chk-session").checked) : true;
+    cfg.chk_ip_change_policy = el("chk-ip-change-policy")?.value || "same_country";
+    cfg.chk_instance_group = el("chk-instance-group")?.value || "";
 
     saveStoredConfig();
     syncAiBar();
@@ -1023,6 +1049,7 @@
             test_after: cfg.test_after,
             ai_assist: cfg.ai_assist,
             ai_provider: cfg.ai_provider,
+            ai_user_prompt: cfg.ai_user_prompt || "",
           };
           if (cfg.res_instance_mode === "selected") payload.instances = cfg.res_instances;
           startAction("resume-accounts", payload);
@@ -1076,6 +1103,7 @@
             test_after: cfg.test_after,
             ai_assist: cfg.ai_assist,
             ai_provider: cfg.ai_provider,
+            ai_user_prompt: cfg.ai_user_prompt || "",
           });
         });
         retryWrap.appendChild(retryBtn);
@@ -1159,14 +1187,79 @@
       : `${filtered.length} / ${logEntries.length} 条`;
   }
 
+  let lastRenderedQuestionId = null;
+
+  function renderQuestionMarkdown(container, content) {
+    if (!content || typeof content !== "string") return;
+    const wrap = document.createElement("div");
+    wrap.className = "question-markdown";
+    wrap.style.margin = "8px 0";
+    wrap.style.fontSize = "13px";
+    wrap.style.lineHeight = "1.5";
+    const lines = content.replace(/\r\n/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.trim().startsWith("```")) {
+        const codeLines = [];
+        i += 1;
+        while (i < lines.length && !lines[i].trim().startsWith("```")) {
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        i += 1;
+        const pre = document.createElement("pre");
+        pre.style.background = "rgba(0,0,0,0.06)";
+        pre.style.padding = "8px";
+        pre.style.borderRadius = "6px";
+        pre.style.overflowX = "auto";
+        const code = document.createElement("code");
+        code.textContent = codeLines.join("\n");
+        pre.appendChild(code);
+        wrap.appendChild(pre);
+        continue;
+      }
+      if (!line.trim()) { i += 1; continue; }
+      let elNode;
+      if (line.startsWith("### ")) {
+        elNode = document.createElement("h5");
+        elNode.textContent = line.slice(4);
+      } else if (line.startsWith("## ")) {
+        elNode = document.createElement("h4");
+        elNode.textContent = line.slice(3);
+      } else if (line.startsWith("# ")) {
+        elNode = document.createElement("h3");
+        elNode.textContent = line.slice(2);
+      } else if (line.startsWith("> ")) {
+        elNode = document.createElement("blockquote");
+        elNode.className = "muted";
+        elNode.textContent = line.slice(2);
+      } else {
+        elNode = document.createElement("p");
+        elNode.style.margin = "4px 0";
+        elNode.textContent = line;
+      }
+      wrap.appendChild(elNode);
+      i += 1;
+    }
+    container.appendChild(wrap);
+  }
+
   function renderQuestion(run) {
     const box = el("question-box");
-    box.replaceChildren();
     if (run.state !== "running" || !run.question) {
+      lastRenderedQuestionId = null;
+      box.replaceChildren();
       box.hidden = true;
       return;
     }
     const q = run.question;
+    const qKey = `${run.id}:${q.id || ""}`;
+    if (lastRenderedQuestionId === qKey) {
+      return;
+    }
+    lastRenderedQuestionId = qKey;
+    box.replaceChildren();
     box.hidden = false;
 
     const title = document.createElement("strong");
@@ -1180,10 +1273,163 @@
       box.appendChild(p);
     }
 
-    if (Array.isArray(q.options) && q.options.length > 0) {
+    if (q.markdown) {
+      renderQuestionMarkdown(box, q.markdown);
+    }
+
+    const fields = Array.isArray(q.fields) ? q.fields : [];
+    const hasFields = fields.length > 0;
+    const fieldValues = {};
+    let textInp = null;
+
+    if (hasFields) {
+      const formWrap = document.createElement("div");
+      formWrap.className = "question-fields";
+      formWrap.style.display = "grid";
+      formWrap.style.gap = "8px";
+      formWrap.style.margin = "10px 0";
+      for (const f of fields) {
+        if (!f || !f.name) continue;
+        fieldValues[f.name] = f.default !== undefined && f.default !== null
+          ? f.default
+          : f.type === "checkbox" ? false : f.type === "file" ? null : "";
+        const row = document.createElement("div");
+        row.className = "field";
+        const lbl = document.createElement("label");
+        lbl.textContent = `${f.label || f.name}${f.required ? " *" : ""}`;
+
+        if (f.type === "checkbox") {
+          const chkLbl = document.createElement("label");
+          chkLbl.className = "check-item";
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = Boolean(fieldValues[f.name]);
+          cb.addEventListener("change", () => { fieldValues[f.name] = cb.checked; });
+          const span = document.createElement("span");
+          span.textContent = lbl.textContent;
+          chkLbl.append(cb, span);
+          row.appendChild(chkLbl);
+        } else if (f.type === "radio") {
+          row.appendChild(lbl);
+          const group = document.createElement("div");
+          group.style.display = "flex";
+          group.style.flexWrap = "wrap";
+          group.style.gap = "10px";
+          for (const opt of f.options || []) {
+            const rl = document.createElement("label");
+            rl.className = "check-item";
+            const rb = document.createElement("input");
+            rb.type = "radio";
+            rb.name = `q-${q.id}-${f.name}`;
+            rb.value = opt.value;
+            rb.checked = fieldValues[f.name] === opt.value;
+            rb.addEventListener("change", () => { if (rb.checked) fieldValues[f.name] = opt.value; });
+            const sp = document.createElement("span");
+            sp.textContent = opt.label || opt.value;
+            rl.append(rb, sp);
+            group.appendChild(rl);
+          }
+          row.appendChild(group);
+        } else if (f.type === "select") {
+          row.appendChild(lbl);
+          const sel = document.createElement("select");
+          const emptyOpt = document.createElement("option");
+          emptyOpt.value = "";
+          emptyOpt.textContent = "请选择";
+          sel.appendChild(emptyOpt);
+          for (const opt of f.options || []) {
+            const o = document.createElement("option");
+            o.value = opt.value;
+            o.textContent = opt.label || opt.value;
+            sel.appendChild(o);
+          }
+          sel.value = String(fieldValues[f.name] || "");
+          sel.addEventListener("change", () => { fieldValues[f.name] = sel.value; });
+          row.appendChild(sel);
+        } else if (f.type === "textarea") {
+          row.appendChild(lbl);
+          const ta = document.createElement("textarea");
+          ta.rows = 3;
+          if (f.placeholder) ta.placeholder = f.placeholder;
+          ta.value = String(fieldValues[f.name] || "");
+          ta.addEventListener("input", () => { fieldValues[f.name] = ta.value; });
+          row.appendChild(ta);
+        } else if (f.type === "file") {
+          row.appendChild(lbl);
+          const fi = document.createElement("input");
+          fi.type = "file";
+          const note = document.createElement("span");
+          note.className = "muted";
+          fi.addEventListener("change", async () => {
+            const file = fi.files?.[0];
+            if (!file) { fieldValues[f.name] = null; note.textContent = ""; return; }
+            const maxBytes = 32 * 1024;
+            let text = "";
+            try { text = await file.slice(0, maxBytes).text(); } catch {}
+            fieldValues[f.name] = {
+              name: file.name,
+              size: file.size,
+              type: file.type || "application/octet-stream",
+              truncated: file.size > maxBytes,
+              text,
+            };
+            note.textContent = `${file.name} (${file.size} B${file.size > maxBytes ? ", 已截断至 32KB" : ""})`;
+          });
+          row.append(fi, note);
+        } else {
+          row.appendChild(lbl);
+          const ti = document.createElement("input");
+          ti.type = "text";
+          if (f.placeholder) ti.placeholder = f.placeholder;
+          ti.value = String(fieldValues[f.name] || "");
+          ti.addEventListener("input", () => { fieldValues[f.name] = ti.value; });
+          row.appendChild(ti);
+        }
+        formWrap.appendChild(row);
+      }
+      box.appendChild(formWrap);
+    }
+
+    const buildSubmission = (optionValue, isTextSubmit) => {
+      if (!hasFields) return isTextSubmit ? (textInp?.value?.trim() || "") : String(optionValue || "");
+      const txt = isTextSubmit ? (textInp?.value?.trim() || "") : (textInp?.value || "");
+      const payload = JSON.stringify({
+        option: isTextSubmit ? "" : String(optionValue || ""),
+        fields: fieldValues,
+        text: txt,
+      });
+      if (new TextEncoder().encode(payload).length > 240 * 1024) {
+        throw new Error("提交内容过大（超过 240 KB 限制），请缩减文本或文件大小。");
+      }
+      return payload;
+    };
+
+    const validateRequired = optionValue => {
+      if (!hasFields) return;
+      const lower = String(optionValue || "").trim().toLowerCase();
+      if (["canceled", "cancel", "skip", "abort", "pause"].includes(lower)) return;
+      const missing = [];
+      for (const f of fields) {
+        if (!f?.required) continue;
+        const v = fieldValues[f.name];
+        if (f.type === "checkbox") {
+          if (v !== true) missing.push(f.label || f.name);
+        } else if (f.type === "file") {
+          if (!v || !v.name) missing.push(f.label || f.name);
+        } else if (String(v ?? "").trim() === "") {
+          missing.push(f.label || f.name);
+        }
+      }
+      if (missing.length > 0) {
+        throw new Error(`请填写必填项：${missing.join(", ")}`);
+      }
+    };
+
+    const optionsList = Array.isArray(q.options) ? q.options : [];
+    if (optionsList.length > 0) {
       const opts = document.createElement("div");
       opts.className = "question-options";
-      for (const opt of q.options) {
+      for (const opt of optionsList) {
         const b = document.createElement("button");
         b.type = "button";
         const isActionOpen = opt.value === "opened" && q.action && !isDesktopHost();
@@ -1192,6 +1438,7 @@
         b.addEventListener("click", async () => {
           b.disabled = true;
           try {
+            validateRequired(opt.value);
             if (isActionOpen) {
               const res = await openQuestionActionInNewTab(q.action);
               if (res.blocked && res.url) {
@@ -1203,7 +1450,8 @@
                 link.textContent = opt.label || "在新标签页打开";
                 link.addEventListener("click", async () => {
                   try {
-                    await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: "opened" });
+                    await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: buildSubmission("opened", false) });
+                    lastRenderedQuestionId = null;
                     pollRun();
                   } catch (err) {
                     showAlert(err.message);
@@ -1214,7 +1462,8 @@
                 return;
               }
             }
-            await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: opt.value });
+            await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: buildSubmission(opt.value, false) });
+            lastRenderedQuestionId = null;
             pollRun();
           } catch (err) {
             showAlert(err.message);
@@ -1224,30 +1473,51 @@
         opts.appendChild(b);
       }
       box.appendChild(opts);
+    } else if (hasFields && !q.text) {
+      const submitFormBtn = document.createElement("button");
+      submitFormBtn.type = "button";
+      submitFormBtn.className = "btn primary";
+      submitFormBtn.textContent = "提交";
+      submitFormBtn.addEventListener("click", async () => {
+        submitFormBtn.disabled = true;
+        try {
+          validateRequired("submit");
+          await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: buildSubmission("submit", false) });
+          lastRenderedQuestionId = null;
+          pollRun();
+        } catch (err) {
+          showAlert(err.message);
+          submitFormBtn.disabled = false;
+        }
+      });
+      box.appendChild(submitFormBtn);
     }
 
     if (q.text) {
       const row = document.createElement("div");
       row.className = "monitor-actions";
-      const inp = document.createElement("input");
-      inp.type = "text";
-      inp.style.flex = "1";
+      textInp = document.createElement("input");
+      textInp.type = "text";
+      textInp.placeholder = "填写补充说明或追问指令…";
+      textInp.style.flex = "1";
       const submit = document.createElement("button");
       submit.type = "button";
       submit.className = "btn primary";
       submit.textContent = "提交";
       submit.addEventListener("click", async () => {
-        if (!inp.value.trim()) return;
+        if (!textInp.value.trim() && !hasFields) return;
         submit.disabled = true;
         try {
-          await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: inp.value.trim() });
+          validateRequired("");
+          await api(`/apps/runs/${encodeURIComponent(run.id)}/answer`, { value: buildSubmission("", true) });
+          lastRenderedQuestionId = null;
           pollRun();
         } catch (err) {
           showAlert(err.message);
           submit.disabled = false;
         }
       });
-      row.append(inp, submit);
+      row.append(textInp, submit);
       box.appendChild(row);
     }
   }
@@ -1385,16 +1655,17 @@
   }
 
   for (const id of [
-    "cfg-ai-assist", "cfg-ai-provider",
+    "cfg-ai-assist", "cfg-ai-provider", "cfg-ai-user-prompt",
     "cfg-flow", "cfg-instance-mode", "cfg-target", "cfg-concurrency", "cfg-max-per-inst",
     "cfg-ip-window", "cfg-ip-max", "cfg-bad-ip-policy", "cfg-auto-retry",
     "cfg-instance-group", "cfg-instance-country", "cfg-instance-tag",
     "cfg-stop-done", "cfg-reset-browser", "cfg-test-after",
     "res-stage-unver", "res-stage-rec", "res-stage-claude", "res-stage-check", "res-include-invalid",
     "res-unverified-policy", "res-concurrency", "res-max-per-inst",
-    "res-ip-window", "res-ip-max", "res-bad-ip-policy", "res-auto-retry",
+    "res-ip-window", "res-ip-max", "res-bad-ip-policy", "res-auto-retry", "res-ip-change-policy",
     "res-instance-group", "res-instance-country", "res-instance-tag",
     "res-instance-mode", "res-stop-done",
+    "chk-proton", "chk-recovery", "chk-claude", "chk-session", "chk-ip-change-policy", "chk-instance-group",
   ]) {
     el(id)?.addEventListener("change", readAllConfigsFromUI);
   }
@@ -1522,6 +1793,7 @@
       test_after: cfg.test_after,
       ai_assist: cfg.ai_assist,
       ai_provider: cfg.ai_provider,
+      ai_user_prompt: cfg.ai_user_prompt || "",
     };
     if (cfg.instance_mode === "selected") payload.instances = cfg.instances;
     startAction("test", payload);
@@ -1553,6 +1825,7 @@
       bad_ip_policy: cfg.res_bad_ip_policy,
       auto_switch_bad_ip: cfg.res_bad_ip_policy === "transfer",
       auto_retry_rounds: cfg.res_auto_retry,
+      ip_change_policy: cfg.res_ip_change_policy || "same_country",
       instance_group: cfg.res_instance_group || "",
       instance_country: cfg.res_instance_country || "",
       instance_tag: cfg.res_instance_tag || "",
@@ -1562,6 +1835,7 @@
       test_after: cfg.test_after,
       ai_assist: cfg.ai_assist,
       ai_provider: cfg.ai_provider,
+      ai_user_prompt: cfg.ai_user_prompt || "",
     };
     if (cfg.res_instance_mode === "selected") payload.instances = cfg.res_instances;
     startAction("resume-accounts", payload);
@@ -1569,6 +1843,26 @@
 
   el("start-check-btn").addEventListener("click", () => startAction("check-keys", {}));
   el("start-check-unchecked-btn").addEventListener("click", () => startAction("check-keys", { only_unchecked: true }));
+  el("start-deep-check-btn")?.addEventListener("click", () => {
+    readAllConfigsFromUI();
+    if (!cfg.chk_proton && !cfg.chk_recovery && !cfg.chk_claude && !cfg.chk_session) {
+      showAlert("请至少勾选 1 项检测内容。");
+      return;
+    }
+    startAction("check-accounts", {
+      check_proton: Boolean(cfg.chk_proton),
+      check_recovery: Boolean(cfg.chk_recovery),
+      check_claude: Boolean(cfg.chk_claude),
+      check_session_key: Boolean(cfg.chk_session),
+      ip_change_policy: cfg.chk_ip_change_policy || "same_country",
+      instance_group: cfg.chk_instance_group || "",
+      concurrency: cfg.res_concurrency || 2,
+      stop_when_done: true,
+      ai_assist: cfg.ai_assist,
+      ai_provider: cfg.ai_provider,
+      ai_user_prompt: cfg.ai_user_prompt || "",
+    });
+  });
   el("toggle-import-btn").addEventListener("click", () => {
     importForm.hidden = !importForm.hidden;
   });
@@ -1596,6 +1890,7 @@
         stop_when_done: el("imp-stop-done").checked,
         ai_assist: cfg.ai_assist,
         ai_provider: cfg.ai_provider,
+        ai_user_prompt: cfg.ai_user_prompt || "",
       });
       return;
     }
@@ -1604,6 +1899,7 @@
       stop_when_done: el("imp-stop-done").checked,
       ai_assist: cfg.ai_assist,
       ai_provider: cfg.ai_provider,
+      ai_user_prompt: cfg.ai_user_prompt || "",
     };
     if (el("imp-password").value) inputs.password = el("imp-password").value;
     if (el("imp-ip").value.trim()) inputs.ip = el("imp-ip").value.trim();

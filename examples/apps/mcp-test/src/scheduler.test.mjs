@@ -275,3 +275,38 @@ test("runResumePool respects optional instanceGroup and instanceCountry pool fil
   assert.equal(summary.completed, 1);
   assert.deepEqual(ranOn, ["browser-jp"]);
 });
+
+test("selectInstanceForAccount & runResumePool auto-switch to same-country instance under ip_change_policy=same_country", async () => {
+  const switched = [];
+  let asked = false;
+  const summary = await runResumePool({
+    targets: [{ account: { username: "jpuser", claude_session_key: "sk-1", exit_ip: "1.1.1.1", exit_country: "Japan", exit_location: "Japan Tokyo Tokyo" }, stage: "needs_check" }],
+    instances: [
+      { id: "us-1", name: "us-1", proxy: "p-us", exit_country: "US", state: { vm: false, service: false } },
+      { id: "jp-2", name: "jp-2", proxy: "p-jp2", exit_country: "JP", state: { vm: false, service: false } },
+    ],
+    cfg: {
+      concurrency: 1,
+      maxAccountsPerInstance: 1,
+      instanceMode: "auto_rolling",
+      selectedInstanceIds: [],
+      stopWhenDone: true,
+      ipChangePolicy: "same_country",
+    },
+    exitIPByProxy: new Map([["p-us", "2.2.2.2"], ["p-jp2", "3.3.3.3"]]),
+    onAccountSwitched: async (acc, inst, info) => {
+      switched.push({ user: acc.username, inst: inst.id, ...info });
+    },
+    onAffinityDecision: async () => {
+      asked = true;
+      return { action: "skip" };
+    },
+    startInstance: async () => {},
+    stopInstance: async () => {},
+    cleanInstance: async () => {},
+    runAccount: async (_target, inst) => ({ username: "jpuser", inst: inst.id }),
+  });
+  assert.equal(asked, false);
+  assert.equal(summary.completed, 1);
+  assert.deepEqual(switched, [{ user: "jpuser", inst: "jp-2", fromIP: "1.1.1.1", toIP: "3.3.3.3", reason: "same_country" }]);
+});

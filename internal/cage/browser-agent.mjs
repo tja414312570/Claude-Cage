@@ -12,6 +12,7 @@ import { BrowserVault } from "./browser-vault.mjs";
 import { LoginBrowser, formatCDPDiagnostic, isClaudeSignIn } from "./browser-login.mjs";
 import { PrivateBrowser } from "./browser-private.mjs";
 import { browserCookies, AccountLoginCookies } from "./browser-cookies.mjs";
+import { browserSessionState } from "./browser-session-state.mjs";
 import { BrowserExtensions, extensionUploadLimit } from "./browser-extensions.mjs";
 import { BrowserHistory } from "./browser-history.mjs";
 import { BrowserClipboard } from "./browser-clipboard.mjs";
@@ -811,7 +812,7 @@ async function resizeDisplay(width, height, density) {
   return result;
 }
 let mutations = Promise.resolve();
-const mutationTimeoutMs = 30_000;
+const mutationTimeoutMs = 90_000;
 function mutate(fn) {
   const result = mutations.then(async () => {
     const watchdog = setTimeout(() => {
@@ -910,7 +911,7 @@ const server = http.createServer(async (req, res) => {
     let text = "";
     for await (const chunk of req) {
       text += chunk;
-      if (text.length > (req.url === "/paste-image" ? 28 * 1024 * 1024 : req.url === "/paste-text" ? 12 * 1024 * 1024 + 4096 : req.url === "/cookies" ? 1 << 20 : 65536)) throw new Error("Request too large");
+      if (text.length > (req.url === "/paste-image" ? 28 * 1024 * 1024 : req.url === "/paste-text" ? 12 * 1024 * 1024 + 4096 : (req.url === "/cookies" || req.url === "/session-state") ? 1 << 20 : 65536)) throw new Error("Request too large");
     }
     const input = JSON.parse(text || "{}");
     // Ahead of the queue below: a scroll does not wait for a tab operation.
@@ -1045,6 +1046,9 @@ const server = http.createServer(async (req, res) => {
         for (const login of [...loginBrowser.logins.keys()]) await loginBrowser.finish(login, { save: false });
         await loginBrowser.cookies.forgetAll();
         await browserHistory.request({ mode: "clear", range: "all" });
+        // Second cookie sweep clears any late Set-Cookie responses from closing login tabs.
+        for (const browserContextId of contexts)
+          await cdp("Storage.clearCookies", browserContextId ? { browserContextId } : {});
         return { ok: true, contexts: contexts.length, origins: origins.size };
       }
       if (req.url === "/extensions") {
@@ -1101,6 +1105,7 @@ const server = http.createServer(async (req, res) => {
       if (!targets.has(id)) throw new Error("Tab no longer exists");
       switch (req.url) {
         case "/cookies": return browserCookies(cdp, session, { ...targets.get(id), url: publicURL(targets.get(id)) }, input);
+        case "/session-state": return browserSessionState(cdp, session, targets, { ...targets.get(id), url: publicURL(targets.get(id)) }, input, auditExclusions);
         case "/copy-context": {
           if (!/^[a-f0-9]{32}$/.test(input.context || "") || id !== activeId)
             throw new Error("Copy target changed");

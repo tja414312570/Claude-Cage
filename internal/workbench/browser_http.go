@@ -12,7 +12,7 @@ func (s *Server) browser(w http.ResponseWriter, r *http.Request) {
 		action = "tabs"
 	}
 	switch action {
-	case "tabs", "split", "new", "activate", "close", "navigate", "resume-authorization", "back", "forward", "reload", "editor", "editor-restart", "download-retry", "download-discard", "upload-finish", "upload-cancel", "resize", "wheel", "insert-text", "copy-context", "copy", "cut", "cookies", "history", "settings", "extensions", "internal-page", "info", "automate", "clear-data":
+	case "tabs", "split", "new", "activate", "close", "navigate", "resume-authorization", "back", "forward", "reload", "editor", "editor-restart", "download-retry", "download-discard", "upload-finish", "upload-cancel", "resize", "wheel", "insert-text", "copy-context", "copy", "cut", "cookies", "session-state", "history", "settings", "extensions", "internal-page", "info", "automate", "clear-data":
 	default:
 		http.NotFound(w, r)
 		return
@@ -21,8 +21,9 @@ func (s *Server) browser(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		input = &browserInput{}
 		limit := int64(64 << 10)
-		if action == "cookies" {
-			// A selection can contain keys from every page of the cookie list.
+		if action == "cookies" || action == "session-state" {
+			// A selection can contain keys from every page of the cookie list,
+			// or a full exported session bundle across multiple origins.
 			limit = 1 << 20
 		}
 		if !readJSON(w, r, input, limit) {

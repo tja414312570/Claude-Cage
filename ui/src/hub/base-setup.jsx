@@ -4,6 +4,7 @@ import { activeInterfaceLanguage, useTranslation } from "../interface-language.m
 import { localizeBackendMessage } from "../backend-message.mjs";
 import { hubApi } from "./api.mjs";
 import { ProxiesPage } from "./proxies";
+import { StorageRootEditor } from "./storage-root.jsx";
 import { Modal } from "../modal";
 import logo from "../logo.png";
 import "../initialization.css";
@@ -249,6 +250,7 @@ export function BaseSetup({ onDone, onLater, storageRoot = "" }) {
   const [proxy, setProxy] = useState("");
   const [display, setDisplay] = useState(""), [webgl, setWebgl] = useState("native"), [canvas, setCanvas] = useState("native");
   const [saving, setSaving] = useState(false), [stepError, setStepError] = useState("");
+  const [editingStorage, setEditingStorage] = useState(false), [storageNotice, setStorageNotice] = useState("");
   const restored = useRef(false);
 
   useEffect(() => {
@@ -301,8 +303,26 @@ export function BaseSetup({ onDone, onLater, storageRoot = "" }) {
           <div className="initialization-title"><h1>{tr("为所有实例准备基础环境")}</h1><p>{tr("所有实例都从这个基础环境复制，系统和开发工具只安装一次。每个实例有自己的虚拟磁盘、机器标识和登录状态。")}</p></div>
           <dl className="hub-facts">
             <dt>{tr("客机系统")}</dt><dd>Debian 13</dd>
-            <dt>{tr("存储位置")}</dt><dd><code>{base?.storage || "…"}</code></dd>
+            <dt>{tr("存储位置")}</dt>
+            <dd>
+              <code>{base?.storage || "…"}</code>
+              {" "}
+              <button className="quiet-button" type="button" onClick={() => setEditingStorage(v => !v)}>
+                {editingStorage ? tr("收起") : tr("更改")}
+              </button>
+            </dd>
           </dl>
+          {editingStorage && (
+            <StorageRootEditor
+              currentRoot={base?.storage || storageRoot}
+              allowMove={false}
+              tr={tr}
+              onStatus={setStorageNotice}
+              onError={setStepError}
+              onCancel={() => setEditingStorage(false)}
+            />
+          )}
+          {storageNotice && <p className="hub-notice" role="status">{storageNotice}</p>}
           <label className="hub-field">{tr("虚拟显示分辨率")}
             <select value={display} onChange={e => setDisplay(e.target.value)}>{displays.map(([v, label]) => <option key={v} value={v}>{tr(label)}</option>)}</select>
           </label>

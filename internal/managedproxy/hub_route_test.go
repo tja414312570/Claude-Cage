@@ -177,6 +177,17 @@ func TestBoundRevisionFollowsTheChain(t *testing.T) {
 	if plain == a || a == b || !strings.HasPrefix(a, plain+"-") {
 		t.Errorf("revisions %q %q %q", plain, a, b)
 	}
+	lSrcA := listener("00000001", "exit", 18101)
+	lSrcA.RouteHops = []RouteHop{{Relay: &RelayGroup{SourceID: "src-a", Strategy: "select"}}, {NodeID: "exit"}}
+	lSrcB := listener("00000001", "exit", 18101)
+	lSrcB.RouteHops = []RouteHop{{Relay: &RelayGroup{SourceID: "src-b", Strategy: "select"}}, {NodeID: "exit"}}
+	s := NewHubStore()
+	if s.NodeDigest(lSrcA) == s.NodeDigest(lSrcB) {
+		t.Fatal("changing relay SourceID did not change NodeDigest")
+	}
+	if BoundRevision(lSrcA) == BoundRevision(lSrcB) {
+		t.Fatal("changing relay SourceID did not change BoundRevision")
+	}
 }
 
 func TestBoundExitPolicyIsTheExits(t *testing.T) {

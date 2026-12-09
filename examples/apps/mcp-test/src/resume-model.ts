@@ -2,6 +2,7 @@ import { isInstanceRunning, matchesInstancePoolFilter } from "./batch.ts";
 import {
   type BadIPPolicy,
   type FaultKind,
+  type IPChangePolicy,
   type IPUsageRecord,
   type IPUsageSummary,
   classifyFault,
@@ -39,6 +40,7 @@ export interface ResumeConfig {
   autoSwitchBadIP?: boolean;
   maxIPFailovers?: number;
   autoRetryRounds?: number;
+  ipChangePolicy?: IPChangePolicy;
   instanceGroup?: string;
   instanceCountry?: string;
   instanceTag?: string;
@@ -127,6 +129,7 @@ export interface RunResumePoolOptions {
     | "autoSwitchBadIP"
     | "maxIPFailovers"
     | "autoRetryRounds"
+    | "ipChangePolicy"
     | "instanceGroup"
     | "instanceCountry"
     | "instanceTag"
@@ -138,9 +141,11 @@ export interface RunResumePoolOptions {
   sleep?: (ms: number) => Promise<void>;
   onRecordIPUsage?: (rec: IPUsageRecord) => Promise<void>;
   onAffinityDecision?: (info: AffinityDecisionInfo) => Promise<{ action: "use_inst" | "switch_inst" | "skip"; inst?: any }>;
+  onAccountSwitched?: (account: any, inst: any, info: { fromIP: string; toIP: string; reason: string }) => Promise<void>;
   startInstance: (inst: any) => Promise<void>;
   stopInstance: (inst: any) => Promise<void>;
   cleanInstance: (inst: any) => Promise<any>;
+  queryHostMemory?: () => Promise<{ guest_gib?: number; min_guest_gib?: number; budget_known?: boolean } | null>;
   runAccount: (target: { account: any; stage: AccountStage }, inst: any, workerIdx: number) => Promise<any>;
   onProgress?: (msg: string) => void;
   log?: { info: (m: string) => void; warn: (m: string) => void };
@@ -158,9 +163,11 @@ export async function runResumePool(opts: RunResumePoolOptions) {
     sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
     onRecordIPUsage,
     onAffinityDecision,
+    onAccountSwitched,
     startInstance,
     stopInstance,
     cleanInstance,
+    queryHostMemory,
     runAccount,
     onProgress,
     log,
@@ -174,6 +181,7 @@ export async function runResumePool(opts: RunResumePoolOptions) {
     auto_switch_bad_ip: cfg.autoSwitchBadIP,
     max_ip_failovers: cfg.maxIPFailovers,
     auto_retry_rounds: cfg.autoRetryRounds,
+    ip_change_policy: cfg.ipChangePolicy,
   });
 
   const poolFilter = {
@@ -195,6 +203,7 @@ export async function runResumePool(opts: RunResumePoolOptions) {
 
   const busyInstances = new Set<string>();
   const pausedInstances = new Set<string>();
+  const runningNowByInst = new Map<string, boolean>(pool.map(i => [i.id, isInstanceRunning(i)]));
   const badIPs = new Set<string>();
   const usedCountByInst = new Map<string, number>();
   const usedCountByIP = new Map<string, number>();
@@ -254,8 +263,10 @@ export async function runResumePool(opts: RunResumePoolOptions) {
 
   const runRound = async (roundTargets: { account: any; stage: AccountStage }[]) => {
     const queue = [...roundTargets];
-    type PrewarmInst = { inst: any; ip: string; promise: Promise<boolean> };
-    let prewarm: PrewarmInst | null = null;
+    type PrewarmResult = { ok: boolean; error?: any };
+    type PrewarmInst = { inst: any; ip: string; forUsername: string; promise: Promise<PrewarmResult> };
+    const prewarmPool: PrewarmInst[] = [];
+    let prewarmCheckInFlight = false;
 
     const reserveSync = (inst: any) => {
       busyInstances.add(inst.id);
@@ -266,7 +277,7 @@ export async function runResumePool(opts: RunResumePoolOptions) {
       target: { account: any; stage: AccountStage };
       inst: any | null;
       ip: string;
-      prewarmedPromise: Promise<boolean> | null;
+      prewarmedPromise: Promise<PrewarmResult> | null;
       skippedReason?: string;
       noHealthy?: boolean;
     } | null> => {
@@ -274,14 +285,17 @@ export async function runResumePool(opts: RunResumePoolOptions) {
       if (!target) return null;
       const uname = String(target.account?.username || "").trim().toLowerCase();
 
-      if (prewarm) {
-        const taken = prewarm;
-        prewarm = null;
+      const override = affinityOverride.get(uname);
+      if (override?.skip) return { target, inst: null, ip: "", prewarmedPromise: null, skippedReason: "用户选择跳过" };
+
+      const preIdx = !override
+        ? prewarmPool.findIndex(item => item.forUsername === uname)
+        : -1;
+      if (preIdx >= 0) {
+        const [taken] = prewarmPool.splice(preIdx, 1);
         return { target, inst: taken.inst, ip: taken.ip, prewarmedPromise: taken.promise };
       }
 
-      const override = affinityOverride.get(uname);
-      if (override?.skip) return { target, inst: null, ip: "", prewarmedPromise: null, skippedReason: "用户选择跳过" };
       if (override?.inst) {
         const chosen = override.inst;
         affinityOverride.delete(uname);
@@ -310,6 +324,15 @@ export async function runResumePool(opts: RunResumePoolOptions) {
       if (sel.kind === "matched") {
         // Reserve synchronously before any await so concurrent workers never double-book.
         reserveSync(sel.inst);
+        if (sel.switchedFromIP && sel.switchedReason) {
+          const modeLabel = sel.switchedReason === "same_country" ? "同国家实例" : "健康实例";
+          log?.info(`账号 ${target.account?.username || ""} 原 IP ${sel.switchedFromIP} 不可用或已变动，按策略「${modeLabel}」自动切换至 ${sel.inst.name || sel.inst.id}（${sel.ip || "未知"}）`);
+          await onAccountSwitched?.(target.account, sel.inst, {
+            fromIP: sel.switchedFromIP,
+            toIP: sel.ip,
+            reason: sel.switchedReason,
+          }).catch(() => null);
+        }
         return { target, inst: sel.inst, ip: sel.ip, prewarmedPromise: null };
       }
       if (sel.kind === "none") {
@@ -345,40 +368,65 @@ export async function runResumePool(opts: RunResumePoolOptions) {
       return { target, inst: null, ip: "", prewarmedPromise: null, noHealthy: true, skippedReason: sel.kind === "affinity_unavailable" ? sel.reason : "原登录 IP 不可用" };
     };
 
-    const maybePrewarmNext = () => {
-      if (workerCount < 2 || cfg.instanceMode === "running_only" || prewarm || queue.length === 0) return;
-      const nextTarget = queue[0];
-      const sel = selectInstanceForAccount({
-        account: nextTarget.account,
-        pool: pool.filter(i => !isInstanceRunning(i)),
-        busyIds: busyInstances,
-        pausedIds: pausedInstances,
-        badIPs,
-        usedCountByInst,
-        usedCountByIP,
-        existingCompletedByInst,
-        maxPerInst,
-        ipUsage,
-        policy,
-        exitIPByProxy,
-      });
-      if (sel.kind !== "matched" || isInstanceRunning(sel.inst)) return;
-      const cand = sel.inst;
-      reserveSync(cand);
-      log?.info?.(`[预开机调度] 任务执行中，提前并行启动下一台实例“${cand.name}”…`);
-      const promise = startInstanceWithMemoryRetry({
-        inst: cand,
-        startInstance,
-        waitPendingStops,
-        sleep,
-        log,
-      })
-        .then(() => true)
-        .catch((err: any) => {
-          log?.warn?.(`预启动实例“${cand.name}”失败：${err?.message || err}`);
-          return false;
-        });
-      prewarm = { inst: cand, ip: sel.ip, promise };
+    const maybePrewarmNext = async () => {
+      if (cfg.instanceMode === "running_only" || prewarmCheckInFlight) return;
+      if (prewarmPool.length >= Math.min(workerCount, queue.length) || queue.length <= prewarmPool.length) return;
+      if (pendingStops.size > 0) return;
+      prewarmCheckInFlight = true;
+      try {
+        while (prewarmPool.length < Math.min(workerCount, queue.length) && pendingStops.size === 0) {
+          if (queryHostMemory) {
+            const mem = await queryHostMemory().catch(() => null);
+            if (mem && mem.budget_known !== false && typeof mem.guest_gib === "number") {
+              const minPerVm = Math.max(1, Number(mem.min_guest_gib || 2));
+              if (Math.floor(mem.guest_gib / minPerVm) < 1) break;
+            }
+          }
+          const nextTarget = queue.find(t => {
+            const tu = String(t.account?.username || "").trim().toLowerCase();
+            return !affinityOverride.get(tu) && !prewarmPool.some(p => p.forUsername === tu);
+          });
+          if (!nextTarget) break;
+          const nextUname = String(nextTarget.account?.username || "").trim().toLowerCase();
+          const sel = selectInstanceForAccount({
+            account: nextTarget.account,
+            pool: pool.filter(i => !runningNowByInst.get(i.id)),
+            busyIds: busyInstances,
+            pausedIds: pausedInstances,
+            badIPs,
+            usedCountByInst,
+            usedCountByIP,
+            existingCompletedByInst,
+            maxPerInst,
+            ipUsage,
+            policy,
+            exitIPByProxy,
+          });
+          if (sel.kind !== "matched" || runningNowByInst.get(sel.inst.id)) break;
+          const cand = sel.inst;
+          reserveSync(cand);
+          log?.info?.(`[预开机调度] 任务执行中，提前并行启动下一台实例“${cand.name}”…`);
+          const promise: Promise<PrewarmResult> = startInstanceWithMemoryRetry({
+            inst: cand,
+            startInstance,
+            waitPendingStops,
+            sleep,
+            log,
+          })
+            .then(() => {
+              runningNowByInst.set(cand.id, true);
+              return { ok: true };
+            })
+            .catch((err: any) => {
+              log?.warn?.(`预启动实例“${cand.name}”失败：${err?.message || err}`);
+              return { ok: false, error: err };
+            });
+          prewarmPool.push({ inst: cand, ip: sel.ip, forUsername: nextUname, promise });
+          if (!queryHostMemory) break;
+        }
+      } finally {
+        prewarmCheckInFlight = false;
+      }
     };
 
     const workers = Array.from({ length: workerCount }, async (_, workerIdx) => {
@@ -417,16 +465,15 @@ export async function runResumePool(opts: RunResumePoolOptions) {
           continue;
         }
 
-        const wasRunning = isInstanceRunning(inst);
+        const wasRunning = Boolean(runningNowByInst.get(inst.id));
         let startedByUs = false;
         let runEntered = false;
         progress();
-        maybePrewarmNext();
 
         try {
           if (prewarmedPromise) {
             const booted = await prewarmedPromise;
-            if (!booted) throw new Error(`预启动实例“${inst.name}”失败`);
+            if (!booted.ok) throw (booted.error || new Error(`预启动实例“${inst.name}”失败`));
             startedByUs = true;
           } else if (!wasRunning) {
             await waitPendingStops();
@@ -438,10 +485,12 @@ export async function runResumePool(opts: RunResumePoolOptions) {
               sleep,
               log,
             });
+            runningNowByInst.set(inst.id, true);
             startedByUs = true;
           }
           runEntered = true;
           await cleanInstance(inst);
+          void maybePrewarmNext();
           const res = await runAccount(target, inst, workerIdx);
           await recordUsage(inst, instIP, target.account.username, true);
           rowByUser.set(uname, {
@@ -559,23 +608,20 @@ export async function runResumePool(opts: RunResumePoolOptions) {
             await cleanInstance(inst).catch(() => null);
           }
           if (startedByUs && cfg.stopWhenDone && cfg.instanceMode !== "running_only") {
-            if (workerCount === 1) {
-              log?.info?.(`[继续 #${workerIdx + 1}] 停机并释放实例“${inst.name}”…`);
-              await stopInstance(inst).catch(() => null);
-              busyInstances.delete(inst.id);
-              progress();
-            } else {
-              log?.info?.(`[继续 #${workerIdx + 1}] 后台异步释放并停机实例“${inst.name}”…`);
-              let stopPromise: Promise<void>;
-              stopPromise = stopInstance(inst)
-                .catch(() => null)
-                .then(() => {
-                  busyInstances.delete(inst.id);
-                  pendingStops.delete(stopPromise);
-                  progress();
-                });
-              pendingStops.add(stopPromise);
-            }
+            log?.info?.(`[继续 #${workerIdx + 1}] 后台异步释放并停机实例“${inst.name}”…`);
+            let stopPromise: Promise<void>;
+            stopPromise = stopInstance(inst)
+              .then(() => {
+                runningNowByInst.set(inst.id, false);
+              })
+              .catch(() => null)
+              .then(() => {
+                busyInstances.delete(inst.id);
+                pendingStops.delete(stopPromise);
+                progress();
+                void maybePrewarmNext();
+              });
+            pendingStops.add(stopPromise);
           } else {
             busyInstances.delete(inst.id);
             progress();
@@ -585,12 +631,12 @@ export async function runResumePool(opts: RunResumePoolOptions) {
     });
 
     await Promise.all(workers);
-    if (prewarm) {
-      const unused = prewarm as PrewarmInst;
-      prewarm = null;
+    while (prewarmPool.length > 0) {
+      const unused = prewarmPool.shift()!;
       const booted = await unused.promise;
-      if (booted && cfg.stopWhenDone && cfg.instanceMode !== "running_only") {
-        await stopInstance(unused.inst).catch(() => null);
+      usedCountByInst.set(unused.inst.id, Math.max(0, (usedCountByInst.get(unused.inst.id) || 1) - 1));
+      if (booted.ok && cfg.stopWhenDone && cfg.instanceMode !== "running_only") {
+        await stopInstance(unused.inst).then(() => runningNowByInst.set(unused.inst.id, false)).catch(() => null);
       }
       busyInstances.delete(unused.inst.id);
     }

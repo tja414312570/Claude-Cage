@@ -63,11 +63,13 @@
           { "id": "ip_quota_max_count", "title": "窗口内单 IP 最多完成数", "type": "integer", "default": 3, "minimum": 0, "maximum": 20 },
           { "id": "bad_ip_policy", "title": "网络/IP异常策略", "type": "choice", "choices": ["transfer", "skip"], "default": "transfer" },
           { "id": "auto_retry_rounds", "title": "批末可恢复故障自动重试轮数", "type": "integer", "default": 1, "minimum": 0, "maximum": 3 },
+          { "id": "ip_change_policy", "title": "IP 变更策略", "type": "choice", "choices": ["same_country", "strict_ip", "any_healthy"], "default": "same_country" },
           { "id": "stop_when_done", "title": "跑完自动停机", "type": "boolean", "default": true },
           { "id": "reset_browser", "title": "注册前清理浏览器", "type": "boolean", "default": true },
           { "id": "test_after", "title": "完成后检测状态", "type": "boolean", "default": true },
           { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
           { "id": "ai_provider", "title": "AI 服务标识", "type": "string" },
+          { "id": "ai_user_prompt", "title": "AI 自定义指令（可选）", "type": "string", "description": "例如：我要睡觉了，能做的就做，不能做的记录失败并跳过继续下一个" },
           { "id": "instance_group", "title": "限定实例分组（可选）", "type": "string" },
           { "id": "instance_country", "title": "限定出口国家（可选）", "type": "string" },
           { "id": "instance_tag", "title": "限定实例标签（可选）", "type": "string" },
@@ -92,11 +94,13 @@
           { "id": "bad_ip_policy", "title": "网络/IP异常策略", "type": "choice", "choices": ["transfer", "skip"], "default": "transfer" },
           { "id": "auto_switch_bad_ip", "title": "网络异常自动换 IP 重试", "type": "boolean", "default": true },
           { "id": "auto_retry_rounds", "title": "批末可恢复故障自动重试轮数", "type": "integer", "default": 1, "minimum": 0, "maximum": 3 },
+          { "id": "ip_change_policy", "title": "IP 变更策略", "type": "choice", "choices": ["same_country", "strict_ip", "any_healthy"], "default": "same_country" },
           { "id": "stop_when_done", "title": "跑完自动停机", "type": "boolean", "default": true },
           { "id": "test_after", "title": "完成后检测状态", "type": "boolean", "default": true },
           { "id": "include_marked_invalid", "title": "包含已标记未创建的账号", "type": "boolean", "default": false },
           { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
           { "id": "ai_provider", "title": "AI 服务标识", "type": "string" },
+          { "id": "ai_user_prompt", "title": "AI 自定义指令（可选）", "type": "string", "description": "例如：我要睡觉了，能做的就做，不能做的记录失败并跳过继续下一个" },
           { "id": "instance_group", "title": "限定实例分组（可选）", "type": "string" },
           { "id": "instance_country", "title": "限定出口国家（可选）", "type": "string" },
           { "id": "instance_tag", "title": "限定实例标签（可选）", "type": "string" },
@@ -118,7 +122,34 @@
           { "id": "batch_text", "title": "批量文本（可选）", "type": "string" },
           { "id": "stop_when_done", "title": "导入后停止本次启动的实例", "type": "boolean", "default": false },
           { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
-          { "id": "ai_provider", "title": "AI 服务标识", "type": "string" }
+          { "id": "ai_provider", "title": "AI 服务标识", "type": "string" },
+          { "id": "ai_user_prompt", "title": "AI 自定义指令（可选）", "type": "string", "description": "例如：我要睡觉了，能做的就做，不能做的记录失败并跳过继续下一个" }
+        ]
+      },
+      {
+        "id": "check-accounts",
+        "title": "一键检测",
+        "description": "按勾选的检测内容（Proton 登录、密保状态、Claude 登录、Session Key）批量或单号检测账号状态，并同步写回账号管理。",
+        "script": "src/check-accounts.ts",
+        "timeout_seconds": 21600,
+        "inputs": [
+          { "id": "check_proton", "title": "检测 Proton 登录", "type": "boolean", "default": false },
+          { "id": "check_recovery", "title": "检测密保邮箱状态", "type": "boolean", "default": false },
+          { "id": "check_claude", "title": "检测 Claude 登录", "type": "boolean", "default": false },
+          { "id": "check_session_key", "title": "检测 Session Key", "type": "boolean", "default": true },
+          { "id": "usernames", "title": "指定账号用户名", "type": "instances" },
+          { "id": "ip_change_policy", "title": "IP 变更策略", "type": "choice", "choices": ["same_country", "strict_ip", "any_healthy"], "default": "same_country" },
+          { "id": "instance_mode", "title": "实例调度方式", "type": "choice", "choices": ["auto_rolling", "running_only", "selected"], "default": "auto_rolling" },
+          { "id": "concurrency", "title": "并发实例数", "type": "integer", "default": 2, "minimum": 1, "maximum": 3 },
+          { "id": "stop_when_done", "title": "跑完自动停机", "type": "boolean", "default": true },
+          { "id": "only_unchecked", "title": "仅检测未检测或失败账号", "type": "boolean", "default": false },
+          { "id": "ai_assist", "title": "启用 AI 异常协助", "type": "boolean", "default": true },
+          { "id": "ai_provider", "title": "AI 服务标识", "type": "string" },
+          { "id": "ai_user_prompt", "title": "AI 自定义指令（可选）", "type": "string", "description": "例如：我要睡觉了，能做的就做，不能做的记录失败并跳过继续下一个" },
+          { "id": "instance_group", "title": "限定实例分组（可选）", "type": "string" },
+          { "id": "instance_country", "title": "限定出口国家（可选）", "type": "string" },
+          { "id": "instance_tag", "title": "限定实例标签（可选）", "type": "string" },
+          { "id": "instances", "title": "指定实例", "type": "instances" }
         ]
       },
       {
@@ -168,6 +199,15 @@
               "action": "check-keys"
             },
             {
+              "id": "check-selected",
+              "title": "检测选中",
+              "icon": "refresh",
+              "scope": "batch",
+              "action": "check-accounts",
+              "selection_input": "usernames",
+              "selection_field": "username"
+            },
+            {
               "id": "resume",
               "title": "补全选中",
               "icon": "play",
@@ -200,8 +240,11 @@
             { "key": "claude_hello_reply", "title": "Claude 回复", "hidden": true, "readonly": true, "group": "Claude 状态" },
             { "key": "claude_session_key", "title": "Claude Session Key", "secret": true, "hidden": true, "editable": true, "group": "Claude 状态" },
             { "key": "claude_session_key_expires", "title": "Session Key 过期时间", "kind": "datetime", "hidden": true, "readonly": true, "group": "Claude 状态" },
-            { "key": "check_state", "title": "检测状态", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "check_state", "title": "检测状态", "group": "检测详情", "filterable": true, "readonly": true },
             { "key": "check_error", "title": "检测说明", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "last_error", "title": "最近异常", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "fault_category", "title": "异常类型", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "fault_at", "title": "异常时间", "kind": "datetime", "hidden": true, "readonly": true, "group": "检测详情" },
             { "key": "checked_at", "title": "检测时间", "kind": "datetime", "hidden": true, "readonly": true, "group": "检测详情" },
             { "key": "tester_status", "title": "检测服务状态", "hidden": true, "readonly": true, "group": "检测详情" },
             { "key": "tester_status_code", "title": "检测服务状态码", "hidden": true, "readonly": true, "group": "检测详情" },
@@ -212,7 +255,32 @@
             { "key": "sub_kyc_status", "title": "订阅 KYC 状态", "hidden": true, "readonly": true, "group": "检测详情" },
             { "key": "portal_kyc_state", "title": "门户 KYC 状态", "hidden": true, "readonly": true, "group": "检测详情" },
             { "key": "portal_kyc_reason", "title": "门户检测说明", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "last_checked_items", "title": "最近检测项", "hidden": true, "readonly": true, "group": "检测详情" },
+            { "key": "ip_switch_note", "title": "IP 切换记录", "hidden": true, "readonly": true, "group": "网络出口" },
             { "key": "portal_kyc_url", "title": "门户验证链接", "kind": "url", "hidden": true, "readonly": true, "group": "检测详情" }
+          ]
+        }
+      },
+      {
+        "id": "deleted-accounts",
+        "title": "已删除记录",
+        "icon": "table",
+        "view": {
+          "type": "records",
+          "store": "deleted_accounts",
+          "creatable": false,
+          "sort": { "key": "deleted_at", "order": "desc" },
+          "empty": "还没有已删除的账号记录。",
+          "detail": true,
+          "columns": [
+            { "key": "username", "title": "账号", "suffix": "@proton.me", "group": "删除记录", "copyable": true },
+            { "key": "deleted_at", "title": "删除时间", "kind": "datetime", "group": "删除记录", "readonly": true },
+            { "key": "deleted_reason", "title": "删除原因", "group": "删除记录", "readonly": true },
+            { "key": "deleted_from_action", "title": "来源任务", "group": "删除记录", "filterable": true, "readonly": true },
+            { "key": "instance", "title": "实例", "group": "网络出口", "readonly": true },
+            { "key": "exit_ip", "title": "IP", "group": "网络出口", "copyable": true, "readonly": true },
+            { "key": "last_error", "title": "最近异常", "hidden": true, "readonly": true, "group": "删除记录" },
+            { "key": "created", "title": "原保存时间", "kind": "datetime", "hidden": true, "readonly": true, "group": "删除记录" }
           ]
         }
       }

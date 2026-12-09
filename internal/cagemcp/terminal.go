@@ -68,6 +68,7 @@ type terminalBridges struct {
 
 type terminalBridge struct {
 	mu        sync.Mutex
+	writeMu   sync.Mutex
 	key       string
 	id        string
 	config    string
@@ -316,6 +317,8 @@ func (b *terminalBridge) writeJSON(value any) error {
 	if err != nil {
 		return err
 	}
+	b.writeMu.Lock()
+	defer b.writeMu.Unlock()
 	return b.conn.WriteMessage(websocket.TextMessage, data)
 }
 

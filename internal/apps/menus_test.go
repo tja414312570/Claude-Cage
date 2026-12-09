@@ -461,10 +461,10 @@ func TestMenuRecordValuesAreValidated(t *testing.T) {
 		}
 	}
 
-	// The store keeps its 1 MB cap.
+	// The store keeps its 8 MB cap.
 	big, _ := json.Marshal(map[string]json.RawMessage{
 		"typed": json.RawMessage(`[]`),
-		"blob":  json.RawMessage(`"` + strings.Repeat("x", 1<<20) + `"`),
+		"blob":  json.RawMessage(`"` + strings.Repeat("x", 8<<20) + `"`),
 	})
 	if err := writePrivate(e.dir("store", "demo.json"), big); err != nil {
 		t.Fatal(err)
@@ -473,8 +473,8 @@ func TestMenuRecordValuesAreValidated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.WriteMenuRecords("demo", "typed", MenuWrite{Action: "insert", Revision: d.Revision, Values: map[string]any{"name": "n"}}); err == nil || !strings.Contains(err.Error(), "1 MB") {
-		t.Fatalf("a store over 1 MB was written: %v", err)
+	if _, err = e.WriteMenuRecords("demo", "typed", MenuWrite{Action: "insert", Revision: d.Revision, Values: map[string]any{"name": "n"}}); err == nil || !strings.Contains(err.Error(), "8 MB") {
+		t.Fatalf("a store over 8 MB was written: %v", err)
 	}
 }
 
@@ -603,15 +603,15 @@ func TestExamplesMCPTestManifestLoadsCleanly(t *testing.T) {
 	if m.Name != "mcp-test" {
 		t.Fatalf("m.Name = %q, want mcp-test", m.Name)
 	}
-	if len(m.Contributes.Menus) != 1 {
-		t.Fatalf("len(menus) = %d, want 1", len(m.Contributes.Menus))
+	if len(m.Contributes.Menus) != 2 {
+		t.Fatalf("len(menus) = %d, want 2", len(m.Contributes.Menus))
 	}
 	view := m.Contributes.Menus[0].View
-	if len(view.Actions) != 3 {
-		t.Fatalf("len(actions) = %d, want 3", len(view.Actions))
+	if len(view.Actions) != 4 {
+		t.Fatalf("len(actions) = %d, want 4", len(view.Actions))
 	}
-	if len(view.Columns) != 35 {
-		t.Fatalf("len(columns) = %d, want 35", len(view.Columns))
+	if len(view.Columns) != 40 {
+		t.Fatalf("len(columns) = %d, want 40", len(view.Columns))
 	}
 	if view.Creatable == nil || *view.Creatable {
 		t.Fatalf("expected mcp-test creatable=false, got %v", view.Creatable)

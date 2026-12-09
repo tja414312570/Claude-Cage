@@ -78,6 +78,11 @@ type browserInput struct {
 	Key        string   `json:"key,omitempty"`
 	Modifiers  []string `json:"modifiers,omitempty"`
 	ClickCount int      `json:"clickCount,omitempty"`
+	// Fields of the "session-state" action.
+	Domains      []string        `json:"domains,omitempty"`
+	Origins      []string        `json:"origins,omitempty"`
+	TargetOrigin string          `json:"targetOrigin,omitempty"`
+	State        json.RawMessage `json:"state,omitempty"`
 }
 
 // validBrowserAutomation limits the automate action to the operations the
@@ -164,6 +169,17 @@ func (s *Server) browserAction(ctx context.Context, action string, input *browse
 	}
 	method := http.MethodGet
 	var body []byte
+	if action == "session-state" {
+		if input == nil || (input.Mode != "export" && input.Mode != "import") {
+			return nil, browserInputError{errors.New("会话状态操作或 mode 无效")}
+		}
+		if input.Mode == "export" && (len(input.Domains) == 0 || len(input.Domains) > 10 || len(input.Origins) > 10) {
+			return nil, browserInputError{errors.New("导出会话状态的域名或源数量无效")}
+		}
+		if input.Mode == "import" && len(input.State) == 0 {
+			return nil, browserInputError{errors.New("导入会话状态缺少 state 数据")}
+		}
+	}
 	if input != nil {
 		method = http.MethodPost
 		if action == "cookies" && (input.ID == "" ||

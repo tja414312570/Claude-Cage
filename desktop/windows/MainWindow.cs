@@ -218,8 +218,8 @@ internal sealed class MainWindow : Form
         if (hubMode) return InterfaceLanguage.Text("Cage 管理中心");
         var name = RegistryInstanceName() ?? Environment.GetEnvironmentVariable("CAGE_INSTANCE_NAME");
         if (string.IsNullOrWhiteSpace(name)) return controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
-        var appTitle = controllerNeedsUpdate ? InterfaceLanguage.Text("Cage（更新待完成）") : "Cage";
-        return $"{name} - {appTitle}";
+        if (controllerNeedsUpdate) return $"{name} - {InterfaceLanguage.Text("Cage（更新待完成）")}";
+        return name;
     }
 
     // The instance manager reads this before deleting a profile. WebView2
@@ -1132,10 +1132,41 @@ internal sealed class MainWindow : Form
                 case "pickDirectory":
                 {
                     if (!hubMode) throw new InvalidOperationException("只有管理中心可以选择本地目录");
-                    using var dialog = new FolderBrowserDialog { UseDescriptionForTitle = true, Description = "选择应用目录" };
+                    var desc = request.Text("description").Trim();
+                    using var dialog = new FolderBrowserDialog { UseDescriptionForTitle = true, Description = desc.Length > 0 ? desc : "选择应用目录" };
                     result = ShowPickerDialog(dialog) == DialogResult.OK
                         ? new { path = dialog.SelectedPath, canceled = false }
                         : new { path = "", canceled = true };
+                    break;
+                }
+                case "switchStorageRoot":
+                {
+                    if (!hubMode) throw new InvalidOperationException("只有管理中心可以切换存储目录");
+                    var newRoot = request.Text("root").Trim();
+                    if (string.IsNullOrEmpty(newRoot) || !Path.IsPathFullyQualified(newRoot))
+                        throw new InvalidDataException("请输入有效的绝对存储路径");
+                    newRoot = Path.GetFullPath(newRoot);
+                    if (string.Equals(newRoot, Backend.Root, StringComparison.OrdinalIgnoreCase))
+                    {
+                        result = new { ok = true, root = newRoot, unchanged = true };
+                        break;
+                    }
+                    try { _ = await Backend.Json(["hub", "stop"], lifetime.Token); } catch { }
+                    Backend.SetActiveRoot(newRoot);
+                    var exePath = Environment.ProcessPath;
+                    if (string.IsNullOrEmpty(exePath)) throw new InvalidOperationException("找不到当前 Cage 窗口程序路径");
+                    var psi = new System.Diagnostics.ProcessStartInfo(exePath, "--hub")
+                    {
+                        WorkingDirectory = Path.GetDirectoryName(exePath) ?? AppContext.BaseDirectory,
+                        UseShellExecute = false,
+                    };
+                    psi.Environment["CLAUDE_CAGE_INSTANCES"] = newRoot;
+                    psi.Environment["CLAUDE_CAGE_CONFIG"] = Path.Combine(newRoot, "config.json");
+                    psi.Environment["CAGE_DESKTOP_HUB"] = "1";
+                    System.Diagnostics.Process.Start(psi);
+                    result = new { ok = true, root = newRoot };
+                    allowQuit = true;
+                    BeginInvoke(Close);
                     break;
                 }
                 case "refreshSession":

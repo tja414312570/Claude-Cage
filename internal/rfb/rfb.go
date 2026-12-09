@@ -338,7 +338,11 @@ func captureFramebuffer(_ context.Context, rw io.ReadWriter, width, height uint1
 			if err := readFull(rw, header[:]); err != nil {
 				return nil, err
 			}
-			if err := readFull(rw, make([]byte, binary.BigEndian.Uint32(header[3:7]))); err != nil {
+			clipLen := int64(binary.BigEndian.Uint32(header[3:7]))
+			if clipLen > 4<<20 {
+				return nil, errors.New("剪贴板数据过大")
+			}
+			if err := readFull(rw, make([]byte, int(clipLen))); err != nil {
 				return nil, err
 			}
 		default:

@@ -12,9 +12,38 @@ internal static class Backend
     internal static readonly TimeSpan UpdateStopDeadline = TimeSpan.FromMinutes(9);
 
     public static bool ClientOnly => File.Exists(Path.Combine(AppContext.BaseDirectory, "resources", "client-only"));
+
+    public static string? ConfiguredRoot()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude-Cage", "storage-root.json");
+            if (!File.Exists(path)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.TryGetProperty("root", out var prop) && prop.ValueKind == JsonValueKind.String)
+            {
+                var raw = (prop.GetString() ?? "").Trim();
+                if (raw.Length > 0 && Path.IsPathFullyQualified(raw))
+                    return Path.GetFullPath(raw);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        return null;
+    }
+
+    public static string DefaultRoot()
+    {
+        var envRoot = Environment.GetEnvironmentVariable("CLAUDE_CAGE_INSTANCES");
+        if (!string.IsNullOrWhiteSpace(envRoot)) return Path.GetFullPath(envRoot);
+        return ConfiguredRoot() ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude-cage");
+    }
+
+    private static string _activeRoot = DefaultRoot();
+    public static void SetActiveRoot(string root) => _activeRoot = Path.GetFullPath(root);
+
     private static string ConfigPath => Path.GetFullPath(
         Environment.GetEnvironmentVariable("CLAUDE_CAGE_CONFIG") is { Length: > 0 } configured
-            ? configured : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude-cage", ClientOnly ? "client" : "", "config.json"));
+            ? configured : Path.Combine(_activeRoot, ClientOnly ? "client" : "", "config.json"));
     public static string Root => Path.GetDirectoryName(ConfigPath)!;
     public static string Executable => Path.Combine(AppContext.BaseDirectory, "resources", "cage.exe");
 

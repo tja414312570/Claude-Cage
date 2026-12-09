@@ -847,6 +847,35 @@ func requestError(w http.ResponseWriter, err error) {
 	diagnostics.Log("error", "api", fmt.Sprintf("%v; cause=%v", err, errors.Unwrap(err)))
 	http.Error(w, err.Error(), http.StatusBadRequest)
 }
+func (s *Server) instanceDisplayName() string {
+	id := filepath.Base(s.profile)
+	dir := s.profile
+	for depth := 0; depth < 4 && dir != ""; depth++ {
+		registry := filepath.Join(dir, "instances.json")
+		if raw, err := os.ReadFile(registry); err == nil {
+			var doc struct {
+				Instances []struct {
+					ID   string `json:"id"`
+					Name string `json:"name"`
+				} `json:"instances"`
+			}
+			if json.Unmarshal(raw, &doc) == nil {
+				for _, item := range doc.Instances {
+					if strings.EqualFold(item.ID, id) && strings.TrimSpace(item.Name) != "" {
+						return strings.TrimSpace(item.Name)
+					}
+				}
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return strings.TrimSpace(os.Getenv("CAGE_INSTANCE_NAME"))
+}
+
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if requestInitiator(r) == jobInitiatorSetup {
 		s.touchDesktopOnboarding()
@@ -883,6 +912,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		projectError = "当前本机项目已断开，请重新共享或选择其他项目。"
 	}
 	view := map[string]any{
+		"instance_name":              s.instanceDisplayName(),
 		"account_desktops_supported": s.accountDesktopsSupported(),
 		"desktop_catalog_revision":   s.desktopCatalogRevision.Load(),
 		"projects":                   projects, "project_groups": groups, "ready": s.ready, "vm_running": running,

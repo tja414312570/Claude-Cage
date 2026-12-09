@@ -93,3 +93,53 @@ func TestNetworkInterruptionSurvivesRechecksOnlyOnTheSameRoute(t *testing.T) {
 	}
 
 }
+
+func TestClassifyNetworkInterruption(t *testing.T) {
+	cases := []struct {
+		name         string
+		reason       string
+		lastError    string
+		paused       bool
+		wantCategory string
+	}{
+		{name: "manual_paused", reason: "whatever", paused: true, wantCategory: "manual_paused"},
+		{name: "exit_policy", reason: "当前出口不符合已保存规则（HK）", wantCategory: "exit_policy_mismatch"},
+		{name: "proxy_unreachable_tls", reason: "宿主出口采样失败，外网已暂停：连接在返回完整结果前中断", wantCategory: "proxy_unreachable"},
+		{name: "proxy_unreachable_503", lastError: "联网检查未通过：终端检测通道 HTTP 503", wantCategory: "proxy_unreachable"},
+		{name: "lease_expired", reason: "检查或监测授权已到期", wantCategory: "lease_expired"},
+		{name: "config_changed", reason: "配置与运行环境不一致，请应用设置并重新检测", wantCategory: "config_changed"},
+		{name: "guest_mismatch", reason: "浏览器配置检查未通过：时区不一致", wantCategory: "guest_mismatch"},
+		{name: "fallback", reason: "unknown error", wantCategory: "check_failed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			category, summary, action := classifyNetworkInterruption(tc.reason, tc.lastError, tc.paused)
+			if category != tc.wantCategory {
+				t.Fatalf("category = %q, want %q", category, tc.wantCategory)
+			}
+			if strings.TrimSpace(summary) == "" || strings.TrimSpace(action) == "" {
+				t.Fatalf("empty summary/action: summary=%q action=%q", summary, action)
+			}
+		})
+	}
+}
+
+func TestInterruptionStatusIncludesClassification(t *testing.T) {
+	s, gate := failedMonitoringServer(t)
+	_ = gate
+	w := httptest.NewRecorder()
+	s.status(w, httptest.NewRequest("GET", "/api/status", nil))
+	var v struct {
+		Outage *struct {
+			Category        string `json:"category"`
+			Summary         string `json:"summary"`
+			SuggestedAction string `json:"suggested_action"`
+		} `json:"network_interruption"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Outage == nil || v.Outage.Category == "" || v.Outage.Summary == "" || v.Outage.SuggestedAction == "" {
+		t.Fatalf("expected structured interruption classification, got %+v", v.Outage)
+	}
+}

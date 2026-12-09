@@ -1,3 +1,11 @@
+---
+title: 通过 MCP 管理 Cage
+description: 使用 stdio 或 Streamable HTTP 协议将 Cage 接入 Codex、Claude Desktop 等本地 AI 工具，配置客户端授权与实时审批。
+group: 日常工作
+order: 9
+keywords: MCP stdio Streamable HTTP 授权 审批 客户端
+---
+
 # 通过 MCP 管理 Cage
 `cage mcp` 让本机的其他 AI 工具（例如 Codex、Claude 和支持 Streamable HTTP 的客户端）管理 Cage：实例、代理、实例窗口、Debian 系统、终端、桌面应用、浏览器、邮箱，以及密码保险箱、账户、手机配对等敏感功能。
 

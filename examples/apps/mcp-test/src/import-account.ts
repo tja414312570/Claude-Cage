@@ -1,10 +1,15 @@
 import { app } from "cage:app";
-import { AiAssistConfig, aiRecoverStep } from "./ai-assist.ts";
+import { type AiAssistConfig, AiPermissionManager, aiRecoverStep } from "./ai-assist.ts";
+import { buildTaskContext, createAccountAppTools, createEscalateToUserHandler, createToolAuthorizer } from "./ai-app-tools.ts";
+import { createStoreQueue } from "./batch.ts";
 import {
   cleanInstanceEnvironment,
+  createSerialLock,
   ensureInstanceInternetOpen,
   waitForBrowserHumanVerification,
 } from "./browser-env.ts";
+import { RecordAndSkipSignal, UserChoiceSignal } from "./claude-login.ts";
+import { exportSiteSession, saveAccountSession } from "./session-store.ts";
 import { derive, testKeys } from "./tester.ts";
 
 // 导入账号 adds an account that already exists: a Proton mailbox, and either
@@ -50,7 +55,6 @@ const CLAUDE_CHECK = (p: any) =>
   // (Arkose tiles, hCaptcha, …); the main frame then only shows a spinner.
   (p.frames || []).some((s: string) => /arkoselabs|funcaptcha|hcaptcha|recaptcha|challenges\.cloudflare\.com|turnstile/i.test(s));
 const CLAUDE_MAIL_WAIT_MS = 60 * 1000;
-const NICKNAME = "Leo";
 
 // The app runtime has no URL class; take the host from the address itself.
 const hostOf = (url: string) => {
@@ -350,46 +354,81 @@ const mailStamp = (text: string) => {
 };
 
 let activeAiCfg: AiAssistConfig = { enabled: true };
+let activeAiUserPrompt: string | undefined;
+let activeImportAiCtx: {
+  username?: string;
+  account?: any;
+  pipelineSteps?: string[];
+  appTools?: any[];
+  permissionManager?: AiPermissionManager;
+  onEscalateToUser?: (info: any) => Promise<string>;
+} = {};
+
+const IMPORT_PIPELINE_STEPS = ["proton_login", "claude_login", "extract_session_key", "test_keys"];
+
 // settle waits for a page to be ready, handing any human check to the person.
 const settle = async (cage: any, log: any, inst: any, T: any, what: string, ready: (p: any) => boolean,
   tries = 40, check: (p: any) => boolean = CLAUDE_CHECK, site = "claude.ai", aiCfg: AiAssistConfig = activeAiCfg) => {
-  let last: any = null;
-  for (let i = 0; i < tries; i++) {
-    if (i) await cage.sleep(1000);
-    const p = await call(cage, "browser_snapshot", T).catch(() => null);
-    if (!p || !(p.text || "").trim()) continue;
-    last = p;
-    if (check(p)) {
-      // A check often clears itself in a few seconds; hand it over only if it stays.
-      await cage.sleep(6000);
-      const again = await call(cage, "browser_snapshot", T).catch(() => null);
-      if (again && check(again)) {
-        log.info(`${inst.name}：${site} 要求人机验证（${again.title}）`);
-        await awaitHuman(cage, log, inst, T.tab, site, check);
+  for (let round = 0; round < 3; round++) {
+    let last: any = null;
+    for (let i = 0; i < tries; i++) {
+      if (i) await cage.sleep(1000);
+      const p = await call(cage, "browser_snapshot", T).catch(() => null);
+      if (!p || !(p.text || "").trim()) continue;
+      last = p;
+      if (check(p)) {
+        // A check often clears itself in a few seconds; hand it over only if it stays.
+        await cage.sleep(6000);
+        const again = await call(cage, "browser_snapshot", T).catch(() => null);
+        if (again && check(again)) {
+          log.info(`${inst.name}：${site} 要求人机验证（${again.title}）`);
+          await awaitHuman(cage, log, inst, T.tab, site, check);
+        }
+        continue;
       }
-      continue;
+      if (ready(p)) return p;
     }
-    if (ready(p)) return p;
-  }
-  if (aiCfg.enabled) {
-    const rec = await aiRecoverStep({
-      cage,
-      log,
-      inst,
-      tab: T.tab,
-      goal: what,
-      expected: `达到“${what}”页面条件`,
-      errorText: `等不到${what}；当前页面：${describePage(last)}`,
-      checkReady: ready,
-      cfg: aiCfg,
-    });
-    if (rec.outcome === "need_human") {
-      await awaitHuman(cage, log, inst, T.tab, site, p => !ready(p));
-      return (await call(cage, "browser_snapshot", T).catch(() => rec.snapshot)) || rec.snapshot;
+    if (aiCfg.enabled) {
+      const rec = await aiRecoverStep({
+        cage,
+        log,
+        inst,
+        tab: T.tab,
+        goal: what,
+        expected: `达到“${what}”页面条件`,
+        errorText: `等不到${what}；当前页面：${describePage(last)}`,
+        checkReady: ready,
+        cfg: aiCfg,
+        userPrompt: activeAiUserPrompt,
+        permissionManager: activeImportAiCtx.permissionManager,
+        appTools: activeImportAiCtx.appTools,
+        taskContext: buildTaskContext({
+          action: "import-account",
+          stepName: what,
+          pipelineSteps: IMPORT_PIPELINE_STEPS,
+          currentStep: what,
+          account: activeImportAiCtx.account || {},
+          username: activeImportAiCtx.username || "",
+          tabs: { active: T.tab },
+        }),
+        onEscalateToUser: activeImportAiCtx.onEscalateToUser,
+      });
+      if (rec.outcome === "retry_step") continue;
+      if (rec.outcome === "need_human") {
+        await awaitHuman(cage, log, inst, T.tab, site, p => !ready(p));
+        return (await call(cage, "browser_snapshot", T).catch(() => rec.snapshot)) || rec.snapshot;
+      }
+      if (rec.outcome === "user_choice") {
+        throw new UserChoiceSignal(rec.choice, rec.reason);
+      }
+      if (rec.outcome === "record_and_skip") {
+        throw new RecordAndSkipSignal(rec);
+      }
+      return rec.snapshot;
     }
-    return rec.snapshot;
+    break;
   }
-  throw new Error(`等不到${what}；当前页面：${describePage(last)}`);
+  throw new Error(`等不到${what}`);
 };
 const protonCheck = (p: any) => VERIFICATION.test(p.text || "");
 
@@ -398,6 +437,19 @@ export default app(async ({ inputs, cage, log }: any) => {
     enabled: inputs?.ai_assist !== undefined ? Boolean(inputs.ai_assist) : true,
     provider: String(inputs?.ai_provider || "").trim() || undefined,
     maxSteps: 5,
+  };
+  activeAiUserPrompt = String(inputs?.ai_user_prompt || "").trim() || undefined;
+  const importHumanLock = createSerialLock();
+  const importStoreLock = createStoreQueue();
+  const importPermMgr = new AiPermissionManager({
+    cage,
+    log,
+    onPrompt: createToolAuthorizer({ cage, humanLock: importHumanLock, label: "导入账号" }),
+  });
+  activeImportAiCtx = {
+    pipelineSteps: IMPORT_PIPELINE_STEPS,
+    permissionManager: importPermMgr,
+    onEscalateToUser: createEscalateToUserHandler({ cage, humanLock: importHumanLock, label: "导入账号" }),
   };
   if (activeAiCfg.enabled) {
     const providers: any[] = await cage.ai.providers().catch(() => []);
@@ -554,6 +606,25 @@ export default app(async ({ inputs, cage, log }: any) => {
   const C = { instance: inst.id, tab: ctab };
   const psnap = () => call(cage, "browser_snapshot", P).catch(() => null);
   const csnap = () => call(cage, "browser_snapshot", C).catch(() => null);
+  activeImportAiCtx = {
+    ...activeImportAiCtx,
+    username,
+    account: record,
+    appTools: createAccountAppTools({
+      cage,
+      log,
+      inst,
+      defaultTab: ptab,
+      username,
+      getAccount: async () => record,
+      mutateAccount: async fn => {
+        fn(record);
+        derive(record);
+        await cage.store.set("accounts", accounts);
+        return record;
+      },
+    }),
+  };
   const shot = async (name: string, T: any) => {
     const image = await cage.mcp.call("browser_screenshot", T);
     if (image.images?.[0]) await cage.artifact(`${name}.jpg`, image.images[0]);
@@ -663,13 +734,30 @@ export default app(async ({ inputs, cage, log }: any) => {
         errorText: String(loginErr?.message || loginErr),
         checkReady: isProtonSignedIn,
         cfg: activeAiCfg,
+        userPrompt: activeAiUserPrompt,
+        permissionManager: activeImportAiCtx.permissionManager,
+        appTools: activeImportAiCtx.appTools,
+        taskContext: buildTaskContext({
+          action: "import-account",
+          stepName: "proton_login",
+          pipelineSteps: IMPORT_PIPELINE_STEPS,
+          currentStep: "proton_login",
+          account: record,
+          username,
+          tabs: { proton: P.tab, claude: C.tab, active: P.tab },
+        }),
+        onEscalateToUser: activeImportAiCtx.onEscalateToUser,
       });
+      if (rec.outcome === "user_choice") throw new UserChoiceSignal(rec.choice, rec.reason);
+      if (rec.outcome === "record_and_skip") throw new RecordAndSkipSignal(rec);
       if (rec.outcome === "need_human") {
         await awaitHuman(cage, log, inst, P.tab, "Proton", (s: any) => !isProtonSignedIn(s));
       }
       if (rec.outcome === "recovered" && isProtonSignedIn(rec.snapshot)) {
         log.info(`${email}：Proton 已登录（AI 协助恢复）`);
         await shot("proton-signed-in", P);
+        const pb = await exportSiteSession(cage, log, inst, P.tab, "proton");
+        if (pb) await saveAccountSession(cage, importStoreLock, username, "proton", pb).catch(() => null);
         return;
       }
     }
@@ -689,6 +777,8 @@ export default app(async ({ inputs, cage, log }: any) => {
       if (isProtonSignedIn(q)) {
         log.info(`${email}：Proton 已登录（${q.url}）`);
         await shot("proton-signed-in", P);
+        const pb = await exportSiteSession(cage, log, inst, P.tab, "proton");
+        if (pb) await saveAccountSession(cage, importStoreLock, username, "proton", pb).catch(() => null);
         return;
       }
       // A wrong address or password is answered on the page; waiting for the
@@ -706,12 +796,29 @@ export default app(async ({ inputs, cage, log }: any) => {
         errorText: `提交密码后没有进入 Proton；当前页面：${describePage(last)}`,
         checkReady: isProtonSignedIn,
         cfg: activeAiCfg,
+        userPrompt: activeAiUserPrompt,
+        permissionManager: activeImportAiCtx.permissionManager,
+        appTools: activeImportAiCtx.appTools,
+        taskContext: buildTaskContext({
+          action: "import-account",
+          stepName: "proton_login",
+          pipelineSteps: IMPORT_PIPELINE_STEPS,
+          currentStep: "proton_login",
+          account: record,
+          username,
+          tabs: { proton: P.tab, claude: C.tab, active: P.tab },
+        }),
+        onEscalateToUser: activeImportAiCtx.onEscalateToUser,
       });
+      if (rec.outcome === "user_choice") throw new UserChoiceSignal(rec.choice, rec.reason);
+      if (rec.outcome === "record_and_skip") throw new RecordAndSkipSignal(rec);
       if (rec.outcome === "need_human") {
         await awaitHuman(cage, log, inst, P.tab, "Proton", (s: any) => !isProtonSignedIn(s));
       }
       log.info(`${email}：Proton 已登录（AI 协助恢复）`);
       await shot("proton-signed-in", P);
+      const pb = await exportSiteSession(cage, log, inst, P.tab, "proton");
+      if (pb) await saveAccountSession(cage, importStoreLock, username, "proton", pb).catch(() => null);
       return;
     }
     throw new Error(`提交密码后没有进入 Proton；当前页面：${describePage(last)}`);
@@ -779,6 +886,19 @@ export default app(async ({ inputs, cage, log }: any) => {
             errorText: `${CLAUDE_MAIL_WAIT_MS / 60000} 分钟内 Proton 收件箱没有收到 Claude 的登录邮件`,
             checkReady: signedIn,
             cfg: activeAiCfg,
+            userPrompt: activeAiUserPrompt,
+            permissionManager: activeImportAiCtx.permissionManager,
+            appTools: activeImportAiCtx.appTools,
+            taskContext: buildTaskContext({
+              action: "import-account",
+              stepName: "claude_login",
+              pipelineSteps: IMPORT_PIPELINE_STEPS,
+              currentStep: "claude_login",
+              account: record,
+              username,
+              tabs: { proton: P.tab, claude: C.tab, active: C.tab },
+            }),
+            onEscalateToUser: activeImportAiCtx.onEscalateToUser,
           }).catch(() => null);
           if (rec?.outcome === "need_human") {
             await awaitHuman(cage, log, inst, C.tab, "claude.ai", (q: any) => !signedIn(q));
@@ -869,6 +989,19 @@ export default app(async ({ inputs, cage, log }: any) => {
           expected: "收件箱恢复正常可操作或已展开 Anthropic 登录邮件详情",
           errorText: String(mailErr?.message || mailErr),
           cfg: activeAiCfg,
+          userPrompt: activeAiUserPrompt,
+          permissionManager: activeImportAiCtx.permissionManager,
+          appTools: activeImportAiCtx.appTools,
+          taskContext: buildTaskContext({
+            action: "import-account",
+            stepName: "claude_login",
+            pipelineSteps: IMPORT_PIPELINE_STEPS,
+            currentStep: "claude_login",
+            account: record,
+            username,
+            tabs: { proton: P.tab, claude: C.tab, active: P.tab },
+          }),
+          onEscalateToUser: activeImportAiCtx.onEscalateToUser,
         });
         if (rec?.outcome === "need_human") {
           await awaitHuman(cage, log, inst, P.tab, "Proton", protonCheck);
@@ -925,9 +1058,27 @@ export default app(async ({ inputs, cage, log }: any) => {
   const { tested, alive } = await testKeys(cage, log, [record]);
   derive(record);
   await cage.store.set("accounts", accounts);
+  const cb = await exportSiteSession(cage, log, inst, C.tab, "claude");
+  if (cb) {
+    await saveAccountSession(cage, importStoreLock, username, "claude", cb).catch((e: any) =>
+      log?.warn?.(`${inst.name}：保存 Claude 会话快照失败（不影响继续）：${e?.message || e}`),
+    );
+  }
   await cage.artifact(`account-${username}.json`, record);
   log.info(`${email}：导入完成${stopWhenDone && startedByUs ? "，即将自动停止实例" : `，实例“${inst.name}”保持运行`}`);
   return { email, instance: inst.name, exit_ip: record.exit_ip, tested, alive, stopped: Boolean(stopWhenDone && startedByUs) };
+  } catch (err: any) {
+    if (err instanceof RecordAndSkipSignal) {
+      record.last_error = err.detail;
+      record.fault_category = err.faultCategory;
+      record.fault_at = new Date().toISOString();
+      record.check_state = record.check_state || (err.status === "skipped" ? "已跳过" : "异常");
+      record.check_error = err.detail;
+      await cage.store.set("accounts", accounts).catch(() => null);
+      log.warn(`${email} [AI 自主记录并跳过] (${err.faultCategory})：${err.detail}`);
+      return { email, action: "skipped", skipped: true, reason: err.detail };
+    }
+    throw err;
   } finally {
     await cleanInstanceEnvironment(cage, log, inst).catch(() => null);
     if (stopWhenDone && startedByUs) {

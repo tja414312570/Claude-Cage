@@ -202,7 +202,7 @@ type vaultChangeInput struct {
 	Entry           map[string]any `json:"entry,omitempty"`
 	ID              string         `json:"id,omitempty"`
 	Origin          string         `json:"origin,omitempty"`
-	AccountPassword string         `json:"account_password,omitempty" jsonschema:"sensitive; required by the existing vault handler for reveal"`
+	AccountPassword string         `json:"account_password,omitempty" jsonschema:"optional legacy field; plaintext vault reveals without password reauthentication"`
 }
 
 type vaultBrowserToolInput struct {
@@ -268,7 +268,7 @@ func (s *Server) registerSensitiveTools(server *mcp.Server) {
 	})
 	mcp.AddTool(server, &mcp.Tool{
 		Name: "vault_change",
-		Description: "Save, delete or unblock a password-vault entry, or reveal one after the same account-password reauthentication as the UI. " +
+		Description: "Save, delete, unblock or reveal a password-vault entry. " +
 			"Passwords are sensitive; reveal only when the user explicitly asked and never echo them into logs.",
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in vaultChangeInput) (*mcp.CallToolResult, any, error) {

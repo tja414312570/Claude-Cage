@@ -23,6 +23,7 @@ import {
   RefreshCw,
   Settings,
   Shield,
+  ShieldAlert,
   TerminalSquare,
   X,
 } from "lucide-react";
@@ -77,7 +78,7 @@ import {
 } from "./workspace-state.mjs";
 import { SafetyPanel, interruptionReason } from "./safety";
 import { SafetyChecklistContext, SafetyMessage } from "./safety-message";
-import { networkState, isGuestLocalURL } from "./safety-state.mjs";
+import { describeNetworkClosure, networkState, isGuestLocalURL } from "./safety-state.mjs";
 import { needsProxySetup } from "./onboarding-state.mjs";
 import { NetworkLatency } from "./network-latency";
 import { NetworkSpeed } from "./network-speed";
@@ -545,6 +546,16 @@ function App() {
   const network = connectionError
     ? { mode: "unknown", label: "外网状态待确认" }
     : networkState(status);
+  const networkClosure = !connectionError && network.mode === "closed"
+    ? describeNetworkClosure(status)
+    : null;
+  const recheckNetwork = async () => {
+    try {
+      await api("/safety/check", {});
+    } catch (error) {
+      notify(error.message);
+    }
+  };
   const runtimeLabel = tr(connectionError
     ? "连接中断"
     : busy
@@ -1441,12 +1452,10 @@ function App() {
   useEffect(() => {
     if (current && current.kind !== "terminal")
       lastBrowserTab.current = current.id;
-    document.title =
-      (current?.title && current.title !== "新标签页"
-        ? current.title + " · "
-        : "") + "Cage";
+    const instLabel = String(status?.instance_name || "").trim();
+    document.title = instLabel || "Cage";
     if (active && !current?.incognito) localStorage.setItem(clientStorageKey("cage-active"), active);
-  }, [current?.url, current?.title, current?.incognito, active]);
+  }, [current?.url, current?.title, current?.incognito, active, status?.instance_name]);
   useEffect(() => {
     if (!toast) return;
     const timer = setTimeout(() => setToast(""), 4500);
@@ -2283,6 +2292,29 @@ function App() {
                 <button onClick={() => openSettings("project")}>{tr("查看并更新")}</button>
               </div>
             )}
+            {running && status.ready && !showHome && network.mode === "closed" && networkClosure && (
+              <div className="network-closed-banner" role="status">
+                <div className="network-closed-banner-copy">
+                  <ShieldAlert size={16} aria-hidden="true" />
+                  <strong>{tr("外网已关闭")}</strong>
+                  <span>{localizeBackendMessage(networkClosure.summary, tr)}</span>
+                  {networkClosure.recoveryText && (
+                    <small>{localizeBackendMessage(networkClosure.recoveryText, tr)}</small>
+                  )}
+                </div>
+                <div className="network-closed-banner-actions">
+                  <button className="primary" disabled={busy} onClick={recheckNetwork}>
+                    {tr("立即重检")}
+                  </button>
+                  <button onClick={() => openSettings("network")}>
+                    {tr("切换代理")}
+                  </button>
+                  <button className="text-button" onClick={() => setSafetyOpen(true)}>
+                    {tr("查看详情")}
+                  </button>
+                </div>
+              </div>
+            )}
             {!storageRecovery && (status.vm_running || terminal) && (
               <>
                 {(browserVisible || retainBrowser) && (
@@ -2583,7 +2615,11 @@ function App() {
               aria-label={tr("设置")} title={`${tr("设置")} ${shortcut("⌘,")}`}>
               <Settings size={14} />
             </button>
-            <button onClick={() => setSafetyOpen(true)} title={tr("网络与隔离检查")}>
+            <button
+              className={running && network.mode === "closed" ? "status-network-closed" : undefined}
+              onClick={() => setSafetyOpen(true)}
+              title={networkClosure ? `${tr("网络与隔离检查")} · ${localizeBackendMessage(networkClosure.summary, tr)}` : tr("网络与隔离检查")}
+            >
               <EnvironmentShield
                 size={14}
                 healthy={status.ready && network.mode === "open"}
@@ -2631,7 +2667,11 @@ function App() {
                     ? status.job.message
                     : running
                       ? status.ready
-                        ? isRemoteClient() ? "文件保存在云端" : ""
+                        ? network.mode === "closed" && networkClosure
+                          ? (networkClosure.recoveryText
+                              ? `${networkClosure.summary} · ${networkClosure.recoveryText}`
+                              : networkClosure.summary)
+                          : isRemoteClient() ? "文件保存在云端" : ""
                         : "环境运行中 · 浏览器待恢复"
                       : "")} />
               </span>

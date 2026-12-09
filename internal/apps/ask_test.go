@@ -415,3 +415,47 @@ export default app(async ({ cage }) => {
 		t.Fatalf("unexpected result: %s", done.Result)
 	}
 }
+
+func TestAskWithMarkdownAndDynamicFields(t *testing.T) {
+	script := `
+import { app } from "cage:app";
+export default app(async ({ cage }) => {
+  const answer = await cage.ask({
+    title: "AI 需要确认表单",
+    markdown: "## 检查结果\n- 发现验证框\n\n请填写以下信息",
+    fields: [
+      { name: "code", label: "验证码", type: "text", required: true },
+      { name: "mode", label: "模式", type: "select", options: [{ value: "fast", label: "快速" }] },
+      { name: "agree", label: "确认", type: "checkbox", default: false },
+    ],
+    options: [{ value: "submit", label: "提交" }],
+    text: true,
+  });
+  return JSON.parse(answer);
+});`
+	e, _, _ := newTestEngine(t, appFiles(askManifest, script))
+	installAndGrant(t, e)
+	r, err := e.StartRun("demo", "go", map[string]any{"email": "a@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := waitForQuestion(t, e, r.ID)
+	if !strings.Contains(q.Markdown, "## 检查结果") || len(q.Fields) != 3 || q.Fields[0].Name != "code" {
+		t.Fatalf("unexpected question: %+v", q)
+	}
+	if err := e.Answer(r.ID, `{"option":"submit","fields":{"code":"123456","mode":"fast","agree":true},"text":"ok"}`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done, err := e.Wait(ctx, r.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done.State != StateSucceeded {
+		t.Fatalf("run %s: %s\n%s", done.State, done.Error, done.Stack)
+	}
+	if !strings.Contains(string(done.Result), `"code":"123456"`) || !strings.Contains(string(done.Result), `"option":"submit"`) {
+		t.Fatalf("unexpected result: %s", done.Result)
+	}
+}

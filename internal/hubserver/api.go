@@ -34,6 +34,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/doctor", s.hubDoctor)
 	mux.HandleFunc("POST /api/hub/language", s.setLanguage)
 	mux.HandleFunc("PUT /api/hub/settings", s.updateHubSettings)
+	mux.HandleFunc("POST /api/hub/storage", s.updateStorageRoot)
 	mux.HandleFunc("POST /api/hub/open-dir", s.openHubDir)
 	mux.HandleFunc("POST /api/hub/account", s.createAccount)
 	mux.HandleFunc("GET /api/base", s.baseStatus)
@@ -194,7 +195,9 @@ func (s *Server) setLanguage(w http.ResponseWriter, r *http.Request) {
 
 type instanceView struct {
 	instances.Info
-	Operation *instanceOp `json:"operation,omitempty"`
+	Operation            *instanceOp `json:"operation,omitempty"`
+	NetworkGateMode      string      `json:"network_gate_mode,omitempty"`
+	NetworkClosedSummary string      `json:"network_closed_summary,omitempty"`
 	instanceUsage
 }
 
@@ -278,7 +281,115 @@ func (s *Server) collectInstanceViews(ctx context.Context) ([]instanceView, erro
 			}
 		}
 	}
+	s.populateInstanceNetworkGates(ctx, views)
 	return views, nil
+}
+
+func (s *Server) populateInstanceNetworkGates(ctx context.Context, views []instanceView) {
+	if s.Instances == nil || len(views) == 0 {
+		return
+	}
+	var runningIdx []int
+	for i, view := range views {
+		if view.State.VM && view.State.Service {
+			runningIdx = append(runningIdx, i)
+		}
+	}
+	if len(runningIdx) == 0 {
+		return
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, idx := range runningIdx {
+		profile := s.Instances.Profile(views[idx].Instance)
+		if strings.TrimSpace(profile) == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(i int, p string) {
+			defer wg.Done()
+			mode, summary := readInstanceGateView(probeCtx, p)
+			views[i].NetworkGateMode = mode
+			views[i].NetworkClosedSummary = summary
+		}(idx, profile)
+	}
+	wg.Wait()
+}
+
+func readInstanceGateView(ctx context.Context, profile string) (mode, closedSummary string) {
+	controller, err := openDirectController(ctx, profile)
+	if err != nil {
+		return "", ""
+	}
+	raw, _, err := controller.do(ctx, http.MethodGet, "/api/status", nil)
+	if err != nil {
+		return "", ""
+	}
+	return parseInstanceGateView(raw, time.Now())
+}
+
+func parseInstanceGateView(raw []byte, now time.Time) (mode, closedSummary string) {
+	var status struct {
+		NetworkPaused bool   `json:"network_paused"`
+		NetworkError  string `json:"network_error"`
+		Safety        *struct {
+			Error string `json:"error"`
+			Gate  *struct {
+				Mode   string `json:"mode"`
+				Until  string `json:"until"`
+				Reason string `json:"reason"`
+			} `json:"gate"`
+		} `json:"safety"`
+		NetworkInterruption *struct {
+			Summary string `json:"summary"`
+		} `json:"network_interruption"`
+	}
+	if json.Unmarshal(raw, &status) != nil || status.Safety == nil || status.Safety.Gate == nil {
+		return "", ""
+	}
+	gate := status.Safety.Gate
+	until, err := time.Parse(time.RFC3339Nano, gate.Until)
+	switch {
+	case gate.Mode == cage.GateOpen && err == nil && until.After(now):
+		return "open", ""
+	case gate.Mode == cage.GateChecking && err == nil && until.After(now):
+		return "checking", ""
+	case gate.Mode == cage.GateClosed || (err == nil && !until.After(now)):
+		summary := ""
+		if status.NetworkInterruption != nil {
+			summary = strings.TrimSpace(status.NetworkInterruption.Summary)
+		}
+		if summary == "" {
+			summary = summarizeGateClosure(gate.Reason, status.Safety.Error, status.NetworkError, status.NetworkPaused)
+		}
+		return "closed", summary
+	default:
+		return "", ""
+	}
+}
+
+func summarizeGateClosure(reason, safetyErr, netErr string, paused bool) string {
+	if paused {
+		return "外网已手动暂停"
+	}
+	combined := strings.TrimSpace(netErr + "\n" + safetyErr + "\n" + reason)
+	switch {
+	case combined == "":
+		return "联网与隔离检查未通过，外网保持关闭"
+	case strings.Contains(combined, "出口不符合") || strings.Contains(combined, "出口规则") || strings.Contains(combined, "出口地区") || strings.Contains(combined, "静态 IP") || strings.Contains(combined, "中国大陆") || strings.Contains(combined, "已保存规则"):
+		return "当前出口 IP 或地区不符合已保存规则"
+	case strings.Contains(combined, "授权已到期") || strings.Contains(combined, "未能续期"):
+		return "联网安全许可已到期，正在等待重检"
+	case strings.Contains(combined, "配置与运行环境不一致") || strings.Contains(combined, "运行配置已变化"):
+		return "代理或网络配置已变更，需重新应用"
+	case strings.Contains(combined, "时区") || strings.Contains(combined, "语言") || strings.Contains(combined, "浏览器配置检查未通过"):
+		return "环境时区或语言校验未通过"
+	case strings.Contains(combined, "宿主出口采样失败") || strings.Contains(combined, "代理") || strings.Contains(combined, "TLS") || strings.Contains(combined, "503") || strings.Contains(combined, "连接在返回完整结果前中断") || strings.Contains(combined, "DNS") || strings.Contains(combined, "SOCKS5") || strings.Contains(combined, "节点") || strings.Contains(combined, "出口 IP"):
+		return "当前代理节点无响应或连接中断"
+	default:
+		return "联网与隔离检查未通过，外网保持关闭"
+	}
 }
 
 type instanceRequest struct {

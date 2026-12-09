@@ -14,7 +14,7 @@ import {
 import { api, writeClipboard } from "./api";
 import { Modal } from "./views";
 import { DeviceChecks } from "./device-checks";
-import { networkState, reportForSharing } from "./safety-state.mjs";
+import { describeNetworkClosure, networkState, reportForSharing } from "./safety-state.mjs";
 import { activeInterfaceLanguage, useTranslation } from "./interface-language.mjs";
 import { localizeBackendMessage } from "./backend-message.mjs";
 
@@ -48,6 +48,24 @@ export function interruptionReason(interruption, tr) {
     : tr("首次关闭原因未记录");
 }
 
+function InterruptionScheduling({ interruption, status, tr }) {
+  const formatTime = value => new Date(value).toLocaleString(activeInterfaceLanguage());
+  const hasSchedule = interruption.closed_at || interruption.last_checked_at || status.job?.running || interruption.next || interruption.recovery_status;
+  if (!hasSchedule) return null;
+  return <>
+    {(interruption.closed_at || interruption.last_checked_at) && (
+      <p className="safety-closure-meta">
+        {interruption.closed_at && <time dateTime={interruption.closed_at}>{formatTime(interruption.closed_at)}</time>}
+        {interruption.closed_at && interruption.last_checked_at && " · "}
+        {interruption.last_checked_at && <>{tr("最近一次检查结果")} <time dateTime={interruption.last_checked_at}>{formatTime(interruption.last_checked_at)}</time></>}
+      </p>
+    )}
+    {status.job?.running ? <p>{localizeBackendMessage(status.job.message, tr)}</p>
+      : interruption.next ? <p>{tr("下次重检：{0}", formatTime(interruption.next))}</p>
+        : interruption.recovery_status && <p>{localizeBackendMessage(interruption.recovery_status, tr)}</p>}
+  </>;
+}
+
 function InterruptionDetails({ interruption, status, tr }) {
   const formatTime = value => new Date(value).toLocaleString(activeInterfaceLanguage());
   return <>
@@ -77,6 +95,7 @@ export function SafetyPanel({
   const network = networkState(status),
     safety = status.safety || {},
     report = safety.report;
+  const closure = network.mode === "closed" ? describeNetworkClosure(status) : null;
   const busy = Boolean(status.job?.running),
     online = network.mode === "open";
   const summary = busy ? status.job.message : status.network_error || (online
@@ -169,14 +188,40 @@ export function SafetyPanel({
           )}
           <div>
             <h3>{tr(network.label)}</h3>
-            {status.network_interruption && (network.mode === "closed" || network.mode === "checking") && !status.network_paused
-              ? <InterruptionDetails interruption={status.network_interruption} status={status} tr={tr} />
-              : <p>{localizeBackendMessage(summary, tr)}</p>}
+            {network.mode === "closed" && closure ? (
+              <>
+                <p className="safety-closure-summary">{localizeBackendMessage(closure.summary, tr)}</p>
+                <p className="safety-closure-advice">
+                  <strong>{tr("建议操作：")}</strong>
+                  {localizeBackendMessage(closure.suggestedAction, tr)}
+                </p>
+                {status.network_interruption && !status.network_paused && (
+                  <InterruptionScheduling interruption={status.network_interruption} status={status} tr={tr} />
+                )}
+                {closure.detail && (
+                  <details className="safety-tech-details">
+                    <summary>{tr("技术详情")}</summary>
+                    <p>{localizeBackendMessage(closure.detail, tr)}</p>
+                  </details>
+                )}
+              </>
+            ) : status.network_interruption && (network.mode === "closed" || network.mode === "checking") && !status.network_paused ? (
+              <InterruptionDetails interruption={status.network_interruption} status={status} tr={tr} />
+            ) : (
+              <p>{localizeBackendMessage(summary, tr)}</p>
+            )}
           </div>
-          <button className="text-button" onClick={() => onSettings("network")}>
-            <Settings size={15} />
-            {tr("出口规则")}
-          </button>
+          <div className="safety-summary-actions">
+            {closure && (closure.category === "proxy_unreachable" || closure.category === "exit_policy_mismatch") && (
+              <button className="quiet-button" onClick={() => onSettings("network")}>
+                {tr("切换代理")}
+              </button>
+            )}
+            <button className="text-button" onClick={() => onSettings("network")}>
+              <Settings size={15} />
+              {tr("出口规则")}
+            </button>
+          </div>
         </div>
         {(error || notice) && (
           <div

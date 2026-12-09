@@ -179,3 +179,117 @@ test("runResumePool respects maxAccountsPerInstance and distributes accounts acr
   assert.equal(counts.get("i1"), 2);
   assert.equal(counts.get("i2"), 2);
 });
+
+test("runResumePool concurrency=1 pipelines prewarm after boot, gates 3rd start on 1st stop, and obeys host memory budget", async () => {
+  const events = [];
+  let releaseStop1;
+  const stop1Promise = new Promise(resolve => {
+    releaseStop1 = resolve;
+  });
+  let runningCount = 0;
+  let maxConcurrentRunning = 0;
+
+  const instances = [
+    { id: "i1", name: "inst-1", proxy: "p1", exit_ip: "1.1.1.1", state: { vm: false, service: false } },
+    { id: "i2", name: "inst-2", proxy: "p2", exit_ip: "2.2.2.2", state: { vm: false, service: false } },
+    { id: "i3", name: "inst-3", proxy: "p3", exit_ip: "3.3.3.3", state: { vm: false, service: false } },
+  ];
+  const targets = [
+    { account: { username: "u1", password: "pw" }, stage: "needs_recovery" },
+    { account: { username: "u2", password: "pw" }, stage: "needs_recovery" },
+    { account: { username: "u3", password: "pw" }, stage: "needs_recovery" },
+  ];
+
+  const summary = await runResumePool({
+    targets,
+    instances,
+    cfg: {
+      concurrency: 1,
+      maxAccountsPerInstance: 1,
+      instanceMode: "auto_rolling",
+      stopWhenDone: true,
+      unverifiedPolicy: "mark_invalid",
+      stages: [],
+      usernames: [],
+      selectedInstanceIds: [],
+      autoRetryRounds: 0,
+    },
+    queryHostMemory: async () => ({ guest_gib: 2, min_guest_gib: 2, budget_known: true }),
+    startInstance: async inst => {
+      events.push(`start:${inst.id}`);
+      runningCount += 1;
+      maxConcurrentRunning = Math.max(maxConcurrentRunning, runningCount);
+    },
+    stopInstance: async inst => {
+      events.push(`stop-begin:${inst.id}`);
+      if (inst.id === "i1") await stop1Promise;
+      runningCount -= 1;
+      events.push(`stop-end:${inst.id}`);
+    },
+    cleanInstance: async () => {},
+    runAccount: async (target, inst) => {
+      events.push(`run:${target.account.username}@${inst.id}`);
+      await new Promise(r => setTimeout(r, 15));
+      if (inst.id === "i2") {
+        // Before i1 finishes stopping, i3 must not have started yet!
+        assert.equal(events.includes("start:i3"), false);
+        releaseStop1();
+        await new Promise(r => setTimeout(r, 20));
+      }
+      return { ok: true };
+    },
+  });
+
+  assert.equal(summary.completed, 3);
+  // i2 must have been prewarmed while u1 was running on i1 (before stop-begin:i1),
+  // and u2 must enter run on i2 before i1 finishes stopping.
+  assert.ok(events.indexOf("start:i2") < events.indexOf("stop-begin:i1"));
+  assert.ok(events.indexOf("run:u2@i2") < events.indexOf("stop-end:i1"));
+  assert.ok(events.indexOf("stop-end:i1") < events.indexOf("start:i3"));
+  assert.ok(maxConcurrentRunning <= 2);
+});
+
+test("runResumePool preserves prewarm error kind and Claude affinity across accounts", async () => {
+  const assigned = [];
+  const targets = [
+    { account: { username: "u1", exit_ip: "10.0.0.1", claude_exit_ip: "10.0.0.1" }, stage: "needs_claude" },
+    { account: { username: "u2", exit_ip: "10.0.0.2", claude_exit_ip: "10.0.0.2" }, stage: "needs_claude" },
+  ];
+  const instances = [
+    { id: "i1", name: "i-1", proxy: "p1", exit_ip: "10.0.0.1", state: { vm: false, service: false } },
+    { id: "i2", name: "i-2", proxy: "p2", exit_ip: "10.0.0.2", state: { vm: false, service: false } },
+  ];
+  const summary = await runResumePool({
+    targets,
+    instances,
+    cfg: {
+      concurrency: 1,
+      maxAccountsPerInstance: 1,
+      instanceMode: "auto_rolling",
+      stopWhenDone: true,
+      unverifiedPolicy: "mark_invalid",
+      stages: [],
+      usernames: [],
+      selectedInstanceIds: [],
+      autoRetryRounds: 0,
+      ipChangePolicy: "strict_ip",
+    },
+    startInstance: async inst => {
+      if (inst.id === "i2") {
+        throw new Error("ERR_TIMED_OUT 代理连接超时");
+      }
+    },
+    stopInstance: async () => {},
+    cleanInstance: async () => {},
+    sleep: async () => {},
+    runAccount: async (target, inst) => {
+      assigned.push(`${target.account.username}@${inst.id}`);
+      return { ok: true };
+    },
+  });
+
+  assert.deepEqual(assigned, ["u1@i1"]);
+  assert.equal(summary.completed, 1);
+  assert.equal(summary.paused, 1);
+  assert.equal(summary.rows.find(r => r.username === "u2")?.fault_kind, "network_bad_ip");
+});

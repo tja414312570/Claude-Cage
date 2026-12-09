@@ -29,9 +29,8 @@ internal static class Program
         {
             if (!Backend.ClientOnly)
             {
-                var root = Environment.GetEnvironmentVariable("CLAUDE_CAGE_INSTANCES");
-                if (string.IsNullOrWhiteSpace(root))
-                    root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude-cage");
+                var root = Backend.DefaultRoot();
+                Environment.SetEnvironmentVariable("CLAUDE_CAGE_INSTANCES", root);
                 Environment.SetEnvironmentVariable("CLAUDE_CAGE_CONFIG", Path.Combine(root, "config.json"));
                 Environment.SetEnvironmentVariable("CAGE_DESKTOP_HUB", "1");
                 Environment.SetEnvironmentVariable("CAGE_SETTINGS_INSTANCE", null);

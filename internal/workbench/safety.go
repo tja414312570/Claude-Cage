@@ -1342,11 +1342,17 @@ func (s *Server) keepNetworkAliveDuringInstall(parent context.Context) func() {
 	}
 }
 
+const transientDisconnectRetryDelay = 2 * time.Second
+
 func (s *Server) monitorSafety() {
 	s.monitorSafetyWithProbe(cage.ProbeExitIP)
 }
 
 func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config) (string, error)) {
+	s.monitorSafetyWithRetryDelay(probe, transientDisconnectRetryDelay)
+}
+
+func (s *Server) monitorSafetyWithRetryDelay(probe func(context.Context, cage.Config) (string, error), disconnectRetryDelay time.Duration) {
 	if !s.monitorSafetyOp.TryLock() {
 		return
 	}
@@ -1441,6 +1447,23 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 				timing.result = "exit_timeout_retry"
 				return
 			}
+			if isTransientDisconnectProbeErr(err, state, ctx) {
+				diagnostics.Log("warn", "network", "exit probe transient disconnect; retrying once within existing lease: "+diagnostics.Redact(err.Error()))
+				timing.stage("exit_ip_disconnect_wait")
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(disconnectRetryDelay):
+				}
+				ip, err = probe(ctx, cfg)
+				timing.stage("exit_ip_retry")
+			}
+		}
+		if err != nil {
+			if cage.ExitProbeTransient(err) && ctx.Err() == nil && s.deferTimedOutExitProbe(ctx, client, state) {
+				timing.result = "exit_timeout_retry"
+				return
+			}
 			issue = "宿主出口采样失败，外网已暂停：" + diagnostics.Redact(usererror.Display("读取宿主出口", err, "请重新检测。").Error())
 			recoverable = true
 		} else {
@@ -1485,6 +1508,25 @@ func (s *Server) monitorSafetyWithProbe(probe func(context.Context, cage.Config)
 }
 
 const transientExitProbeMessage = "出口检测暂时超时，正在重试；现有联网许可未延长"
+
+func isTransientDisconnectProbeErr(err error, state cage.GateStatus, ctx context.Context) bool {
+	if err == nil || ctx.Err() != nil || cage.ExitProbeTransient(err) {
+		return false
+	}
+	if errors.Is(err, cage.ErrRealityAuthFailed) || errors.Is(err, cage.ErrProxyBindFailed) {
+		return false
+	}
+	if strings.HasPrefix(usererror.Code(err), "node.") {
+		return false
+	}
+	if time.Until(state.Until) < 15*time.Second {
+		return false
+	}
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		strings.Contains(err.Error(), "连接在返回完整结果前中断") ||
+		strings.Contains(err.Error(), "connection reset")
+}
 
 const guestProbeRetryDelay = 500 * time.Millisecond
 

@@ -91,6 +91,11 @@ export function InstancesPage({ onProxies, active = true }) {
     saveViewMode(viewMode);
   }, [viewMode]);
 
+  useEffect(() => {
+    setSelectedInstances(current => (current.size === 0 ? current : new Set()));
+    setBatchDeleteConfirm(false);
+  }, [filterName, filterProxy, filterCountry, filterStatus, filterGroup, filterTag]);
+
   const ensureProxyExit = useCallback(async (proxy, force = false) => {
     if (!proxy || proxy.problem || ensuringRef.current.has(proxy.id)) return;
     const state = proxy.exit?.state;
@@ -517,11 +522,18 @@ export function InstancesPage({ onProxies, active = true }) {
   const checkNetwork = async item => {
     setNetworkChecking(true);
     setNetworkError("");
+    setError("");
     try {
       await runInstanceNetworkCheck(item.id);
-      applyNetwork(await fetchInstanceNetwork(item.id));
+      if (mounted.current && networkId === item.id) {
+        applyNetwork(await fetchInstanceNetwork(item.id));
+      }
+      await load();
     } catch (e) {
-      if (mounted.current) setNetworkError(e.message);
+      if (mounted.current) {
+        setNetworkError(e.message);
+        setError(e.message);
+      }
     } finally {
       if (mounted.current) setNetworkChecking(false);
     }
